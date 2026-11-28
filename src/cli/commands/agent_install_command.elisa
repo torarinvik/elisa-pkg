@@ -5,9 +5,14 @@
 # `agent/core/VERSION` of the elisapkg home, installs the core at the pinned
 # commit into it, and records that environment as the agent runtime. The
 # record is written last, so an interrupted installation is never used.
+#
+# A release whose record names a lock is fetched into `agent/source/VERSION`
+# and installed from there: its dependencies are exactly those the lock file
+# pins, each checked against its hash, and nothing else is resolved.
 include "../../agent/core_record.elisa"
 include "../../agent/runtime.elisa"
 include "../../agent/tools.elisa"
+include "../../integrity.elisa"
 include "../../platform.elisa"
 include "../../project/files.elisa"
 include "../../state/user_data.elisa"
@@ -41,6 +46,7 @@ module AgentInstallCommand:
 
     private:
         const public_index: cstr = "https://github.com/torarinvik/elisa-agent-index"
+        const maximum_lock_bytes: usize = 4194304.usize()
 
         def failed(message: cstr, status: CliStatus::ExitStatus) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             can Global.Read:
@@ -71,34 +77,76 @@ module AgentInstallCommand:
             can Global.Read:
                 git: mutable darray[u8] = []
                 commit: mutable darray[u8] = []
-                recorded: bool = AgentCoreRecord::read(ProjectFiles::path_join_bytes(ProjectFiles::path_join(directory, "index/core"), ByteText::with_text(version.clone(), ".json")), version, local_index, &git, &commit)
-                environment: darray[u8] = ProjectFiles::path_join_bytes(ProjectFiles::path_join(directory, "core"), version)
-                python: darray[u8] = ProjectFiles::path_join(environment, "bin/python")
+                lock_file: mutable darray[u8] = []
+                lock_digest: mutable darray[u8] = []
+                recorded: bool =
+                    record: darray[u8] = ProjectFiles::path_join_bytes(ProjectFiles::path_join(directory, "index/core"), ByteText::with_text(version.clone(), ".json"))
+                    AgentCoreRecord::read(record, version, local_index, &git, &commit) and AgentCoreRecord::lock(record, &lock_file, &lock_digest) != AgentCoreRecord::Lock.Malformed
+                python: darray[u8] = ProjectFiles::path_join(ProjectFiles::path_join_bytes(ProjectFiles::path_join(directory, "core"), version), "bin/python")
                 if not recorded:
                     failed("error: the agent package index has no valid record for that core version\n", CliStatus::resolution_failed)
                 elif ByteText::equal(current_python, python):
                     report("the Elisa agent core is already installed: ", version)
-                elif UserData::prepare("agent/core").count == 0.usize():
-                    failed("error: could not create agent/core in the elisapkg home\n", CliStatus::security_failed)
+                elif UserData::prepare("agent/core").count == 0.usize() or UserData::prepare("agent/source").count == 0.usize():
+                    failed("error: could not create agent/core and agent/source in the elisapkg home\n", CliStatus::security_failed)
                 else:
-                    install_environment(directory, environment, python, AgentCoreRecord::requirement(git, commit), version)
+                    install_environment(directory, version, git, commit, lock_file, lock_digest)
 
-        # Build the environment, install the core into it and record it.
-        def install_environment(directory: darray[u8]&, environment: darray[u8]&, python: darray[u8]&, requirement: darray[u8]&, version: darray[u8]&) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+        # Build the environment of `version`, install the core into it and
+        # record it. An empty `lock_file` means the release has no lock.
+        def install_environment(directory: darray[u8]&, version: darray[u8]&, git: darray[u8]&, commit: darray[u8]&, lock_file: darray[u8]&, lock_digest: darray[u8]&) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             can Global.Read:
+                environment: darray[u8] = ProjectFiles::path_join_bytes(ProjectFiles::path_join(directory, "core"), version)
+                python: darray[u8] = ProjectFiles::path_join(environment, "bin/python")
                 installer: AgentTools::Installer = AgentTools::installer()
                 if installer == AgentTools::Installer.Missing:
                     failed("error: installing the Elisa agent needs `uv`, or `python3` 3.11 or newer with its venv module, on PATH; elisapkg downloads neither\n", CliStatus::operation_failed)
                 elif not AgentTools::create_environment(installer, environment):
                     failed("error: could not create the agent's Python environment; Python 3.11 or newer must be installed\n", CliStatus::operation_failed)
-                elif not AgentTools::install_requirement(installer, python, requirement):
-                    failed("error: could not install the Elisa agent core at its recorded commit\n", CliStatus::source_failed)
-                elif not AgentTools::imports_agent(python):
-                    failed("error: the installed Elisa agent core does not provide its command\n", CliStatus::operation_failed)
-                elif not AgentRuntime::write(directory, python):
-                    failed("error: could not write the agent runtime record\n", CliStatus::operation_failed)
                 else:
-                    report("installed the Elisa agent core ", version)
+                    installed: CliStatus::ExitStatus = install_resolved(installer, python, AgentCoreRecord::requirement(git, commit)) if lock_file.count == 0.usize() else install_pinned(installer, python, ProjectFiles::path_join_bytes(ProjectFiles::path_join(directory, "source"), version), git, commit, lock_file, lock_digest)
+                    if installed != CliStatus::success:
+                        installed
+                    elif not AgentTools::imports_agent(python):
+                        failed("error: the installed Elisa agent core does not provide its command\n", CliStatus::operation_failed)
+                    elif not AgentRuntime::write(directory, python):
+                        failed("error: could not write the agent runtime record\n", CliStatus::operation_failed)
+                    else:
+                        report("installed the Elisa agent core ", version)
+
+        # A release without a lock: the installer resolves the dependencies.
+        def install_resolved(installer: AgentTools::Installer, python: darray[u8]&, requirement: darray[u8]&) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            requires installer != AgentTools::Installer.Missing
+            can Global.Read:
+                CliOutput::write_error("warning: this core release has no lock, so its dependencies are not pinned\n")
+                if AgentTools::install_requirement(installer, python, requirement):
+                    CliStatus::success
+                else:
+                    failed("error: could not install the Elisa agent core at its recorded commit\n", CliStatus::source_failed)
+
+        # A release with a lock: fetch the code into `source`, check the lock
+        # file against the digest in the record, install exactly what it pins
+        # and then the core itself from the fetched files.
+        def install_pinned(installer: AgentTools::Installer, python: darray[u8]&, source: darray[u8]&, git: darray[u8]&, commit: darray[u8]&, lock_file: darray[u8]&, lock_digest: darray[u8]&) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            requires installer != AgentTools::Installer.Missing and lock_file.count > 0
+            can Global.Read:
+                lock: darray[u8] = ProjectFiles::path_join_bytes(source, lock_file)
+                if not AgentTools::fetch_source(source, git, commit):
+                    failed("error: could not fetch the Elisa agent core at its recorded commit\n", CliStatus::source_failed)
+                elif not lock_matches(lock, lock_digest):
+                    failed("error: the core's lock file does not match the SHA-256 in its record; nothing was installed\n", CliStatus::security_failed)
+                elif not AgentTools::install_locked(installer, python, lock):
+                    failed("error: could not install the core's pinned dependencies; a download that differs from its hash is refused\n", CliStatus::source_failed)
+                elif not AgentTools::install_source(installer, python, source):
+                    failed("error: could not build and install the Elisa agent core from its fetched files\n", CliStatus::operation_failed)
+                else:
+                    CliStatus::success
+
+        # Whether the file at `lock` has the SHA-256 `digest`.
+        def lock_matches(lock: darray[u8]&, digest: darray[u8]&) -> bool can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            contents: mutable darray[u8] = []
+            actual: mutable darray[u8] = []
+            Platform::read_bounded_file(lock, maximum_lock_bytes, &contents) and Integrity::sha256_hex(contents, &actual) and ByteText::equal(actual, digest)
 
         def report(message: cstr, version: darray[u8]&) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             can Global.Read:

@@ -15,6 +15,7 @@ part of the home.
 | `lang/packages/` | Reserved for Elisa libraries. |
 | `agent/runtime` | The agent runtime in use: the core installed by `elisapkg agent install`, or the checkout linked with `elisapkg agent link PATH`. |
 | `agent/core/VERSION/` | The Python environment of one installed agent core release. |
+| `agent/source/VERSION/` | The files of that release at its recorded commit, which the core was installed from. |
 | `agent/` (the rest) | The Elisa agent's own files, managed by its `elisa-agent` command: `store/` holds shared content-addressed objects, `blobs/` holds large weight and data files by digest, `index/` is its copy of the package index, and `agents/NAME/` holds each agent's lock and its spawned instances. |
 | `trust/` | Registry rollback state, one `<sha256-of-registry-root>.state` file per registry. |
 
@@ -39,6 +40,11 @@ elisapkg agent spawn demo -- python host.py
 `agent install [VERSION]` reads the release's record from the agent package
 index, which pins the core to a git commit, creates a Python environment in
 `agent/core/VERSION`, and installs the core and its Python dependencies there.
+When the record names a lock, the dependencies are exactly those pinned by the
+release's hashed requirements file: the file must match the SHA-256 in the
+record, every download must match a hash in the file, and nothing else is
+resolved. A release without a lock still installs, with a line saying that its
+dependencies are not pinned.
 Without a version it installs the highest release; installing another version
 switches the runtime to it. It needs `git`, and either `uv` or a `python3` of
 3.11 or newer with its `venv` module, on `PATH`. elisapkg downloads neither of

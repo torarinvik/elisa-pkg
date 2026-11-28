@@ -5,11 +5,14 @@
 #
 #   {"elisa-agent-core": 1, "version": "0.1.0",
 #    "code": {"git": "https://...", "commit": "<40 hex>", "license": "..."},
-#    "requires": {"python": ">=3.11"}}
+#    "requires": {"python": ">=3.11"},
+#    "lock": {"file": "requirements.lock", "sha256": "<64 hex>"}}
 #
 # The commit is the identity of the code; the git location only says where to
 # fetch it. A local index, used for development and tests, may name the code
-# by absolute path.
+# by absolute path. The optional `lock` names a requirements file inside the
+# code that pins every dependency by hash, and the SHA-256 of that file.
+include "../integrity.elisa"
 include "../json.elisa"
 include "../platform.elisa"
 include "../project/files.elisa"
@@ -18,6 +21,12 @@ include "../text/bytes.elisa"
 module AgentCoreRecord:
     public:
         const maximum_record_bytes: usize = 65536.usize()
+
+        # What a record says about the lock of its dependencies.
+        const enum Lock of u8:
+            Absent
+            Named
+            Malformed
 
         # Dotted numbers: one to four parts of one to nine digits each.
         def valid_version(version: darray[u8]&) -> bool:
@@ -87,6 +96,26 @@ module AgentCoreRecord:
                 Json::object_string_value(raw, code_start, code_finish, "commit", commit_out) and
                 valid_commit(commit_out) and valid_location(git_out, local_index)
 
+        # The lock named by the record at `path`, which `read` accepted: the
+        # requirements file, as a path inside the code, and its SHA-256 in
+        # lowercase hexadecimal. Both are meaningful only when the result is
+        # `Named`.
+        def lock(path: darray[u8]&, file_out: mutable darray[u8]&, digest_out: mutable darray[u8]&) -> Lock can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            file_out.resize(0)
+            digest_out.resize(0)
+            raw: mutable darray[u8] = []
+            return Lock.Malformed if not Platform::read_bounded_file(path, maximum_record_bytes, &raw) or not Json::valid_document(raw)
+            object_start: usize = Json::root_start(raw)
+            object_finish: usize = Json::root_object_end(raw, object_start)
+            return Lock.Malformed if object_finish == raw.count or raw[object_start] != 123
+            return Lock.Absent if not Json::object_has_key(raw, object_start, object_finish, "lock")
+            lock_start: mutable usize = 0
+            lock_finish: mutable usize = 0
+            Lock.Named if Json::object_value_span(raw, object_start, object_finish, "lock", &lock_start, &lock_finish) and
+                Json::object_string_value(raw, lock_start, lock_finish, "file", file_out) and
+                Json::object_string_value(raw, lock_start, lock_finish, "sha256", digest_out) and
+                valid_lock_file(file_out) and Integrity::valid_sha256_hex(digest_out) else Lock.Malformed
+
         # A git location `agent install` may fetch from: an `https` address,
         # or an absolute path when `local` allows it. It holds no spaces or
         # control bytes when it is an address, and never starts an option.
@@ -108,6 +137,7 @@ module AgentCoreRecord:
         const maximum_parts: usize = 4.usize()
         const maximum_part_digits: usize = 9.usize()
         const maximum_location_bytes: usize = 2000.usize()
+        const maximum_lock_file_bytes: usize = 255.usize()
         const hexadecimal_digits: cstr = "0123456789ABCDEF"
 
         # The number in part `wanted` of a version, or -1 when it has fewer parts.
@@ -130,6 +160,15 @@ module AgentCoreRecord:
             return false if commit.count != 40.usize()
             for index in 0..<commit.count |valid: bool = true| -> valid:
                 break false if not ((commit[index] >= 48 and commit[index] <= 57) or (commit[index] >= 97 and commit[index] <= 102))
+
+        # A relative path of names that start with a letter or digit and hold
+        # only letters, digits, '.', '_' and '-', so it stays inside the code
+        # and never starts an option.
+        def valid_lock_file(file: darray[u8]&) -> bool:
+            return false if file.count == 0.usize() or file.count > maximum_lock_file_bytes or file[file.count - 1.usize()] == 47
+            for index in 0..<file.count |valid: bool = true| -> valid:
+                byte: u8 = file[index]
+                break false if not ((byte >= 48 and byte <= 57) or (byte >= 65 and byte <= 90) or (byte >= 97 and byte <= 122)) and (index == 0.usize() or file[index - 1.usize()] == 47 or (byte != 46 and byte != 95 and byte != 45 and byte != 47))
 
         # "file://" and the absolute `path` with every byte outside
         # letters, digits, '/', '-', '.', '_' and '~' percent-encoded.

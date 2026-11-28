@@ -379,7 +379,8 @@ the environment of a local checkout and downloads nothing. Fixture:
 `elisapkg agent install [VERSION]` installs a released agent core, the one
 Python environment elisapkg creates. The index pins each core release in
 `core/VERSION.json` to a git location and an exact commit (`elisa-agent-core`,
-`version`, `code` with `git`, `commit` and `license`, and `requires.python`).
+`version`, `code` with `git`, `commit` and `license`, `requires.python`, and
+an optional `lock`).
 `install` clones the index into `agent/index`, or fast-forwards its copy from
 the configured location, chooses the named or the highest version, creates an
 environment in `agent/core/VERSION`, installs the core at the pinned commit
@@ -388,8 +389,20 @@ only then writes `agent/runtime`. An interrupted installation is therefore
 never used, and the next one replaces what it left. elisapkg still resolves
 and builds no Python itself: it runs `uv` from `PATH`, or without uv a
 `python3` of 3.11 or newer and its pip, and downloads neither; uv is told not
-to fetch an interpreter. The installer downloads the core's dependencies from
-the Python package index, which the core record does not pin. A linked
+to fetch an interpreter. A record's `lock` names a requirements file inside
+the core, generated from the core's own lock, that pins every dependency and
+the build backend to a version and SHA-256 hashes, together with the SHA-256
+of that file. For such a release `install` fetches the commit into
+`agent/source/VERSION`, refuses a lock file whose digest differs from the
+record, has the installer install exactly what the file pins, with hashes
+required and from wheels only so that no build tool is fetched unpinned, and
+then builds and installs the core from the fetched files with dependency
+resolution, build isolation and the network all switched off. The commit and
+the digests are therefore the identity of everything installed; the Python
+package index only supplies bytes that must match. A release without a lock
+is installed by its git address as before, the installer resolving its
+dependencies, and `install` says that they are not pinned. Dependencies of
+expert packages, which the agent's own `add` installs, remain unpinned. A linked
 checkout is never replaced: `install` refuses until `agent unlink`. The index
 location is `ELISA_AGENT_INDEX`, else the public index; a local index may name
 the code by absolute path. Fixture: `scripts/smoke/agent_install.sh`.
