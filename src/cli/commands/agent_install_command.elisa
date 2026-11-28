@@ -1,0 +1,108 @@
+# `elisapkg agent install [VERSION]`: install the Elisa agent core.
+#
+# The agent package index pins each core release to a git commit. `install`
+# brings its copy of the index up to date, creates a Python environment in
+# `agent/core/VERSION` of the elisapkg home, installs the core at the pinned
+# commit into it, and records that environment as the agent runtime. The
+# record is written last, so an interrupted installation is never used.
+include "../../agent/core_record.elisa"
+include "../../agent/runtime.elisa"
+include "../../agent/tools.elisa"
+include "../../platform.elisa"
+include "../../project/files.elisa"
+include "../../state/user_data.elisa"
+include "../../text/bytes.elisa"
+include "../output.elisa"
+include "../status.elisa"
+
+module AgentInstallCommand:
+    public:
+        # `requested` is the version to install, or empty for the highest.
+        def run(requested: darray[u8]&) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global.Read:
+                directory: darray[u8] = AgentRuntime::prepared_directory()
+                current_python: mutable darray[u8] = []
+                linked: i64 = -2 if directory.count == 0.usize() else AgentRuntime::read(directory, &current_python)
+                location: darray[u8] = index_location()
+                if directory.count == 0.usize():
+                    failed("error: the agent directory under the elisapkg home ($ELISAPKG_HOME or $HOME/.elisapkg) is unsafe or writable by another user\n", CliStatus::security_failed)
+                elif requested.count > 0.usize() and not AgentCoreRecord::valid_version(requested):
+                    failed("error: usage: elisapkg agent install [VERSION], where VERSION is dotted numbers such as 0.1.0\n", CliStatus::usage)
+                elif linked != 0 and linked != -2:
+                    failed("error: the agent runtime record is unreadable; run `elisapkg agent unlink` first\n", CliStatus::operation_failed)
+                elif linked == 0 and not ByteText::starts_with(current_python, ProjectFiles::path_join(directory, "core/")):
+                    failed("error: an agent checkout is linked; run `elisapkg agent unlink` before installing a release\n", CliStatus::operation_failed)
+                elif not AgentCoreRecord::valid_location(location, true):
+                    failed("error: ELISA_AGENT_INDEX must be an https address or an absolute path\n", CliStatus::usage)
+                elif not AgentTools::refresh_index(ProjectFiles::path_join(directory, "index"), location):
+                    failed("error: could not fetch the agent package index; git must be installed and the index reachable\n", CliStatus::source_failed)
+                else:
+                    install_from_index(directory, requested, current_python, not ByteText::starts_with_text(location, "https://"))
+
+    private:
+        const public_index: cstr = "https://github.com/torarinvik/elisa-agent-index"
+
+        def failed(message: cstr, status: CliStatus::ExitStatus) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global.Read:
+                CliOutput::write_error(message)
+                status
+
+        # `ELISA_AGENT_INDEX` when it is set and not empty, else the public index.
+        def index_location() -> darray[u8] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            configured: darray[u8] =
+                if Platform::environment_variable("ELISA_AGENT_INDEX") is configured_value:
+                    ByteText::with_bounded_text([], configured_value.cast[cstr])
+                else:
+                    []
+            configured if configured.count > 0.usize() else ByteText::with_text([], public_index)
+
+        # Choose the version from the refreshed index and install it.
+        # `current_python` is the recorded runtime, or empty.
+        def install_from_index(directory: darray[u8]&, requested: darray[u8]&, current_python: darray[u8]&, local_index: bool) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global.Read:
+                version: mutable darray[u8] = requested.clone()
+                if requested.count == 0.usize() and not AgentCoreRecord::highest_version(ProjectFiles::path_join(directory, "index/core"), &version):
+                    failed("error: the agent package index has no core release\n", CliStatus::resolution_failed)
+                else:
+                    install_version(directory, version, current_python, local_index)
+
+        # Read the record of `version` and install the commit it pins.
+        def install_version(directory: darray[u8]&, version: darray[u8]&, current_python: darray[u8]&, local_index: bool) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global.Read:
+                git: mutable darray[u8] = []
+                commit: mutable darray[u8] = []
+                recorded: bool = AgentCoreRecord::read(ProjectFiles::path_join_bytes(ProjectFiles::path_join(directory, "index/core"), ByteText::with_text(version.clone(), ".json")), version, local_index, &git, &commit)
+                environment: darray[u8] = ProjectFiles::path_join_bytes(ProjectFiles::path_join(directory, "core"), version)
+                python: darray[u8] = ProjectFiles::path_join(environment, "bin/python")
+                if not recorded:
+                    failed("error: the agent package index has no valid record for that core version\n", CliStatus::resolution_failed)
+                elif ByteText::equal(current_python, python):
+                    report("the Elisa agent core is already installed: ", version)
+                elif UserData::prepare("agent/core").count == 0.usize():
+                    failed("error: could not create agent/core in the elisapkg home\n", CliStatus::security_failed)
+                else:
+                    install_environment(directory, environment, python, AgentCoreRecord::requirement(git, commit), version)
+
+        # Build the environment, install the core into it and record it.
+        def install_environment(directory: darray[u8]&, environment: darray[u8]&, python: darray[u8]&, requirement: darray[u8]&, version: darray[u8]&) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global.Read:
+                installer: AgentTools::Installer = AgentTools::installer()
+                if installer == AgentTools::Installer.Missing:
+                    failed("error: installing the Elisa agent needs `uv`, or `python3` 3.11 or newer with its venv module, on PATH; elisapkg downloads neither\n", CliStatus::operation_failed)
+                elif not AgentTools::create_environment(installer, environment):
+                    failed("error: could not create the agent's Python environment; Python 3.11 or newer must be installed\n", CliStatus::operation_failed)
+                elif not AgentTools::install_requirement(installer, python, requirement):
+                    failed("error: could not install the Elisa agent core at its recorded commit\n", CliStatus::source_failed)
+                elif not AgentTools::imports_agent(python):
+                    failed("error: the installed Elisa agent core does not provide its command\n", CliStatus::operation_failed)
+                elif not AgentRuntime::write(directory, python):
+                    failed("error: could not write the agent runtime record\n", CliStatus::operation_failed)
+                else:
+                    report("installed the Elisa agent core ", version)
+
+        def report(message: cstr, version: darray[u8]&) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global.Read:
+                CliOutput::write_ok(message)
+                CliOutput::write_bytes(1, version)
+                CliOutput::write_ok("\n")
+                CliStatus::success

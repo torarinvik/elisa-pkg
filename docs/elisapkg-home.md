@@ -13,7 +13,8 @@ part of the home.
 | `lang/elisac/NAME/` | One registered Elisa toolchain. A linked checkout has a single `toolchain` record file. |
 | `lang/settings.json` | Language settings. `default-toolchain` names the toolchain builds use. |
 | `lang/packages/` | Reserved for Elisa libraries. |
-| `agent/runtime` | The Elisa agent checkout linked with `elisapkg agent link PATH`. |
+| `agent/runtime` | The agent runtime in use: the core installed by `elisapkg agent install`, or the checkout linked with `elisapkg agent link PATH`. |
+| `agent/core/VERSION/` | The Python environment of one installed agent core release. |
 | `agent/` (the rest) | The Elisa agent's own files, managed by its `elisa-agent` command: `store/` holds shared content-addressed objects, `blobs/` holds large weight and data files by digest, `index/` is its copy of the package index, and `agents/NAME/` holds each agent's lock and its spawned instances. |
 | `trust/` | Registry rollback state, one `<sha256-of-registry-root>.state` file per registry. |
 
@@ -24,24 +25,45 @@ export PATH="$HOME/.elisapkg/bin:$PATH"
 ## The Elisa agent
 
 The Elisa agent is a separate Python system with its own `elisa-agent`
-command. elisapkg links one local checkout of it and forwards commands:
+command. elisapkg installs a released agent core, or links a local checkout,
+and forwards commands to it:
 
 ```sh
-elisapkg agent link /absolute/path/to/elisa-agent
+elisapkg agent install
 elisapkg agent add nca-example
 elisapkg agent create demo
 elisapkg agent list
 elisapkg agent spawn demo -- python host.py
+```
+
+`agent install [VERSION]` reads the release's record from the agent package
+index, which pins the core to a git commit, creates a Python environment in
+`agent/core/VERSION`, and installs the core and its Python dependencies there.
+Without a version it installs the highest release; installing another version
+switches the runtime to it. It needs `git`, and either `uv` or a `python3` of
+3.11 or newer with its `venv` module, on `PATH`. elisapkg downloads neither of
+those: when both are missing it stops and says so. The environment takes
+several hundred megabytes, most of it PyTorch. `ELISA_AGENT_INDEX` names
+another index, as an `https` address or an absolute path.
+
+To work on the agent itself, link a checkout instead:
+
+```sh
+elisapkg agent link /absolute/path/to/elisa-agent
 elisapkg agent unlink
 ```
 
+`link` needs a Python environment in the checkout's `.venv` and its
+`src/nca/agents.py`, and downloads or installs nothing. `install` never
+replaces a linked checkout: run `agent unlink` first. `unlink` removes only
+the record and keeps the agents and any installed core.
+
 `agent add` is the agent's own command: it downloads a package's code and
-files as its index record pins them, into the linked environment. `link` needs a Python environment in the checkout's `.venv` and its
-`src/nca/agents.py`, and downloads or installs nothing. Every other command
-line after `agent` is passed unchanged, with the caller's environment, to the
-linked environment's interpreter, and its exit status becomes elisapkg's.
-Agents and their state are run with your account's permissions; elisapkg does
-not sandbox them. `unlink` removes only the record and keeps the agents.
+files as its index record pins them, into the runtime's environment. Every
+command line after `agent` other than `install`, `link` and `unlink` is passed
+unchanged, with the caller's environment, to the runtime's interpreter, and
+its exit status becomes elisapkg's. Agents and their state are run with your
+account's permissions; elisapkg does not sandbox them.
 
 ## Trust
 

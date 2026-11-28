@@ -370,12 +370,29 @@ distributions, so elisapkg does not resolve or build them. The agent's own
 content-addressed object store and, per named agent, a lock of package
 versions and object references plus one state directory per spawned
 instance. elisapkg's part is to choose the agent runtime and launch that
-command. The first phase, like toolchains, links a local checkout:
-`elisapkg agent link PATH` records the interpreter of the checkout's
-environment in `agent/runtime`, and every other `agent` command line replaces
-the elisapkg process with that interpreter running the agent's command.
-Nothing is downloaded. Installing a pinned runtime follows once the agent is
-published. Fixture: `scripts/smoke/agent_runtime.sh`.
+command. `agent/runtime` records the interpreter of one Python environment,
+and every other `agent` command line replaces the elisapkg process with that
+interpreter running the agent's command. `elisapkg agent link PATH` records
+the environment of a local checkout and downloads nothing. Fixture:
+`scripts/smoke/agent_runtime.sh`.
+
+`elisapkg agent install [VERSION]` installs a released agent core, the one
+Python environment elisapkg creates. The index pins each core release in
+`core/VERSION.json` to a git location and an exact commit (`elisa-agent-core`,
+`version`, `code` with `git`, `commit` and `license`, and `requires.python`).
+`install` clones the index into `agent/index`, or fast-forwards its copy from
+the configured location, chooses the named or the highest version, creates an
+environment in `agent/core/VERSION`, installs the core at the pinned commit
+with its Python dependencies, checks that the agent's command imports, and
+only then writes `agent/runtime`. An interrupted installation is therefore
+never used, and the next one replaces what it left. elisapkg still resolves
+and builds no Python itself: it runs `uv` from `PATH`, or without uv a
+`python3` of 3.11 or newer and its pip, and downloads neither; uv is told not
+to fetch an interpreter. The installer downloads the core's dependencies from
+the Python package index, which the core record does not pin. A linked
+checkout is never replaced: `install` refuses until `agent unlink`. The index
+location is `ELISA_AGENT_INDEX`, else the public index; a local index may name
+the code by absolute path. Fixture: `scripts/smoke/agent_install.sh`.
 
 Expert packages will be distributed through an index that hosts metadata
 only. A package version is an immutable record naming a git location with an
@@ -404,8 +421,8 @@ when the code has no licence, a required blob has no source, or a published
 blob lacks a licence or attribution. Published versions are never changed.
 The agent's `elisa-agent add` keeps a copy of the index in `agent/index` that
 only fast-forwards, installs the code at the recorded commit, and admits each
-required blob only when its size and SHA-256 match. elisapkg itself still
-downloads nothing; it forwards `agent add` to the agent's command.
+required blob only when its size and SHA-256 match. elisapkg forwards
+`agent add` to the agent's command and downloads no expert package itself.
 Installing an expert runs its code, so shared
 weights must use formats that cannot execute code on load, and running
 third-party agents inside the build sandbox is a prerequisite for a public

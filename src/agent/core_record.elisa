@@ -1,0 +1,144 @@
+# Core release records of the Elisa agent.
+#
+# The agent package index keeps one immutable record per published version of
+# the agent core, `core/VERSION.json`:
+#
+#   {"elisa-agent-core": 1, "version": "0.1.0",
+#    "code": {"git": "https://...", "commit": "<40 hex>", "license": "..."},
+#    "requires": {"python": ">=3.11"}}
+#
+# The commit is the identity of the code; the git location only says where to
+# fetch it. A local index, used for development and tests, may name the code
+# by absolute path.
+include "../json.elisa"
+include "../platform.elisa"
+include "../project/files.elisa"
+include "../text/bytes.elisa"
+
+module AgentCoreRecord:
+    public:
+        const maximum_record_bytes: usize = 65536.usize()
+
+        # Dotted numbers: one to four parts of one to nine digits each.
+        def valid_version(version: darray[u8]&) -> bool:
+            return false if version.count == 0.usize() or version[version.count - 1.usize()] == 46
+            for index in 0..<version.count |valid: bool = true, digits: usize = 0.usize(), parts: usize = 1.usize()| -> valid:
+                separator: bool = version[index] == 46
+                break false if not separator and (version[index] < 48 or version[index] > 57 or digits == maximum_part_digits)
+                break false if separator and (digits == 0.usize() or parts == maximum_parts)
+                if separator:
+                    digits <- 0.usize()
+                    parts <- parts + 1.usize()
+                else:
+                    digits <- digits + 1.usize()
+
+        # Whether `left` orders before `right`, part by part as numbers. A
+        # version that is a prefix of another orders before it.
+        def version_less(left: darray[u8]&, right: darray[u8]&) -> bool:
+            requires valid_version(left) and valid_version(right)
+            for index in 0..<maximum_parts |less: bool = false| -> less:
+                left_part: i64 = part(left, index)
+                right_part: i64 = part(right, index)
+                break left_part < right_part if left_part != right_part
+
+        # The highest version with a record in the index directory `core`.
+        # Returns false when the directory is unreadable or holds no record.
+        def highest_version(core_directory: darray[u8]&, out: mutable darray[u8]&) -> bool can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            requires core_directory.count > 0
+            out.resize(0)
+            highest: darray[u8] =
+                listing: mutable darray[u8] = []
+                listing <- listing.resize(262144)
+                collected: i64 =
+                    directory_c: darray[u8] = ProjectFiles::with_null_terminator(core_directory)
+                    listing_raw: mutable u8& = (&listing[0]).cast[mutable u8&] can Unsafe.PointerCast
+                    Platform::list_entry_names(((&directory_c[0]).cast[cstr] can Unsafe.PointerCast), listing_raw, listing.count)
+                return false if collected < 0
+                while cursor < collected.usize() |listing, cursor: usize = 0.usize(), entry_start: usize = 0.usize(), best: darray[u8] = []| -> best:
+                    entry_start <- cursor
+                    while cursor < collected.usize() and listing[cursor] != 0 |listing, cursor|:
+                        cursor <- cursor + 1.usize()
+                    cursor <- cursor + 1.usize()
+                    candidate: darray[u8] = record_version(listing, entry_start, cursor - 1.usize())
+                    best <- candidate if candidate.count > 0.usize() and (best.count == 0.usize() or version_less(best, candidate))
+            ByteText::append(out, highest)
+            highest.count > 0.usize()
+
+        # Read the record at `path`, which must describe `version`, into the
+        # code's git location and commit. `local_index` admits a code location
+        # that is an absolute path. Returns false for a missing, malformed or
+        # mismatched record.
+        def read(path: darray[u8]&, version: darray[u8]&, local_index: bool, git_out: mutable darray[u8]&, commit_out: mutable darray[u8]&) -> bool can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            requires valid_version(version)
+            git_out.resize(0)
+            commit_out.resize(0)
+            raw: mutable darray[u8] = []
+            return false if not Platform::read_bounded_file(path, maximum_record_bytes, &raw) or not Json::valid_document(raw) or not Json::unique_object_keys(raw)
+            object_start: usize = Json::root_start(raw)
+            object_finish: usize = Json::root_object_end(raw, object_start)
+            return false if object_finish == raw.count or raw[object_start] != 123
+            format: mutable u64 = 0
+            code_start: mutable usize = 0
+            code_finish: mutable usize = 0
+            Json::object_unsigned_value(raw, object_start, object_finish, "elisa-agent-core", &format) and format == 1.u64() and
+                Json::object_string_equals(raw, object_start, object_finish, "version", version) and
+                Json::object_value_span(raw, object_start, object_finish, "code", &code_start, &code_finish) and
+                Json::object_string_value(raw, code_start, code_finish, "git", git_out) and
+                Json::object_string_value(raw, code_start, code_finish, "commit", commit_out) and
+                valid_commit(commit_out) and valid_location(git_out, local_index)
+
+        # A git location `agent install` may fetch from: an `https` address,
+        # or an absolute path when `local` allows it. It holds no spaces or
+        # control bytes when it is an address, and never starts an option.
+        def valid_location(location: darray[u8]&, local: bool) -> bool:
+            return false if location.count < 2.usize() or location.count > maximum_location_bytes
+            remote: bool = ByteText::starts_with_text(location, "https://")
+            return false if not remote and (not local or location[0] != 47)
+            for index in 0..<location.count |valid: bool = true| -> valid:
+                break false if location[index] < 32 or location[index] == 127 or (remote and location[index] == 32)
+
+        # "git+LOCATION@COMMIT", the requirement an installer fetches. A path
+        # becomes a percent-encoded `file` address.
+        def requirement(git: darray[u8]&, commit: darray[u8]&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            requires valid_commit(commit)
+            source: darray[u8] = git.clone() if ByteText::starts_with_text(git, "https://") else file_address(git)
+            ByteText::with_bytes(ByteText::with_text(ByteText::with_bytes(ByteText::with_text([], "git+"), source), "@"), commit)
+
+    private:
+        const maximum_parts: usize = 4.usize()
+        const maximum_part_digits: usize = 9.usize()
+        const maximum_location_bytes: usize = 2000.usize()
+        const hexadecimal_digits: cstr = "0123456789ABCDEF"
+
+        # The number in part `wanted` of a version, or -1 when it has fewer parts.
+        def part(version: darray[u8]&, wanted: usize) -> i64:
+            for index in 0..<version.count |value: i64 = -1, current: usize = 0.usize()| -> value:
+                if version[index] == 46:
+                    current <- current + 1.usize()
+                elif current == wanted:
+                    value <- (0 if value < 0 else value * 10) + version[index].i64() - 48
+
+        # The version a listing entry "VERSION.json" names, or empty.
+        def record_version(listing: darray[u8]&, start: usize, finish: usize) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            requires start <= finish and finish <= listing.count
+            return [] if finish - start <= 5.usize() or not ByteText::range_equals_text(listing, finish - 5.usize(), finish, ".json")
+            version: darray[u8] = ByteText::with_range([], listing, start, finish - 5.usize())
+            version if valid_version(version) else []
+
+        # Forty lowercase hexadecimal digits.
+        def valid_commit(commit: darray[u8]&) -> bool:
+            return false if commit.count != 40.usize()
+            for index in 0..<commit.count |valid: bool = true| -> valid:
+                break false if not ((commit[index] >= 48 and commit[index] <= 57) or (commit[index] >= 97 and commit[index] <= 102))
+
+        # "file://" and the absolute `path` with every byte outside
+        # letters, digits, '/', '-', '.', '_' and '~' percent-encoded.
+        def file_address(path: darray[u8]&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            for index in 0..<path.count |address: darray[u8] = ByteText::with_text([], "file://")| -> address:
+                byte: u8 = path[index]
+                if (byte >= 48 and byte <= 57) or (byte >= 65 and byte <= 90) or (byte >= 97 and byte <= 122) or byte == 47 or byte == 45 or byte == 46 or byte == 95 or byte == 126:
+                    address <- address.push(byte)
+                else:
+                    address <- address.push(37)
+                    address <- address.push(hexadecimal_digits[(byte / 16).usize()].u8())
+                    address <- address.push(hexadecimal_digits[(byte % 16).usize()].u8())
