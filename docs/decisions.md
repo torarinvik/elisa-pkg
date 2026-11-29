@@ -401,8 +401,7 @@ resolution, build isolation and the network all switched off. The commit and
 the digests are therefore the identity of everything installed; the Python
 package index only supplies bytes that must match. A release without a lock
 is installed by its git address as before, the installer resolving its
-dependencies, and `install` says that they are not pinned. Dependencies of
-expert packages, which the agent's own `add` installs, remain unpinned. A linked
+dependencies, and `install` says that they are not pinned. A linked
 checkout is never replaced: `install` refuses until `agent unlink`. The index
 location is `ELISA_AGENT_INDEX`, else the public index; a local index may name
 the code by absolute path. Fixture: `scripts/smoke/agent_install.sh`.
@@ -417,7 +416,8 @@ Branches and tags are never recorded. A record carries the package name and
 version, `code` (`git`, `commit`, `license`), `requires` (core and Python
 versions), the entry-point names it `contributes`, and `blobs`, each with a
 `name`, `sha256`, `bytes`, a list of `sources`, an SPDX `license`, the
-`attribution` its licence obliges, and whether it is `optional`. Until an
+`attribution` its licence obliges, and whether it is `optional`, and it may
+carry a `lock` like a core record's. Until an
 index exists, `git` may be a local path. Weights may ride inside a
 distribution when each file is at most 16 MiB and all together at most
 32 MiB; larger files are blobs, kept by digest in `agent/blobs/sha256/` and
@@ -434,7 +434,22 @@ when the code has no licence, a required blob has no source, or a published
 blob lacks a licence or attribution. Published versions are never changed.
 The agent's `elisa-agent add` keeps a copy of the index in `agent/index` that
 only fast-forwards, installs the code at the recorded commit, and admits each
-required blob only when its size and SHA-256 match. elisapkg forwards
+required blob only when its size and SHA-256 match. Dependencies of expert
+packages are pinned the way the core's are. A package's `lock` names a
+requirements file in the package at that commit, with the SHA-256 of the
+file, that pins by hash every dependency the package adds to those the core's
+lock pins. For such a release `add` fetches the commit, refuses a lock file
+whose digest differs from the record, has the installer install exactly what
+the file pins, with hashes required and from wheels only, and then builds and
+installs the package from the fetched files with dependency resolution, build
+isolation and the network switched off. Every distribution the environment
+already holds is given to the installer as a constraint at its version, so a
+lock that would change what the core's lock pins, or what an earlier package
+installed, is refused before anything is installed. The package is recorded
+as added only after all of this and its blobs succeeded. A release without a
+lock is installed by its git address, the installer resolving its
+dependencies, and `add` says that they are not pinned; cores before 0.1.5
+install every package that way. elisapkg forwards
 `agent add` to the agent's command and downloads no expert package itself.
 Installing an expert runs its code, so shared
 weights must use formats that cannot execute code on load, and running
