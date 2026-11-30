@@ -13,6 +13,7 @@ import subprocess
 import tarfile
 import tempfile
 from pathlib import Path
+from shlex import quote
 from urllib.parse import urlsplit
 from urllib.request import urlopen
 
@@ -104,6 +105,20 @@ def prepare_commands(prefix):
     tools.mkdir()
     (commands / "elisapkg").rename(tools / "elisapkg")
     launcher_root = 'root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd) || exit 1\n'
+    llvm = metadata["llvm_toolchain"]
+    major = re.match(r"[0-9]+", llvm["llvm_version"])
+    if major is None:
+        raise ValueError("compiler receipt has no LLVM major version")
+    recorded = quote(llvm["llvm_config_path"])
+    versioned = quote("llvm-config-" + major.group())
+    launcher_root += (
+        'if [ -z "${LLVM_CONFIG:-}" ]; then\n'
+        f'  if [ -x {recorded} ]; then export LLVM_CONFIG={recorded};\n'
+        f'  elif command -v {versioned} >/dev/null 2>&1; then\n'
+        f'    export LLVM_CONFIG="$(command -v {versioned})";\n'
+        '  fi\n'
+        'fi\n'
+    )
     for name, command in (
         ("elisapkg", ('ELISAPKG_HOME="${ELISAPKG_HOME:-$root/package-home}" '
                      'exec "$root/libexec/elisapkg" "$@"\n')),
