@@ -189,6 +189,9 @@ def pack(snapshot, manager, output):
 
 
 def main():
+    # The toolchain trust walk checks every directory, including those created
+    # implicitly while extracting an archive on a group-writable host.
+    os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     installer = commands.add_parser("install", help="install a verified bundle")
