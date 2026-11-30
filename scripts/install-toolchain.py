@@ -151,6 +151,8 @@ def install(source, expected, prefix):
 
 
 def pack(snapshot, manager, output):
+    if snapshot.resolve() in output.resolve().parents:
+        raise ValueError("write the bundle outside the compiler snapshot")
     with tempfile.TemporaryDirectory(prefix=".elisa-bundle-", dir=output.parent) as work:
         archive = Path(work) / "bundle.tar.gz"
         platform_file = Path(work) / "PLATFORM"

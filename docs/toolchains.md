@@ -62,14 +62,39 @@ unreadable, and `toolchain unlink` removes it without following the link.
 Malformed settings are an error for `toolchain default` and for builds, never
 an implicit "no default".
 
+## Installing a verified bundle
+
+The standalone installer bootstraps a native compiler and package manager
+from a verified platform archive without requiring an existing Elisa
+installation.
+
+```sh
+python3 scripts/install-toolchain.py install elisa-linux-x64.tar.gz --sha256 "$ELISA_BUNDLE_SHA256"
+export PATH="$HOME/.elisa/bin:$PATH"
+elisapkg toolchain list
+```
+
+Set `--prefix` to install under a different private directory. An existing
+installation is preserved. The installer compiles and runs a small Elisa
+program, then registers the compiler snapshot as the default toolchain
+for the installed launcher. The snapshot requires the LLVM build it was
+compiled with. Set `LLVM_CONFIG` if that LLVM is outside the default search
+path.
+
+Package builders can produce a native bundle and its SHA-256 from the
+compiler's installed Stage1 snapshot and a built `elisapkg` executable.
+
+```sh
+python3 scripts/install-toolchain.py pack "$HOME/.elisac/stage1" build/elisapkg elisa-linux-x64.tar.gz
+```
+
 ## Planned
 
-Linking local checkouts is the first phase. Later phases, recorded in
+Future distribution features, recorded in
 [decisions](decisions.md#d-015-toolchain-management), add:
 
-- Installing prebuilt, signed toolchain archives for macOS arm64, Linux x64
-  and arm64, and Windows x64 and arm64. Each archive carries the compiler
-  together with the LLVM tools (from the official llvm-project release
-  builds), z3, and the libraries they need, pinned as one tested set.
+- Publishing signed release archives for macOS arm64, Linux x64 and arm64,
+  and Windows x64 and arm64. Bundle the LLVM tools, Z3, and their libraries
+  as one pinned and tested set.
 - `toolchain update`, which replaces a whole set at once.
 - A per-project toolchain pin in `elisapkg.json`.
