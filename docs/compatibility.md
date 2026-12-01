@@ -112,6 +112,18 @@ them:
 - **Build sandbox.** The compiler runs at low integrity, so it can write only
   inside its scratch directory, which is labelled for it; see
   [security](security.md). File-size limits have no Windows equivalent.
-- **Signatures.** Ed25519 verification uses OpenSSL from a fixed MSYS2
-  location, checked like the macOS and Linux candidates.
+- **Signatures.** Ed25519 verification uses OpenSSL from a fixed location,
+  checked like the macOS and Linux candidates: first `C:/Program Files/OpenSSL`,
+  `OpenSSL-Win64`, `OpenSSL-Win64-ARM` and Git for Windows, which only
+  administrators can change, then the MSYS2 environments. By default every
+  signed-in user can modify `C:\msys64`, so MSYS2's OpenSSL is refused until
+  that write access is removed; copying `openssl.exe` and its `libcrypto` and
+  `libssl` DLLs into `C:/Program Files/OpenSSL/bin` also works.
+- **Agent runtime.** `agent install` and `agent link` take a native Windows
+  Python: the python.org installer's, whose environments keep the interpreter
+  in `Scripts`, or an MSYS2 CLANGARM64/CLANG64/UCRT64 one, which keeps it in
+  `bin`. MSYS2's own `/usr/bin/python3` is a POSIX build that native programs
+  cannot start. There is no `exec`, so `elisapkg agent ARGS...` runs the
+  runtime with its own standard streams and exits with its status. A local
+  `ELISA_AGENT_INDEX` may name code by drive path (`C:/...`).
 
