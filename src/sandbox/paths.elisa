@@ -1,0 +1,143 @@
+# Path helpers shared by the macOS profile and the Linux rules of the build
+# sandbox. Roots are kept as a list of zero-terminated canonical paths.
+include "../platform.elisa"
+include "../project/files.elisa"
+include "../text/bytes.elisa"
+
+module SandboxPaths:
+    public:
+        def absolute_path(value: darray[u8]&) -> bool:
+            value.count > 0.usize() and value[0] == 47
+
+        def add_existing_root(path: cstr, roots: mutable darray[u8]) -> darray[u8] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            root: mutable darray[u8] = []
+            if not ProjectFiles::canonical_existing_c_string_path(path, &root) or not absolute_path(root) or root_present(roots, root):
+                roots
+            else:
+                with_root: mutable darray[u8] = ByteText::with_bytes(roots, root)
+                with_root <- with_root.push(0)
+                with_root
+
+        def path_contains_slash(path: cstr) -> bool can[Memory.Allocate, Abort.Panic]:
+            for index in 0..<Platform::c_string_length(path) |found: bool = false| -> found:
+                break true if path[index].u8() == 47
+
+        def parent_directory(path: darray[u8]&, out: mutable darray[u8]&) -> bool can[Memory.Allocate, Abort.Panic]:
+            out.resize(0)
+            return false if not absolute_path(path)
+            # The position just after the last slash.
+            cursor: usize = while position > 1.usize() and path[position - 1.usize()] != 47 |position: usize = path.count| -> position:
+                position <- position - 1.usize()
+            if cursor <= 1.usize():
+                false
+            else:
+                for index in 0..<(cursor - 1.usize()) |out, path|:
+                    out.push(path[index])
+                true
+
+        def leaf_is(path: darray[u8]&, wanted: cstr) -> bool can[Memory.Allocate, Abort.Panic]:
+            start: usize = while position > 0.usize() and path[position - 1.usize()] != 47 |position: usize = path.count| -> position:
+                position <- position - 1.usize()
+            length: usize = Platform::c_string_length(wanted)
+            if path.count - start != length:
+                false
+            else:
+                for index in 0..<length |equal: bool = true| -> equal:
+                    break false if path[start + index] != wanted[index].u8()
+
+        def append_root(roots: mutable darray[u8]&, path: darray[u8]&) -> void can[Memory.Allocate, Abort.Panic]:
+            return if not absolute_path(path) or root_present(roots, path)
+            ByteText::append(roots, path)
+            roots.push(0)
+
+        # Whether `roots` already lists `path`, or cannot be read further.
+        def root_present(roots: darray[u8]&, path: darray[u8]&) -> bool can[Memory.Allocate, Abort.Panic]:
+            while cursor < roots.count |cursor: usize = 0.usize()|:
+                current: mutable darray[u8] = []
+                return true if:
+                    not next_root(roots, &cursor, &current)
+                    ByteText::equal(current, path)
+            false
+
+        def next_root(roots: darray[u8]&, cursor: mutable usize&, out: mutable darray[u8]&) -> bool can[Memory.Allocate, Abort.Panic]:
+            out.resize(0)
+            return false if cursor >= roots.count
+            finish: usize = while position < roots.count and roots[position] != 0 |position: usize = cursor| -> position:
+                position <- position + 1.usize()
+            if finish == cursor or finish >= roots.count:
+                false
+            else:
+                while cursor < finish |roots, cursor, out|:
+                    out.push(roots[cursor])
+                    cursor <- cursor + 1.usize()
+                cursor <- cursor + 1.usize()
+                true
+
+        def add_toolchain_root(path: cstr, home: darray[u8]&, roots: mutable darray[u8]&) -> bool can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            return true if Platform::c_string_length(path) == 0.usize()
+            root: darray[u8] =
+                canonical: mutable darray[u8] = []
+                # A bare command name may resolve later through PATH.
+                return not path_contains_slash(path) if not ProjectFiles::canonical_existing_c_string_path(path, &canonical)
+                directory: mutable darray[u8] = []
+                return false if not parent_directory(canonical, &directory)
+                # Read the containing directory by default. Expand one level only
+                # for a recognized tool in its standard compiler/LLVM layout, and
+                # never grant HOME itself or one of its ancestors as a tool root.
+                expanded: mutable darray[u8] = []
+                if ((leaf_is(directory, "bin") and (leaf_is(canonical, "elisac-stage1") or leaf_is_clang_tool(canonical))) or (leaf_is(directory, "scripts") and leaf_is(canonical, "elisac_stage1.sh"))) and parent_directory(directory, &expanded) and not ProjectFiles::path_is_same_or_beneath(home, expanded) and not is_usr_local_root(expanded):
+                    expanded
+                else:
+                    directory
+            if ProjectFiles::path_is_same_or_beneath(home, root) or is_usr_local_root(root):
+                true
+            else:
+                append_root(roots, root)
+                true
+
+        def is_usr_local_root(path: darray[u8]&) -> bool:
+            ByteText::equal_text(path, "/usr/local")
+
+        def leaf_is_clang_tool(path: darray[u8]&) -> bool:
+            return true if leaf_is(path, "clang")
+            leaf_start: usize = while position > 0.usize() and path[position - 1.usize()] != 47 |position: usize = path.count| -> position:
+                position <- position - 1.usize()
+            # "clang-" followed by a version of digits and dots.
+            if path.count - leaf_start <= 6.usize() or path[leaf_start] != 99 or path[leaf_start + 1.usize()] != 108 or path[leaf_start + 2.usize()] != 97 or path[leaf_start + 3.usize()] != 110 or path[leaf_start + 4.usize()] != 103 or path[leaf_start + 5.usize()] != 45:
+                false
+            else:
+                for index in (leaf_start + 6.usize())..<path.count |version_only: bool = true| -> version_only:
+                    break false if (path[index] < 48 or path[index] > 57) and path[index] != 46
+
+        def tool_path_is_selected(paths: darray[cstr]&, canonical: darray[u8]&) -> bool can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            for index in 0..<paths.count |paths, canonical|:
+                candidate: mutable darray[u8] = []
+                if ProjectFiles::canonical_existing_c_string_path(paths[index], &candidate) and ByteText::equal(candidate, canonical):
+                    return true
+            false
+
+        # The canonical "ROOT/lib" of a clang in a standard "ROOT/bin" layout
+        # outside HOME. False when `path` is not such a clang or has no library.
+        def toolchain_library_root(path: cstr, home: darray[u8]&, library_real: mutable darray[u8]&) -> bool can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            canonical: mutable darray[u8] = []
+            binary_directory: mutable darray[u8] = []
+            toolchain_root: mutable darray[u8] = []
+            return false if not:
+                ProjectFiles::canonical_existing_c_string_path(path, &canonical)
+                leaf_is_clang_tool(canonical)
+                parent_directory(canonical, &binary_directory)
+                leaf_is(binary_directory, "bin")
+                parent_directory(binary_directory, &toolchain_root)
+            return false if ProjectFiles::path_is_same_or_beneath(home, toolchain_root)
+            library_path: mutable darray[u8] = toolchain_root.clone()
+            ByteText::append_text(&library_path, "/lib")
+            library_path <- library_path.push(0)
+            library_name: cstr = (&library_path[0]).cast[cstr] can Unsafe.PointerCast
+            ProjectFiles::canonical_existing_c_string_path(library_name, library_real)
+
+        # `roots` with the library root of a selected clang added, if it has one.
+        def with_toolchain_library_root(path: cstr, home: darray[u8]&, roots: mutable darray[u8]) -> darray[u8] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            library_real: mutable darray[u8] = []
+            if toolchain_library_root(path, home, &library_real):
+                append_root(&roots, library_real)
+            roots

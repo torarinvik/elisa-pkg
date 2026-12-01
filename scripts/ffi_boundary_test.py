@@ -16,6 +16,7 @@ NATIVE_MODULES = {
         "src/platform/errors.elisa",
         "src/platform/file_collection.elisa",
         "src/platform/file_mutation.elisa",
+        "src/platform/linux_isolation.elisa",
         "src/platform/locks.elisa",
         "src/platform/package_paths.elisa",
         "src/platform/process.elisa",

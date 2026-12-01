@@ -7,6 +7,9 @@ set -euo pipefail
 umask 022
 
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
+# A file's permission bits in octal. GNU stat takes -c; BSD and macOS stat
+# take -f, which GNU stat accepts too but reads as a filesystem query.
+file_mode() { stat -c '%a' "$1" 2>/dev/null || stat -f '%Lp' "$1"; }
 python3 "$ROOT/scripts/check_source_layout.py"
 "$ROOT/scripts/build.sh"
 BIN="$ROOT/build/elisapkg"
@@ -47,6 +50,7 @@ python3 "$ROOT/scripts/security/install_killpoint_regression.py"
 python3 "$ROOT/scripts/security/install_identity_regression.py"
 python3 "$ROOT/scripts/transaction_guard_regression.py"
 python3 "$ROOT/scripts/sandbox_policy_test.py"
+python3 "$ROOT/scripts/linux_sandbox_policy_test.py"
 python3 "$ROOT/scripts/security/archive_extract_regression.py"
 python3 "$ROOT/scripts/security/index_generation_race_regression.py"
 python3 "$ROOT/scripts/security/trust_state_registry_isolation_regression.py"

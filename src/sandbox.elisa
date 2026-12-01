@@ -1,17 +1,41 @@
 # Compile-time isolation policy for package builds.
 #
-# Policy construction lives in Elisa. The macOS enforcement frontend is an
-# explicitly temporary Seatbelt adapter; unsupported platforms fail closed.
+# Policy construction lives in Elisa. macOS enforces it through a Seatbelt
+# profile and Linux through Landlock rules plus a seccomp socket filter
+# (sandbox/linux_rules.elisa); unsupported platforms fail closed.
 include "./platform.elisa"
 include "./project/files.elisa"
 include "./text/bytes.elisa"
+include "./sandbox/paths.elisa"
+include "./sandbox/linux_rules.elisa"
 
 module Sandbox:
     public:
         def build_sandbox_available() -> bool can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             static if ELISA_TARGET_OS_MACOS:
                 return Platform::access_path("/usr/bin/sandbox-exec", 1) == 0
+            static if ELISA_TARGET_OS_LINUX:
+                return Platform::isolation_available()
             false
+
+        # What `doctor` reports about the build sandbox.
+        def doctor_line() -> cstr can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            static if ELISA_TARGET_OS_LINUX:
+                return "build sandbox: Landlock is available; compiler builds apply deny-by-default file rules and refuse network sockets\n" if build_sandbox_available() else "build sandbox: this kernel offers no Landlock; builds fail closed (Linux 5.13 or later with Landlock enabled is required)\n"
+            "build sandbox: sandbox-exec is present; compiler builds apply a deny-default profile and fail closed if it is rejected\n" if build_sandbox_available() else "build sandbox: sandbox-exec is unavailable; builds fail closed on this platform\n"
+
+        # Why a build cannot start when the sandbox is unavailable.
+        def unavailable_message() -> cstr:
+            static if ELISA_TARGET_OS_LINUX:
+                return "error: compiler builds require Landlock (Linux 5.13 or later with Landlock enabled); builds fail closed on this kernel\n"
+            "error: compiler builds require the macOS Seatbelt sandbox; builds fail closed on this platform\n"
+
+        # The Linux isolation rules of one compiler run; see LinuxSandboxRules.
+        def linux_build_rules(home: cstr, build_root: darray[u8]&, source_snapshot_root: darray[u8]&, tool_paths: darray[cstr]&,
+                              executable_paths: darray[cstr]&, output_temporary: cstr) -> darray[u8] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            static if not ELISA_TARGET_OS_LINUX:
+                return []
+            LinuxSandboxRules::build_rules(home, build_root, source_snapshot_root, tool_paths, executable_paths, output_temporary)
 
         # Paths and permissions the compiler sandbox is built from. Every path
         # is canonical and absolute.
@@ -60,7 +84,7 @@ module Sandbox:
                 ProjectFiles::canonical_existing_path(project_root, &inputs.project)
                 ProjectFiles::canonical_existing_path(build_root, &inputs.build)
                 ProjectFiles::canonical_existing_path(source_snapshot_root, &inputs.snapshot)
-                absolute_path(inputs.home) and absolute_path(inputs.project) and absolute_path(inputs.build) and absolute_path(inputs.snapshot)
+                SandboxPaths::absolute_path(inputs.home) and SandboxPaths::absolute_path(inputs.project) and SandboxPaths::absolute_path(inputs.build) and SandboxPaths::absolute_path(inputs.snapshot)
             # Source snapshots are a distinct read-only input boundary. If one
             # aliases writable compiler scratch, the later scratch exception
             # would silently turn verified inputs into mutable compiler state.
@@ -68,24 +92,24 @@ module Sandbox:
                 ProjectFiles::path_is_same_or_beneath(inputs.snapshot, inputs.build) or ProjectFiles::path_is_same_or_beneath(inputs.build, inputs.snapshot)
                 Platform::c_string_length(inputs.output_temporary) == 0.usize()
             for index in 0..<inputs.tool_paths.count:
-                return false if not add_toolchain_root(inputs.tool_paths[index], inputs.home, &inputs.tool_roots)
+                return false if not SandboxPaths::add_toolchain_root(inputs.tool_paths[index], inputs.home, &inputs.tool_roots)
             true
 
         def append_host_runtime_rules(profile: mutable darray[u8]&, inputs: ProfileInputs&) -> bool can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             region read_roots_scope:
                 system_roots: darray[u8] =
                     roots: mutable darray[u8] = []
-                    roots <- add_existing_root("/System", roots)
-                    roots <- add_existing_root("/usr", roots)
-                    roots <- add_existing_root("/bin", roots)
-                    roots <- add_existing_root("/sbin", roots)
-                    roots <- add_existing_root("/Library/Developer/CommandLineTools", roots)
-                    roots <- add_existing_root("/Applications/Xcode.app", roots)
+                    roots <- SandboxPaths::add_existing_root("/System", roots)
+                    roots <- SandboxPaths::add_existing_root("/usr", roots)
+                    roots <- SandboxPaths::add_existing_root("/bin", roots)
+                    roots <- SandboxPaths::add_existing_root("/sbin", roots)
+                    roots <- SandboxPaths::add_existing_root("/Library/Developer/CommandLineTools", roots)
+                    roots <- SandboxPaths::add_existing_root("/Applications/Xcode.app", roots)
                     roots
                 extra_read_roots: darray[u8] =
                     roots: mutable darray[u8] = []
-                    roots <- add_existing_root("/private/var/db/dyld", roots)
-                    roots <- add_existing_root("/var/select", roots)
+                    roots <- SandboxPaths::add_existing_root("/private/var/db/dyld", roots)
+                    roots <- SandboxPaths::add_existing_root("/var/select", roots)
                     roots
                 ByteText::append_text(profile, "(version 1)\n(deny default)\n(deny network*)\n")
                 ByteText::append_text(profile, "(allow process-fork)\n(allow process-info* (target self))\n(allow signal (target self))\n")
@@ -204,7 +228,7 @@ module Sandbox:
             region output_real_scope:
                 output_real: mutable darray[u8] = []
                 return false if:
-                    not ProjectFiles::canonical_existing_c_string_path(inputs.output_temporary, &output_real) or not absolute_path(output_real)
+                    not ProjectFiles::canonical_existing_c_string_path(inputs.output_temporary, &output_real) or not SandboxPaths::absolute_path(output_real)
                     output_real.count <= inputs.build.count or not ProjectFiles::path_is_same_or_beneath(output_real, inputs.build)
             # The stage1 linker emits one fixed-name C fallback under /tmp.
             # The child pre-creates it with O_EXCL before entering Seatbelt. The
@@ -222,7 +246,7 @@ module Sandbox:
                 while cursor < roots.count |roots, cursor, profile|:
                     root: mutable darray[u8] = []
                     return false if not:
-                        next_root(roots, &cursor, &root)
+                        SandboxPaths::next_root(roots, &cursor, &root)
                         append_read_root(profile, root)
             true
 
@@ -236,7 +260,7 @@ module Sandbox:
                 dependency_real: darray[u8] =
                     dependency_path: mutable darray[u8] = []
                     real: mutable darray[u8] = []
-                    if not next_root(dependency_roots, &cursor, &dependency_path) or not ProjectFiles::canonical_existing_path(dependency_path, &real):
+                    if not SandboxPaths::next_root(dependency_roots, &cursor, &dependency_path) or not ProjectFiles::canonical_existing_path(dependency_path, &real):
                         return false
                     else:
                         real
@@ -271,7 +295,7 @@ module Sandbox:
             true
 
         def append_regex_literal_path(out: mutable darray[u8]&, path: darray[u8]&) -> bool can[Memory.Allocate, Abort.Panic]:
-            return false if not absolute_path(path) or path.count > 4096.usize()
+            return false if not SandboxPaths::absolute_path(path) or path.count > 4096.usize()
             for index in 0..<path.count |out, path, index|:
                 byte: u8 = path[index]
                 return false if byte == 0 or byte < 32 or byte == 127 or byte == 34 or byte == 92
@@ -280,149 +304,28 @@ module Sandbox:
                 out.push(byte)
             true
 
-        def absolute_path(value: darray[u8]&) -> bool:
-            value.count > 0.usize() and value[0] == 47
-
-        def add_existing_root(path: cstr, roots: mutable darray[u8]) -> darray[u8] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
-            root: mutable darray[u8] = []
-            if not ProjectFiles::canonical_existing_c_string_path(path, &root) or not absolute_path(root) or root_present(roots, root):
-                roots
-            else:
-                with_root: mutable darray[u8] = ByteText::with_bytes(roots, root)
-                with_root <- with_root.push(0)
-                with_root
-
-        def path_contains_slash(path: cstr) -> bool can[Memory.Allocate, Abort.Panic]:
-            for index in 0..<Platform::c_string_length(path) |found: bool = false| -> found:
-                break true if path[index].u8() == 47
-
         def append_tool_file_read(out: mutable darray[u8]&, path: cstr) -> bool can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
-            return true if Platform::c_string_length(path) == 0.usize() or not path_contains_slash(path)
+            return true if Platform::c_string_length(path) == 0.usize() or not SandboxPaths::path_contains_slash(path)
             canonical: mutable darray[u8] = []
             return false if not ProjectFiles::canonical_existing_c_string_path(path, &canonical)
             region path_bytes_scope:
                 path_bytes: mutable darray[u8] = []
                 ByteText::append_text(&path_bytes, path)
-                if absolute_path(path_bytes) and not ByteText::equal(path_bytes, canonical):
+                if SandboxPaths::absolute_path(path_bytes) and not ByteText::equal(path_bytes, canonical):
                     return false if not append_literal_rule(out, "file-read*", path_bytes)
             append_literal_rule(out, "file-read*", canonical)
 
-        def parent_directory(path: darray[u8]&, out: mutable darray[u8]&) -> bool can[Memory.Allocate, Abort.Panic]:
-            out.resize(0)
-            return false if not absolute_path(path)
-            # The position just after the last slash.
-            cursor: usize = while position > 1.usize() and path[position - 1.usize()] != 47 |position: usize = path.count| -> position:
-                position <- position - 1.usize()
-            if cursor <= 1.usize():
-                false
-            else:
-                for index in 0..<(cursor - 1.usize()) |out, path|:
-                    out.push(path[index])
-                true
-
-        def leaf_is(path: darray[u8]&, wanted: cstr) -> bool can[Memory.Allocate, Abort.Panic]:
-            start: usize = while position > 0.usize() and path[position - 1.usize()] != 47 |position: usize = path.count| -> position:
-                position <- position - 1.usize()
-            length: usize = Platform::c_string_length(wanted)
-            if path.count - start != length:
-                false
-            else:
-                for index in 0..<length |equal: bool = true| -> equal:
-                    break false if path[start + index] != wanted[index].u8()
-
-        def append_root(roots: mutable darray[u8]&, path: darray[u8]&) -> void can[Memory.Allocate, Abort.Panic]:
-            return if not absolute_path(path) or root_present(roots, path)
-            ByteText::append(roots, path)
-            roots.push(0)
-
-        # Whether `roots` already lists `path`, or cannot be read further.
-        def root_present(roots: darray[u8]&, path: darray[u8]&) -> bool can[Memory.Allocate, Abort.Panic]:
-            while cursor < roots.count |cursor: usize = 0.usize()|:
-                current: mutable darray[u8] = []
-                return true if:
-                    not next_root(roots, &cursor, &current)
-                    ByteText::equal(current, path)
-            false
-
-        def next_root(roots: darray[u8]&, cursor: mutable usize&, out: mutable darray[u8]&) -> bool can[Memory.Allocate, Abort.Panic]:
-            out.resize(0)
-            return false if cursor >= roots.count
-            finish: usize = while position < roots.count and roots[position] != 0 |position: usize = cursor| -> position:
-                position <- position + 1.usize()
-            if finish == cursor or finish >= roots.count:
-                false
-            else:
-                while cursor < finish |roots, cursor, out|:
-                    out.push(roots[cursor])
-                    cursor <- cursor + 1.usize()
-                cursor <- cursor + 1.usize()
-                true
-
-        def add_toolchain_root(path: cstr, home: darray[u8]&, roots: mutable darray[u8]&) -> bool can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
-            return true if Platform::c_string_length(path) == 0.usize()
-            root: darray[u8] =
-                canonical: mutable darray[u8] = []
-                # A bare command name may resolve later through PATH.
-                return not path_contains_slash(path) if not ProjectFiles::canonical_existing_c_string_path(path, &canonical)
-                directory: mutable darray[u8] = []
-                return false if not parent_directory(canonical, &directory)
-                # Read the containing directory by default. Expand one level only
-                # for a recognized tool in its standard compiler/LLVM layout, and
-                # never grant HOME itself or one of its ancestors as a tool root.
-                expanded: mutable darray[u8] = []
-                if ((leaf_is(directory, "bin") and (leaf_is(canonical, "elisac-stage1") or leaf_is_clang_tool(canonical))) or (leaf_is(directory, "scripts") and leaf_is(canonical, "elisac_stage1.sh"))) and parent_directory(directory, &expanded) and not ProjectFiles::path_is_same_or_beneath(home, expanded) and not is_usr_local_root(expanded):
-                    expanded
-                else:
-                    directory
-            if ProjectFiles::path_is_same_or_beneath(home, root) or is_usr_local_root(root):
-                true
-            else:
-                append_root(roots, root)
-                true
-
-        def is_usr_local_root(path: darray[u8]&) -> bool:
-            ByteText::equal_text(path, "/usr/local")
-
         def append_toolchain_library_root(out: mutable darray[u8]&, path: cstr, home: darray[u8]&) -> bool can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
-            canonical: mutable darray[u8] = []
-            binary_directory: mutable darray[u8] = []
-            toolchain_root: mutable darray[u8] = []
-            # Only a clang in a standard "ROOT/bin" layout outside HOME has a library root.
-            if not ProjectFiles::canonical_existing_c_string_path(path, &canonical) or not leaf_is_clang_tool(canonical) or not parent_directory(canonical, &binary_directory) or not leaf_is(binary_directory, "bin") or not parent_directory(binary_directory, &toolchain_root) or ProjectFiles::path_is_same_or_beneath(home, toolchain_root):
-                true
-            else:
-                library_path: mutable darray[u8] = toolchain_root.clone()
-                ByteText::append_text(&library_path, "/lib")
-                library_path <- library_path.push(0)
-                library_name: cstr = (&library_path[0]).cast[cstr] can Unsafe.PointerCast
-                library_real: mutable darray[u8] = []
-                true if not ProjectFiles::canonical_existing_c_string_path(library_name, &library_real) else append_read_root(out, library_real)
-
-        def leaf_is_clang_tool(path: darray[u8]&) -> bool:
-            return true if leaf_is(path, "clang")
-            leaf_start: usize = while position > 0.usize() and path[position - 1.usize()] != 47 |position: usize = path.count| -> position:
-                position <- position - 1.usize()
-            # "clang-" followed by a version of digits and dots.
-            if path.count - leaf_start <= 6.usize() or path[leaf_start] != 99 or path[leaf_start + 1.usize()] != 108 or path[leaf_start + 2.usize()] != 97 or path[leaf_start + 3.usize()] != 110 or path[leaf_start + 4.usize()] != 103 or path[leaf_start + 5.usize()] != 45:
-                false
-            else:
-                for index in (leaf_start + 6.usize())..<path.count |version_only: bool = true| -> version_only:
-                    break false if (path[index] < 48 or path[index] > 57) and path[index] != 46
-
-        def tool_path_is_selected(paths: darray[cstr]&, canonical: darray[u8]&) -> bool can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
-            for index in 0..<paths.count |paths, canonical|:
-                candidate: mutable darray[u8] = []
-                if ProjectFiles::canonical_existing_c_string_path(paths[index], &candidate) and ByteText::equal(candidate, canonical):
-                    return true
-            false
+            library_real: mutable darray[u8] = []
+            true if not SandboxPaths::toolchain_library_root(path, home, &library_real) else append_read_root(out, library_real)
 
         def append_executable_path(out: mutable darray[u8]&, path: cstr) -> bool can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             return true if Platform::c_string_length(path) == 0.usize()
             path_bytes: mutable darray[u8] = []
             ByteText::append_text(&path_bytes, path)
-            if not absolute_path(path_bytes):
+            if not SandboxPaths::absolute_path(path_bytes):
                 # A bare command name may resolve later through PATH.
-                not path_contains_slash(path)
+                not SandboxPaths::path_contains_slash(path)
             elif not append_literal_rule(out, "file-read*", path_bytes) or not append_literal_rule(out, "process-exec", path_bytes) or not append_literal_rule(out, "file-map-executable", path_bytes):
                 false
             else:
@@ -433,7 +336,7 @@ module Sandbox:
                     true
 
         def append_quoted_path(out: mutable darray[u8]&, path: darray[u8]&) -> bool can[Memory.Allocate, Abort.Panic]:
-            return false if not absolute_path(path)
+            return false if not SandboxPaths::absolute_path(path)
             out.push(34)
             for index in 0..<path.count |out, path|:
                 byte: u8 = path[index]
@@ -468,14 +371,14 @@ module Sandbox:
         def append_read_alias_root(out: mutable darray[u8]&, root_name: cstr) -> bool can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             root: mutable darray[u8] = []
             ByteText::append_text(&root, root_name)
-            absolute_path(root) and append_read_root(out, root)
+            SandboxPaths::absolute_path(root) and append_read_root(out, root)
 
         def append_selected_llvm_rules(profile: mutable darray[u8]&, tool_paths: darray[cstr]&, home: darray[u8]&, prefix: cstr, clang_path: cstr, library_alias: cstr) -> bool can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             region clang_scope:
                 clang: mutable darray[u8] = []
                 return true if not:
                     ProjectFiles::canonical_existing_c_string_path(clang_path, &clang)
-                    tool_path_is_selected(tool_paths, clang)
+                    SandboxPaths::tool_path_is_selected(tool_paths, clang)
             append_read_alias_root(profile, library_alias) and append_homebrew_llvm_dependency(profile, prefix, "z3", home) and append_homebrew_llvm_dependency(profile, prefix, "zstd", home)
 
         def append_homebrew_llvm_dependency(out: mutable darray[u8]&, prefix: cstr, formula: cstr,

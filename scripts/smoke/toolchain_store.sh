@@ -45,9 +45,9 @@ expect_toolchain_status() {
   expect_toolchain_status 0 link dev "$FAKE_CHECKOUT"
   grep -F '(default)' "$TEST_TMP/toolchain.out" >/dev/null
   for directory in "$TOOLCHAIN_HOME/.elisapkg" "$TOOLCHAIN_HOME/.elisapkg/lang" "$TOOLCHAIN_STORE" "$TOOLCHAIN_STORE/dev"; do
-    test "$(stat -f '%Lp' "$directory" 2>/dev/null || stat -c '%a' "$directory")" = 700
+    test "$(file_mode "$directory")" = 700
   done
-  test "$(stat -f '%Lp' "$TOOLCHAIN_STORE/dev/toolchain" 2>/dev/null || stat -c '%a' "$TOOLCHAIN_STORE/dev/toolchain")" = 600
+  test "$(file_mode "$TOOLCHAIN_STORE/dev/toolchain")" = 600
   grep -Fx "compiler=$(cd "$FAKE_CHECKOUT" && pwd -P)/scripts/elisac_stage1.sh" "$TOOLCHAIN_STORE/dev/toolchain" >/dev/null
   grep -F '"default-toolchain": "dev"' "$TOOLCHAIN_SETTINGS" >/dev/null
 

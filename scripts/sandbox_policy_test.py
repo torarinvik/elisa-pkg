@@ -108,7 +108,9 @@ def start_loopback_listener() -> tuple[socket.socket, threading.Event, threading
 
 def run() -> int:
     if platform.system() != "Darwin":
-        return unavailable("these probes require macOS Seatbelt")
+        # Other platforms have their own sandbox test (linux_sandbox_policy_test.py).
+        print("skip: sandbox policy probes: these probes cover macOS Seatbelt")
+        return 0
 
     compiler_value = os.environ.get("ELISA_COMPILER_ROOT")
     compiler_root = Path(compiler_value).resolve() if compiler_value else (ROOT.parent / "Elisa-compiler").resolve()

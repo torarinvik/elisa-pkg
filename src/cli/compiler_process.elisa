@@ -2,17 +2,24 @@
 include "../platform.elisa"
 include "../source/snapshots.elisa"
 include "../toolchain.elisa"
+include "../sandbox/linux_rules.elisa"
 include "../text/bytes.elisa"
 include "./output.elisa"
 
 module CompilerProcess:
     private:
         const callback_environment_prefix: cstr = "CALLBACK_PATH="
+        # The compiler's linker writes its C callback file under /tmp, which
+        # macOS stores at /private/tmp.
+        static if ELISA_TARGET_OS_MACOS:
+            const callback_file_prefix: cstr = "/private/tmp/elisa-stage1-callback-"
+        static else:
+            const callback_file_prefix: cstr = "/tmp/elisa-stage1-callback-"
 
         def prepare_callback_parameter(parameter: mutable darray[u8]&) -> usize can[Memory.Allocate, Abort.Panic]:
             parameter.resize(0)
             ByteText::append_text(parameter, callback_environment_prefix)
-            ByteText::append_text(parameter, "/private/tmp/elisa-stage1-callback-")
+            ByteText::append_text(parameter, callback_file_prefix)
             digits_offset: usize = parameter.count
             ByteText::append_text(parameter, "00000000000000000000.c")
             parameter.push(0)
@@ -141,22 +148,32 @@ module CompilerProcess:
             arguments <- arguments.push(null)
             arguments
 
-        def spawn(invocation: Invocation, sdk_root: darray[u8]&, developer_directory: darray[u8]&, sandbox_work_directory_file_descriptor: i64, compiler_stdout_file_descriptor: i64, compiler_stderr_file_descriptor: i64) -> i64 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+        # `isolation_rules` are the Linux sandbox rules; macOS uses the profile.
+        def spawn(invocation: Invocation, isolation_rules: darray[u8]&, sdk_root: darray[u8]&, developer_directory: darray[u8]&, sandbox_work_directory_file_descriptor: i64, compiler_stdout_file_descriptor: i64, compiler_stderr_file_descriptor: i64) -> i64 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             # The compiler was resolved against the fixed child PATH above;
             # invoking its absolute path keeps execution and sandbox policy aligned.
             # Every entry buffer stays alive until the child has executed.
             environment: mutable ChildEnvironment = child_environment(invocation, sdk_root, developer_directory)
             arguments: mutable darray[cstr] = child_arguments(environment, invocation)
-            forked_compiler(&environment, &arguments, sandbox_work_directory_file_descriptor, compiler_stdout_file_descriptor, compiler_stderr_file_descriptor)
+            forked_compiler(&environment, &arguments, isolation_rules, sandbox_work_directory_file_descriptor, compiler_stdout_file_descriptor, compiler_stderr_file_descriptor)
 
         def child_environment(invocation: Invocation, sdk_root: darray[u8]&, developer_directory: darray[u8]&) -> ChildEnvironment can[Memory.Allocate, Abort.Panic]:
             callback_parameter: mutable darray[u8] = []
             callback_digits_offset: usize = prepare_callback_parameter(&callback_parameter)
             ChildEnvironment{callback_parameter: callback_parameter, callback_digits_offset: callback_digits_offset, temporary: environment_entry("TMPDIR=", invocation.scratch_directory), sandbox_home: environment_entry("HOME=", invocation.scratch_directory), fixed_home: environment_entry("CFFIXED_USER_HOME=", invocation.scratch_directory), cache_home: environment_entry("XDG_CACHE_HOME=", invocation.scratch_directory), stage1: optional_environment_entry("ELISA_STAGE1_BIN=", invocation.stage1_binary), runtime: optional_environment_entry("ELISA_RUNTIME_OBJ=", invocation.runtime_object), stale: optional_environment_entry("ELISA_ALLOW_STALE_STAGE1=", invocation.allow_stale), clang: optional_environment_entry("ELISA_CLANG=", invocation.clang), sdkroot: bytes_environment_entry("SDKROOT=", sdk_root) if sdk_root.count > 0.usize() else [], developer_directory: bytes_environment_entry("DEVELOPER_DIR=", developer_directory) if sdk_root.count > 0.usize() else []}
 
-        # The sandbox-exec argument vector; its strings point into `environment`.
+        # The program the child executes: sandbox-exec on macOS, which then
+        # starts env; on Linux the child restricts itself and starts env.
+        static if ELISA_TARGET_OS_LINUX:
+            const child_program: cstr = "/usr/bin/env"
+        static else:
+            const child_program: cstr = "/usr/bin/sandbox-exec"
+
+        # The child's argument vector; its strings point into `environment`.
         def child_arguments(environment: ChildEnvironment&, invocation: Invocation) -> darray[cstr] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
-            arguments: mutable darray[cstr] = ["/usr/bin/sandbox-exec", "-D", ((&environment.callback_parameter[0]).cast[cstr] can Unsafe.PointerCast), "-p", invocation.profile, "/usr/bin/env", "-i", Toolchain::isolated_path_environment]
+            arguments: mutable darray[cstr] = launcher_arguments(environment, invocation)
+            arguments <- arguments.push("-i")
+            arguments <- arguments.push(Toolchain::isolated_path_environment)
             arguments <- with_entry(arguments, environment.temporary)
             arguments <- with_entry(arguments, environment.sandbox_home)
             arguments <- with_entry(arguments, environment.fixed_home)
@@ -170,13 +187,19 @@ module CompilerProcess:
             arguments <- with_entry(arguments, environment.developer_directory)
             with_compiler_arguments(arguments, invocation)
 
-        def forked_compiler(environment: mutable ChildEnvironment&, arguments: mutable darray[cstr]&, sandbox_work_directory_file_descriptor: i64, compiler_stdout_file_descriptor: i64, compiler_stderr_file_descriptor: i64) -> i64 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+        def launcher_arguments(environment: ChildEnvironment&, invocation: Invocation) -> darray[cstr] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            static if ELISA_TARGET_OS_LINUX:
+                return ["/usr/bin/env"]
+            static else:
+                return ["/usr/bin/sandbox-exec", "-D", ((&environment.callback_parameter[0]).cast[cstr] can Unsafe.PointerCast), "-p", invocation.profile, "/usr/bin/env"]
+
+        def forked_compiler(environment: mutable ChildEnvironment&, arguments: mutable darray[cstr]&, isolation_rules: darray[u8]&, sandbox_work_directory_file_descriptor: i64, compiler_stdout_file_descriptor: i64, compiler_stderr_file_descriptor: i64) -> i64 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             child_argument_vector: mutable cstr&& = (&arguments[0]).cast[mutable cstr&&] can Unsafe.PointerCast
-            started_child(Platform::fork_process(), environment, sandbox_work_directory_file_descriptor, compiler_stdout_file_descriptor, compiler_stderr_file_descriptor, child_argument_vector)
+            started_child(Platform::fork_process(), environment, isolation_rules, sandbox_work_directory_file_descriptor, compiler_stdout_file_descriptor, compiler_stderr_file_descriptor, child_argument_vector)
 
         # The forked child runs the compiler; the parent gets its identifier.
-        def started_child(child_process_identifier: i64, environment: mutable ChildEnvironment&, sandbox_work_directory_file_descriptor: i64, compiler_stdout_file_descriptor: i64, compiler_stderr_file_descriptor: i64, child_argument_vector: mutable cstr&&) -> i64 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
-            run_child(&environment.callback_parameter, environment.callback_digits_offset, sandbox_work_directory_file_descriptor, compiler_stdout_file_descriptor, compiler_stderr_file_descriptor, child_argument_vector) if child_process_identifier == 0
+        def started_child(child_process_identifier: i64, environment: mutable ChildEnvironment&, isolation_rules: darray[u8]&, sandbox_work_directory_file_descriptor: i64, compiler_stdout_file_descriptor: i64, compiler_stderr_file_descriptor: i64, child_argument_vector: mutable cstr&&) -> i64 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            run_child(&environment.callback_parameter, environment.callback_digits_offset, isolation_rules, sandbox_work_directory_file_descriptor, compiler_stdout_file_descriptor, compiler_stderr_file_descriptor, child_argument_vector) if child_process_identifier == 0
             child_process_identifier
 
         # Read standard input from the null device and send output to the captures.
@@ -189,13 +212,18 @@ module CompilerProcess:
 
         # In the forked child: claim the callback file, isolate the process,
         # wire its standard streams, and execute the sandboxed compiler. Never returns.
-        def run_child(callback_parameter: mutable darray[u8]&, callback_digits_offset: usize, sandbox_work_directory_file_descriptor: i64, compiler_stdout_file_descriptor: i64, compiler_stderr_file_descriptor: i64, child_argument_vector: mutable cstr&&) -> void can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+        def run_child(callback_parameter: mutable darray[u8]&, callback_digits_offset: usize, isolation_rules: darray[u8]&, sandbox_work_directory_file_descriptor: i64, compiler_stdout_file_descriptor: i64, compiler_stderr_file_descriptor: i64, child_argument_vector: mutable cstr&&) -> void can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             Platform::exit_process(126) if not set_callback_path_process_identifier(callback_parameter, callback_digits_offset, Platform::process_identifier())
             Platform::exit_process(126) if Platform::create_exclusive_file(callback_path(callback_parameter)) != 0
             Platform::exit_process(126) if Platform::set_process_group() != 0 or Platform::set_process_limits(1) != 0 or Platform::change_directory_to_descriptor(sandbox_work_directory_file_descriptor) != 0
             wire_standard_streams(compiler_stdout_file_descriptor, compiler_stderr_file_descriptor)
             Platform::exit_process(126) if Platform::close_inherited_file_descriptors() != 0
-            _ = Platform::execute_program("/usr/bin/sandbox-exec", child_argument_vector)
+            static if ELISA_TARGET_OS_LINUX:
+                # Seatbelt receives the callback path as a profile parameter;
+                # Landlock gets a rule for the file the child just created.
+                rules: mutable darray[u8] = isolation_rules.clone()
+                Platform::exit_process(126) if not LinuxSandboxRules::append_callback_rule(&rules, callback_path(callback_parameter)) or not Platform::restrict_to_isolation_rules(rules)
+            _ = Platform::execute_program(child_program, child_argument_vector)
             Platform::exit_process(127)
 
         struct Completion:

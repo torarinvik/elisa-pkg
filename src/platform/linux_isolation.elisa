@@ -1,0 +1,187 @@
+# Linux build isolation: Landlock filesystem rules and a seccomp socket filter.
+#
+# A forked compiler child calls `restrict_process` just before it executes the
+# compiler. Landlock then limits every file the child and its descendants open
+# to the listed rules, and the seccomp filter refuses to create sockets, so the
+# compiler can neither read outside its inputs nor reach the network. Neither
+# needs privileges or user namespaces, so this works inside ordinary containers.
+include "./abi.elisa"
+include "./errors.elisa"
+include "./libc.elisa"
+
+module NativeLinuxIsolation:
+    public:
+        # Landlock access rights a rule can grant. `restrict_process` keeps only
+        # the rights the running kernel knows, and only file rights on a file.
+        const access_execute: u64 = 1
+        const access_write_file: u64 = 2
+        const access_read_file: u64 = 4
+        const access_read_directory: u64 = 8
+        const access_truncate: u64 = 16384
+        const access_device_control: u64 = 32768
+        const access_read_tree: u64 = 12
+        const access_everything: u64 = 65535
+
+        # The Landlock version this kernel offers, or 0 when it offers none.
+        def landlock_version() -> i64:
+            static if ELISA_TARGET_OS_LINUX:
+                version: i64 = native_syscall(landlock_create_ruleset_syscall, 0, 0, landlock_create_ruleset_version)
+                return 0 if version < 0 else version
+            static else:
+                return 0
+
+        # Append one rule to an encoded rule list: the rights as eight
+        # little-endian bytes, then the path and a terminating zero.
+        def append_rule(rules: mutable darray[u8]&, path: darray[u8]&, access: u64) -> bool can[Memory.Allocate, Abort.Panic]:
+            return false if path.count == 0.usize() or path[0] != 47
+            for shift in 0..<8.usize() |rules|:
+                rules.push(((access >> (shift * 8.usize()).u64()) & 255.u64()).u8())
+            for index in 0..<path.count |rules, path|:
+                return false if path[index] == 0
+                rules.push(path[index])
+            rules.push(0)
+            true
+
+        # Restrict this process and every process it starts to `rules`, refuse
+        # socket creation, and forbid gaining privileges. Run only in a forked
+        # child; on failure the process may already be partly restricted.
+        def restrict_process(rules: darray[u8]&) -> bool can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            static if ELISA_TARGET_OS_LINUX:
+                version: i64 = landlock_version()
+                return false if version < 1
+                handled: u64 = handled_filesystem_rights(version)
+                ruleset: i64 = created_ruleset(version, handled)
+                return false if ruleset < 0
+                added: bool = added_rules(ruleset, rules, handled)
+                restricted: bool = added and native_prctl(prctl_set_no_new_privileges, 1, 0, 0, 0) == 0 and native_syscall(landlock_restrict_self_syscall, ruleset, 0) == 0
+                _ = native_close(ruleset)
+                return restricted and installed_socket_filter()
+            static else:
+                return false
+
+    private:
+        const landlock_create_ruleset_syscall: i64 = 444
+        const landlock_add_rule_syscall: i64 = 445
+        const landlock_restrict_self_syscall: i64 = 446
+        const landlock_create_ruleset_version: i64 = 1
+        const landlock_rule_path_beneath: i64 = 1
+        const landlock_access_refer: u64 = 8192
+        const landlock_network_bind_and_connect: u64 = 3
+        const file_rights: u64 = 49159
+        const prctl_set_no_new_privileges: i32 = 38
+        const prctl_set_seccomp: i32 = 22
+        const seccomp_mode_filter: i64 = 2
+        const io_uring_setup_syscall: u32 = 425
+        const first_x32_syscall: u32 = 1073741824
+
+        static if ELISA_TARGET_OS_LINUX and ELISA_TARGET_ARCH_ARM64:
+            const audit_architecture: u32 = 3221225655
+            const socket_syscall: u32 = 198
+        static else:
+            const audit_architecture: u32 = 3221225534
+            const socket_syscall: u32 = 41
+
+        # Version 1 knows thirteen rights; later versions add refer (2),
+        # truncate (3) and device control (5).
+        def handled_filesystem_rights(version: i64) -> u64:
+            base: u64 = 8191
+            with_refer: u64 = base + landlock_access_refer if version >= 2 else base
+            with_truncate: u64 = with_refer + access_truncate if version >= 3 else with_refer
+            with_truncate + access_device_control if version >= 5 else with_truncate
+
+        # A ruleset handling `handled` file rights and, from version 4, TCP
+        # bind and connect, which no rule then grants.
+        def created_ruleset(version: i64, handled: u64) -> i64 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            attribute: mutable darray[u8] = []
+            attribute <- attribute.resize(16)
+            for index in 0..<attribute.count |attribute|:
+                attribute[index] <- 0
+            attribute <- with_little_endian(attribute, 0.usize(), handled, 8.usize())
+            attribute <- with_little_endian(attribute, 8.usize(), landlock_network_bind_and_connect if version >= 4 else 0.u64(), 8.usize())
+            # Kernels before version 4 reject the larger attribute.
+            size: i64 = 16 if version >= 4 else 8
+            raw: mutable void& = (&attribute[0]).cast[mutable void&] can Unsafe.PointerCast
+            native_syscall(landlock_create_ruleset_syscall, raw, size, 0)
+
+        def added_rules(ruleset: i64, rules: darray[u8]&, handled: u64) -> bool can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            while cursor < rules.count |cursor: usize = 0.usize()|:
+                return false if cursor + 9.usize() > rules.count
+                access: u64 = read_little_endian(rules, cursor)
+                path_start: usize = cursor + 8.usize()
+                path_end: usize = while position < rules.count and rules[position] != 0 |position: usize = path_start| -> position:
+                    position <- position + 1.usize()
+                return false if path_end >= rules.count
+                path: darray[u8] =
+                    collected: mutable darray[u8] = []
+                    for index in path_start..=path_end |collected, rules|:
+                        collected.push(rules[index])
+                    collected
+                cursor <- path_end + 1.usize()
+                return false if not added_rule(ruleset, path, access & handled)
+            true
+
+        # Open the rule's path as a handle, narrow the rights to file rights
+        # when it is not a directory, and add it to the ruleset.
+        def added_rule(ruleset: i64, path: darray[u8]&, access: u64) -> bool can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            name: cstr = (&path[0]).cast[cstr] can Unsafe.PointerCast
+            handle: i64 = native_open(name, linux_open_path + flag_close_on_exec)
+            return false if handle < 0
+            status: mutable darray[u8] = []
+            status <- status.resize(status_buffer_bytes)
+            raw_status: mutable void& = (&status[0]).cast[mutable void&] can Unsafe.PointerCast
+            is_directory: bool = native_fstat(handle, raw_status) == 0 and (status[status_mode_offset + 1.usize()].u64() & 240.u64()) == 64.u64()
+            granted: u64 = access if is_directory else access & file_rights
+            attribute: mutable darray[u8] = []
+            attribute <- attribute.resize(12)
+            attribute <- with_little_endian(attribute, 0.usize(), granted, 8.usize())
+            attribute <- with_little_endian(attribute, 8.usize(), handle.u64(), 4.usize())
+            raw_attribute: mutable void& = (&attribute[0]).cast[mutable void&] can Unsafe.PointerCast
+            added: bool = granted == 0.u64() or native_syscall(landlock_add_rule_syscall, ruleset, landlock_rule_path_beneath, raw_attribute, 0) == 0
+            _ = native_close(handle)
+            added
+
+        # A classic BPF program: kill a process using another system call
+        # architecture, refuse x32 calls, socket and io_uring_setup with
+        # EACCES, and allow everything else.
+        def installed_socket_filter() -> bool can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            static if ELISA_TARGET_OS_LINUX:
+                program: mutable darray[u8] = []
+                program <- with_instruction(program, 32, 0, 0, 4)
+                program <- with_instruction(program, 21, 1, 0, audit_architecture)
+                program <- with_instruction(program, 6, 0, 0, 2147483648)
+                program <- with_instruction(program, 32, 0, 0, 0)
+                program <- with_instruction(program, 53, 3, 0, first_x32_syscall)
+                program <- with_instruction(program, 21, 2, 0, socket_syscall)
+                program <- with_instruction(program, 21, 1, 0, io_uring_setup_syscall)
+                program <- with_instruction(program, 6, 0, 0, 2147418112)
+                program <- with_instruction(program, 6, 0, 0, 327693)
+                header: mutable darray[u8] = []
+                header <- header.resize(16)
+                for index in 0..<header.count |header|:
+                    header[index] <- 0
+                header <- with_little_endian(header, 0.usize(), (program.count / 8.usize()).u64(), 2.usize())
+                instructions: void& = (&program[0]).cast[void&] can Unsafe.PointerCast
+                header <- with_little_endian(header, 8.usize(), (instructions.cast[usize] can Unsafe.PointerCast).u64(), 8.usize())
+                raw_header: mutable void& = (&header[0]).cast[mutable void&] can Unsafe.PointerCast
+                return native_prctl(prctl_set_seccomp, seccomp_mode_filter, raw_header, 0, 0) == 0
+            static else:
+                return false
+
+        # One `struct sock_filter`: code, true jump, false jump and constant.
+        def with_instruction(program: mutable darray[u8], code: u64, true_jump: u8, false_jump: u8, constant: u32) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            program <- program.push((code & 255.u64()).u8())
+            program <- program.push((code >> 8.u64()).u8())
+            program <- program.push(true_jump)
+            program <- program.push(false_jump)
+            for shift in 0..<4.usize() |program|:
+                program <- program.push(((constant.u64() >> (shift * 8.usize()).u64()) & 255.u64()).u8())
+            program
+
+        def with_little_endian(bytes: mutable darray[u8], offset: usize, value: u64, width: usize) -> darray[u8]:
+            for shift in 0..<width |bytes|:
+                bytes[offset + shift] <- ((value >> (shift * 8.usize()).u64()) & 255.u64()).u8()
+            bytes
+
+        def read_little_endian(bytes: darray[u8]&, offset: usize) -> u64:
+            for shift in 0..<8.usize() |value: u64 = 0.u64()| -> value:
+                value <- value + (bytes[offset + shift].u64() << (shift * 8.usize()).u64())

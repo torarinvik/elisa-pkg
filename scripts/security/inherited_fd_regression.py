@@ -26,7 +26,7 @@ def main() -> int:
     stdio_setup = source.find("if null_file_descriptor < 0 or Platform::duplicate_file_descriptor_to(null_file_descriptor, 0)")
     child_setup = source.find("if null_file_descriptor > 2:")
     descriptor_close = source.find("Platform::close_inherited_file_descriptors()", child_setup)
-    compiler_exec = source.find('Platform::execute_program("/usr/bin/sandbox-exec", child_argument_vector)', child_setup)
+    compiler_exec = source.find('Platform::execute_program(child_program, child_argument_vector)', child_setup)
     if stdio_setup < 0 or not stdio_setup < child_setup < descriptor_close < compiler_exec:
         raise SystemExit("error: compiler launch must close inherited descriptors after stdio setup and before exec")
 

@@ -1,0 +1,114 @@
+# The Linux isolation rules of one compiler run.
+#
+# Linux enforces them with Landlock, which denies everything no rule grants.
+# The compiler may read system libraries and headers, its toolchain and the
+# verified source snapshots, write only inside its private scratch directory,
+# and execute only the compiler, its helpers and the system tools its linker
+# step needs. The live project and dependency trees, the rest of HOME and the
+# network stay out of reach. The child adds a rule for its callback file
+# itself, since that file is named after the child's process identifier.
+include "../platform.elisa"
+include "../project/files.elisa"
+include "../text/bytes.elisa"
+include "./paths.elisa"
+
+module LinuxSandboxRules:
+    public:
+        # The encoded rules, or an empty list when an input cannot be resolved
+        # or the snapshot and scratch directories overlap.
+        def build_rules(home: cstr, build_root: darray[u8]&, source_snapshot_root: darray[u8]&, tool_paths: darray[cstr]&,
+                        executable_paths: darray[cstr]&, output_temporary: cstr) -> darray[u8] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            rules: mutable darray[u8] = []
+            region inputs_scope:
+                home_real: mutable darray[u8] = []
+                build: mutable darray[u8] = []
+                snapshot: mutable darray[u8] = []
+                return [] if not:
+                    ProjectFiles::canonical_existing_c_string_path(home, &home_real)
+                    ProjectFiles::canonical_existing_path(build_root, &build)
+                    ProjectFiles::canonical_existing_path(source_snapshot_root, &snapshot)
+                    SandboxPaths::absolute_path(home_real) and SandboxPaths::absolute_path(build) and SandboxPaths::absolute_path(snapshot)
+                    output_inside_scratch(output_temporary, build)
+                # A snapshot inside the scratch directory would become writable.
+                return [] if ProjectFiles::path_is_same_or_beneath(snapshot, build) or ProjectFiles::path_is_same_or_beneath(build, snapshot)
+                return [] if not:
+                    append_system_rules(&rules)
+                    append_toolchain_rules(&rules, tool_paths, home_real)
+                    append_execution_rules(&rules, executable_paths)
+                    Platform::append_isolation_rule(&rules, snapshot, Platform::isolation_read_tree)
+                    Platform::append_isolation_rule(&rules, build, Platform::isolation_everything)
+            rules
+
+        # The rule a child adds for its callback file once it has created it.
+        def append_callback_rule(rules: mutable darray[u8]&, callback_path: cstr) -> bool can[Memory.Allocate, Abort.Panic]:
+            path: mutable darray[u8] = []
+            ByteText::append_text(&path, callback_path)
+            Platform::append_isolation_rule(rules, path, Platform::isolation_write_file)
+
+    private:
+        # System libraries, headers and the files the dynamic loader and LLVM
+        # read at startup. `/usr/local` stays out: it is commonly writable by
+        # the user, and a selected toolchain there is granted on its own.
+        def append_system_rules(rules: mutable darray[u8]&) -> bool can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            system_roots: darray[u8] =
+                roots: mutable darray[u8] = []
+                names: darray[cstr] = ["/usr/bin", "/usr/sbin", "/usr/lib", "/usr/lib32", "/usr/lib64", "/usr/libx32", "/usr/libexec", "/usr/include", "/usr/share", "/bin", "/sbin", "/lib", "/lib32", "/lib64", "/sys/devices/system/cpu"]
+                for root in names |roots|:
+                    roots <- SandboxPaths::add_existing_root(root, roots)
+                roots
+            system_files: darray[u8] =
+                files: mutable darray[u8] = []
+                names: darray[cstr] = ["/etc/ld.so.cache", "/proc/cpuinfo", "/dev/zero", "/dev/random", "/dev/urandom"]
+                for file in names |files|:
+                    files <- SandboxPaths::add_existing_root(file, files)
+                files
+            return false if not:
+                append_roots(rules, system_roots, Platform::isolation_read_tree)
+                append_roots(rules, system_files, Platform::isolation_read_file)
+                append_literal(rules, "/dev/null", Platform::isolation_device)
+            # Opened by the child, so this names the child's own process entry.
+            append_literal(rules, "/proc/self", Platform::isolation_read_tree)
+
+        # Toolchain roots and the library directory of a selected clang are
+        # read-only inputs, found the same way the macOS profile finds them.
+        def append_toolchain_rules(rules: mutable darray[u8]&, tool_paths: darray[cstr]&, home: darray[u8]&) -> bool can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            tool_roots: darray[u8] =
+                roots: mutable darray[u8] = []
+                for index in 0..<tool_paths.count |roots|:
+                    return false if not SandboxPaths::add_toolchain_root(tool_paths[index], home, &roots)
+                    roots <- SandboxPaths::with_toolchain_library_root(tool_paths[index], home, roots)
+                roots
+            append_roots(rules, tool_roots, Platform::isolation_read_tree)
+
+        # The selected compiler and clang, the shells and environment launcher
+        # that start them, the system linker and assembler, and the dynamic
+        # loader that every one of them runs under.
+        def append_execution_rules(rules: mutable darray[u8]&, executable_paths: darray[cstr]&) -> bool can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            executables: darray[u8] =
+                files: mutable darray[u8] = []
+                names: darray[cstr] = ["/usr/bin/env", "/bin/sh", "/bin/bash", "/usr/bin/ld", "/usr/bin/as", "/lib64/ld-linux-x86-64.so.2", "/lib/ld-linux-aarch64.so.1"]
+                for path in names |files|:
+                    files <- SandboxPaths::add_existing_root(path, files)
+                for index in 0..<executable_paths.count |files|:
+                    if SandboxPaths::path_contains_slash(executable_paths[index]):
+                        files <- SandboxPaths::add_existing_root(executable_paths[index], files)
+                files
+            append_roots(rules, executables, Platform::isolation_execute)
+
+        def output_inside_scratch(output_temporary: cstr, build: darray[u8]&) -> bool can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            output_real: mutable darray[u8] = []
+            ProjectFiles::canonical_existing_c_string_path(output_temporary, &output_real) and SandboxPaths::absolute_path(output_real) and
+                output_real.count > build.count and ProjectFiles::path_is_same_or_beneath(output_real, build)
+
+        def append_roots(rules: mutable darray[u8]&, roots: darray[u8]&, access: u64) -> bool can[Memory.Allocate, Abort.Panic]:
+            while cursor < roots.count |cursor: usize = 0.usize()|:
+                root: mutable darray[u8] = []
+                return false if not:
+                    SandboxPaths::next_root(roots, &cursor, &root)
+                    Platform::append_isolation_rule(rules, root, access)
+            true
+
+        def append_literal(rules: mutable darray[u8]&, path: cstr, access: u64) -> bool can[Memory.Allocate, Abort.Panic]:
+            bytes: mutable darray[u8] = []
+            ByteText::append_text(&bytes, path)
+            Platform::append_isolation_rule(rules, bytes, access)

@@ -211,7 +211,7 @@ grep -Fx "python=$UV_PYTHON" "$UV_HOME/agent/runtime" >/dev/null
 grep -Fx "uv venv --quiet --clear --no-python-downloads --python >=3.11 $UV_HOME/agent/core/0.2" "$AGENT_TOOL_LOG" >/dev/null
 INSTALL_ADDRESS="git+file://$(printf '%s' "$INSTALL_CORE" | sed 's/ /%20/g')@$INSTALL_COMMIT"
 grep -Fx "uv pip install --no-python-downloads --python $UV_PYTHON $INSTALL_ADDRESS" "$AGENT_TOOL_LOG" >/dev/null
-test "$(stat -f '%Lp' "$UV_HOME/agent/core" 2>/dev/null || stat -c '%a' "$UV_HOME/agent/core")" = 700
+test "$(file_mode "$UV_HOME/agent/core")" = 700
 
 # The installed runtime runs the agent's command like a linked one.
 expect_install 9 "$UV_HOME" "$INSTALL_UV_TOOLS" list --all

@@ -1,6 +1,7 @@
 # Decode stat buffers returned by libc on the supported target ABI.
 
 include "./abi.elisa"
+include "./libc.elisa"
 
 module NativeStat:
     private:
@@ -47,5 +48,57 @@ module NativeStat:
             static else:
                 return read_u64(value, 0.usize())
 
+        # The write bits that let someone other than the owner change the
+        # file: other-write always, and group-write unless the group is the
+        # owner's private group. Linux distributions give each user a group
+        # of their own and a 0002 umask, so their directories are group-
+        # writable without being shared.
+        def shared_write_bits(value: darray[u8]&) -> u64 can[Unsafe.PointerCast]:
+            bits: u64 = mode(value) & group_or_other_write_mask
+            return bits if bits != group_write or not complete_buffer(value)
+            0.u64() if private_group(owner(value), group(value)) else bits
+
         def same_identity(left: darray[u8]&, right: darray[u8]&) -> bool:
             false if not complete_buffer(left) or not complete_buffer(right) else device(left) == device(right) and inode(left) == inode(right)
+
+    private:
+        const group_write: u64 = 16.u64()
+
+        # Whether `group_identifier` is the private group of `user_identifier`:
+        # the user's primary group, named after the user, with no member but
+        # the user. glibc places pw_name at 0 and pw_gid at 20 in struct
+        # passwd, and gr_name at 0 and gr_mem at 24 in struct group.
+        def private_group(user_identifier: u64, group_identifier: u64) -> bool can[Unsafe.PointerCast]:
+            static if ELISA_TARGET_OS_LINUX:
+                return false if user_identifier > 4294967295.u64() or group_identifier > 4294967295.u64()
+                if native_getpwuid(user_identifier.u32()) is user:
+                    user_record: mutable u8& = user.cast[mutable u8&] can Unsafe.PointerCast
+                    return false if read_raw_u32(user_record, 20.usize()) != group_identifier
+                    user_name: cstr = read_raw_pointer(user_record, 0.usize()).cast[cstr] can Unsafe.PointerCast
+                    if native_getgrgid(group_identifier.u32()) is group:
+                        group_record: mutable u8& = group.cast[mutable u8&] can Unsafe.PointerCast
+                        group_name: cstr = read_raw_pointer(group_record, 0.usize()).cast[cstr] can Unsafe.PointerCast
+                        return same_text(user_name, group_name) and members_only(read_raw_pointer(group_record, 24.usize()), user_name)
+                return false
+            static else:
+                return false
+
+        # A null-terminated member list that is empty or names only `user_name`.
+        def members_only(member_list: usize, user_name: cstr) -> bool can[Unsafe.PointerCast]:
+            return false if member_list == 0.usize()
+            members: mutable u8& = member_list.cast[mutable u8&] can Unsafe.PointerCast
+            first: usize = read_raw_pointer(members, 0.usize())
+            return true if first == 0.usize()
+            first_name: cstr = first.cast[cstr] can Unsafe.PointerCast
+            same_text(first_name, user_name) and read_raw_pointer(members, 8.usize()) == 0.usize()
+
+        def same_text(left: cstr, right: cstr) -> bool:
+            for index in 0..<4096.usize() |same: bool = false| -> same:
+                break false if left[index].u8() != right[index].u8()
+                break true if left[index].u8() == 0
+
+        def read_raw_u32(record: mutable u8&, offset: usize) -> u64:
+            record[offset].u64() + record[offset + 1.usize()].u64() * 256.u64() + record[offset + 2.usize()].u64() * 65536.u64() + record[offset + 3.usize()].u64() * 16777216.u64()
+
+        def read_raw_pointer(record: mutable u8&, offset: usize) -> usize:
+            (read_raw_u32(record, offset) + read_raw_u32(record, offset + 4.usize()) * 4294967296.u64()).usize()

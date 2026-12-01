@@ -39,7 +39,7 @@ test ! -e "$AGENT_HOME/.elisapkg/agent/runtime"
 
 expect_agent_status 0 link "$AGENT_CHECKOUT"
 AGENT_RECORD="$AGENT_HOME/.elisapkg/agent/runtime"
-test "$(stat -f '%Lp' "$AGENT_RECORD" 2>/dev/null || stat -c '%a' "$AGENT_RECORD")" = 600
+test "$(file_mode "$AGENT_RECORD")" = 600
 grep -Fx "python=$(cd "$AGENT_CHECKOUT" && pwd -P)/.venv/bin/python" "$AGENT_RECORD" >/dev/null
 
 # Every argument after `agent` reaches the runtime unchanged, output modes

@@ -299,7 +299,7 @@ PY
   test -x "$TRAILING_HOME/.elisapkg/bin/app"
   test -f "$TRAILING_HOME/.elisapkg/receipts/app"
   test ! -e "$TRAILING_HOME/.elisapkg/share"
-  test "$(stat -f '%Lp' "$TRAILING_HOME/.elisapkg" 2>/dev/null || stat -c '%a' "$TRAILING_HOME/.elisapkg")" = 700
+  test "$(file_mode "$TRAILING_HOME/.elisapkg")" = 700
   env -u ELISAPKG_INSTALL_PREFIX -u ELISAPKG_HOME HOME="$TRAILING_HOME/" "$BIN" uninstall --local app >/dev/null
   test ! -e "$TRAILING_HOME/.elisapkg/bin/app"
   test ! -e "$TRAILING_HOME/.elisapkg/receipts/app"
