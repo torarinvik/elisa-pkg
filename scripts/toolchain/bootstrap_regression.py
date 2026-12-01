@@ -1,0 +1,202 @@
+#!/usr/bin/env python3
+"""Check the source bootstrap's downloads, archives, checkouts and seed retries offline."""
+
+from __future__ import annotations
+
+import hashlib
+import io
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tarfile
+import tempfile
+import zipfile
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "scripts"))
+
+from toolchain import provision, source_build  # noqa: E402
+from toolchain.verified_download import copy_verified  # noqa: E402
+
+LLVM_KEY_LISTING = """\
+pub:-:4096:1:15CF4D18AF4F7421:1324339215:::-:::scESC::::::23::0:
+fpr:::::::::6084F3CF814B57C1CF12EFD515CF4D18AF4F7421:
+uid:-::::1324339215::A1B2::Sylvestre Ledru - Debian LLVM packages <sylvestre@debian.org>::::::::::0:
+sub:-:4096:1:5B3D8846AF9463CE:1324339215::::::e::::::23:
+fpr:::::::::56E1477F57BAB5ECF37818045B3D8846AF9463CE:
+"""
+
+
+def sha256(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def expect_error(action, fragment: str) -> None:
+    try:
+        action()
+    except (ValueError, subprocess.CalledProcessError) as error:
+        if fragment not in str(error):
+            raise AssertionError(f"error {error!r} does not mention {fragment!r}") from error
+        return
+    raise AssertionError(f"expected an error mentioning {fragment!r}")
+
+
+def write_tar(path: Path, members: list[tuple[tarfile.TarInfo, bytes]]) -> str:
+    with tarfile.open(path, "w:gz") as archive:
+        for info, data in members:
+            info.size = len(data)
+            archive.addfile(info, io.BytesIO(data) if info.isfile() else None)
+    return sha256(path.read_bytes())
+
+
+def tar_member(name: str, mode: int = 0o644, kind: bytes = tarfile.REGTYPE) -> tarfile.TarInfo:
+    info = tarfile.TarInfo(name)
+    info.mode, info.type = mode, kind
+    if kind == tarfile.SYMTYPE:
+        info.linkname = "/etc/passwd"
+    return info
+
+
+def check_verified_copy(work: Path) -> None:
+    source = work / "payload"
+    source.write_bytes(b"elisa")
+    copy_verified(str(source), work / "copy", sha256(b"elisa"), 16)
+    assert (work / "copy").read_bytes() == b"elisa"
+    expect_error(lambda: copy_verified(str(source), work / "wrong", "0" * 64, 16), "does not match")
+    expect_error(lambda: copy_verified(str(source), work / "large", sha256(b"elisa"), 4), "size limit")
+    expect_error(lambda: copy_verified("http://example.invalid/go.tar.gz", work / "plain",
+                                       sha256(b"elisa"), 16), "HTTPS")
+
+
+def check_go_release(work: Path) -> None:
+    archive = work / "go.tar.gz"
+    digest = write_tar(archive, [(tar_member("go/bin/go", 0o755), b"#!/bin/sh\n"),
+                                 (tar_member("go/VERSION"), b"go1.27.1\n")])
+    tools = work / "go-tools"
+    tools.mkdir()
+    provision.install_go(provision.Release(str(archive), digest), tools)
+    assert (tools / "go/bin/go").stat().st_mode & 0o777 == 0o755
+    assert (tools / "go/VERSION").stat().st_mode & 0o777 == 0o644
+    expect_error(lambda: provision.install_go(provision.Release(str(archive), "1" * 64), work),
+                 "does not match")
+    for name, member, fragment in (
+        ("escape", tar_member("go/../../escape"), "unsafe archive path"),
+        ("absolute", tar_member("/tmp/go"), "unsafe archive path"),
+        ("link", tar_member("go/bin/link", kind=tarfile.SYMTYPE), "unsupported archive entry"),
+    ):
+        unsafe = work / f"{name}.tar.gz"
+        write_tar(unsafe, [(member, b"")])
+        expect_error(lambda: provision.extract_plain_tar(unsafe, work / f"{name}-unpacked"), fragment)
+
+
+def check_z3_release(work: Path) -> None:
+    archive = work / "z3.zip"
+    with zipfile.ZipFile(archive, "w") as bundle:
+        bundle.writestr("z3-5.1.0-x64-glibc-2.39/bin/z3", b"\x7fELF")
+        bundle.writestr("z3-5.1.0-x64-glibc-2.39/bin/libz3.so", b"\x7fELF")
+    tools = work / "z3-tools"
+    tools.mkdir()
+    provision.install_z3(provision.Release(str(archive), sha256(archive.read_bytes())), tools)
+    assert (tools / "bin/z3").read_bytes() == b"\x7fELF"
+    assert (tools / "bin/z3").stat().st_mode & 0o777 == 0o755
+    empty = work / "empty.zip"
+    with zipfile.ZipFile(empty, "w") as bundle:
+        bundle.writestr("z3-5.1.0/include/z3.h", b"")
+    expect_error(lambda: provision.install_z3(
+        provision.Release(str(empty), sha256(empty.read_bytes())), work), "no single")
+
+
+def check_key_fingerprints() -> None:
+    assert provision.primary_fingerprints(LLVM_KEY_LISTING) == [provision.LLVM_KEY_FINGERPRINT]
+    assert provision.primary_fingerprints("") == []
+
+
+def git(repository: Path, *arguments: str) -> str:
+    return subprocess.run(["git", "-C", str(repository), "-c", "user.name=Elisa",
+                           "-c", "user.email=elisa@example.invalid", *arguments],
+                          check=True, capture_output=True, text=True).stdout.strip()
+
+
+def check_checkout(work: Path) -> None:
+    repository = work / "repository"
+    repository.mkdir()
+    git(repository, "init", "-q")
+    (repository / "compiler.txt").write_text("first\n")
+    git(repository, "add", "compiler.txt")
+    git(repository, "commit", "-q", "-m", "first")
+    first = git(repository, "rev-parse", "HEAD")
+    (repository / "compiler.txt").write_text("second\n")
+    git(repository, "commit", "-q", "-am", "second")
+    destination = work / "checkout"
+    source = source_build.SourceRevision(str(repository), first)
+    assert source_build.checkout(source, destination) == destination
+    assert git(destination, "rev-parse", "HEAD") == first
+    assert (destination / "compiler.txt").read_text() == "first\n"
+    marker = destination / ".git" / "reused"
+    marker.write_text("")
+    source_build.checkout(source, destination)
+    assert marker.exists(), "a clean checkout of the same revision is reused"
+    expect_error(lambda: source_build.SourceRevision(str(repository), first[:12]), "40-digit")
+
+
+def fake_compiler(root: Path, seed_script: str) -> Path:
+    scripts = root / "scripts"
+    scripts.mkdir(parents=True)
+    (scripts / "elisac_stage1.sh").write_text(seed_script)
+    (scripts / "assert_stage1_fresh.sh").write_text("exit 1\n")
+    return root
+
+
+def seed_plan(work: Path, memory_gib: int) -> source_build.BootstrapPlan:
+    revision = source_build.SourceRevision(str(work), "0" * 40)
+    return source_build.BootstrapPlan(revision, revision, work, ROOT, memory_gib)
+
+
+def check_seed_retries(work: Path) -> None:
+    """The seed resumes after analysis checkpoints, outside the wrapper's own deadline."""
+    environment = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(work)}
+    resuming = fake_compiler(work / "resuming", (
+        'count=$(( $(cat attempts 2>/dev/null || echo 0) + 1 )); echo "$count" > attempts\n'
+        '[ "$count" -lt 3 ] && exit 75\n'
+        '[ "$ELISA_STAGE1_SEED_MAX_RSS_KB" = 1048576 ] || exit 9\n'
+        '[ "$ELISA_STAGE1_SEED_TIMEOUT_WRAPPED" = 1 ] || exit 10\n'
+        '[ -z "${ELISACORE_ANALYSIS_BOOTSTRAP+set}" ] || exit 11\n'
+        'exit 0\n'))
+    source_build.seed_stage1(resuming, work, work / "stage0", environment, seed_plan(work, 1))
+    assert (resuming / "attempts").read_text().strip() == "3"
+    single_pass = fake_compiler(work / "single-pass", '[ "$ELISACORE_ANALYSIS_BOOTSTRAP" = 0 ]\n')
+    source_build.seed_stage1(single_pass, work, work / "stage0", environment,
+                             seed_plan(work, source_build.SINGLE_PASS_SEED_MEMORY_GIB))
+    failing = fake_compiler(work / "failing", "exit 2\n")
+    expect_error(lambda: source_build.seed_stage1(failing, work, work / "stage0", environment,
+                                                  seed_plan(work, 1)),
+                 "returned non-zero exit status 2")
+
+
+def check_build_environment(work: Path) -> None:
+    tools = provision.HostTools(Path("/opt/llvm/bin/llvm-config"), Path("/opt/llvm/bin"),
+                                Path("/opt/go/bin/go"), Path("/opt/z3/bin/z3"))
+    environment = source_build.build_environment(tools, work)
+    assert environment["PATH"].startswith("/opt/z3/bin:/opt/go/bin:/opt/llvm/bin:")
+    assert environment["CC"] == "/opt/llvm/bin/clang" == environment["ELISA_CLANG"]
+    assert environment["CXX"] == "/opt/llvm/bin/clang++"
+    assert environment["GOCACHE"].startswith(str(work))
+
+
+def main() -> int:
+    with tempfile.TemporaryDirectory(prefix="elisa-bootstrap-regression-") as raw:
+        work = Path(raw)
+        check_verified_copy(work)
+        check_go_release(work)
+        check_z3_release(work)
+        check_key_fingerprints()
+        check_checkout(work)
+        check_seed_retries(work)
+        check_build_environment(work)
+    print("toolchain bootstrap regression passed")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

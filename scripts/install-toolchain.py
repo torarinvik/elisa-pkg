@@ -1,9 +1,13 @@
 #!/usr/bin/env python3
-"""Install a verified, platform-specific Elisa toolchain bundle."""
+"""Install a verified, platform-specific Elisa toolchain bundle.
+
+`install` installs a bundle whose SHA-256 is known, `pack` makes a bundle from
+an installed compiler snapshot and an elisapkg executable, and `bootstrap`
+builds both from source on a Linux host, then packs and installs them.
+"""
 
 import argparse
 import hashlib
-import hmac
 import json
 import os
 import platform
@@ -12,10 +16,12 @@ import shutil
 import subprocess
 import tarfile
 import tempfile
+import zipfile
 from pathlib import Path
 from shlex import quote
-from urllib.parse import urlsplit
-from urllib.request import urlopen
+
+from toolchain import provision, source_build
+from toolchain.verified_download import copy_verified
 
 REQUIRED = (
     "bin/elisapkg",
@@ -25,29 +31,13 @@ REQUIRED = (
     "compiler/build/runtime/elisacore_runtime.o",
 )
 MAX_BYTES = 1024 ** 3
+COMPILER_REPOSITORY = "https://github.com/torarinvik/Elisa-compiler.git"
+STAGE0_REPOSITORY = "https://github.com/torarinvik/Elisa-core.git"
 
 
 def host_tag():
     architecture = {"aarch64": "arm64", "x86_64": "x64"}.get(platform.machine(), platform.machine())
     return f"{platform.system().lower()}-{architecture}"
-
-
-def copy_verified(source, archive, expected):
-    url = urlsplit(source)
-    if url.scheme and url.scheme != "https":
-        raise ValueError("bundle URLs must use HTTPS")
-    digest = hashlib.sha256()
-    with (urlopen(source, timeout=30) if url.scheme else open(source, "rb")) as bundle:
-        if url.scheme and urlsplit(bundle.geturl()).scheme != "https":
-            raise ValueError("bundle download redirected outside HTTPS")
-        with archive.open("wb") as output:
-            for block in iter(lambda: bundle.read(1024 * 1024), b""):
-                if output.tell() + len(block) > MAX_BYTES:
-                    raise ValueError("bundle exceeds the 1 GiB size limit")
-                digest.update(block)
-                output.write(block)
-    if not hmac.compare_digest(digest.hexdigest(), expected):
-        raise ValueError("bundle SHA-256 does not match the expected digest")
 
 
 def extract_bundle(archive, destination):
@@ -141,7 +131,7 @@ def install(source, expected, prefix):
         work = Path(work)
         archive, staged = work / "bundle.tar.gz", work / "install"
         staged.mkdir(mode=0o700)
-        copy_verified(source, archive, expected)
+        copy_verified(source, archive, expected, MAX_BYTES)
         extract_bundle(archive, staged)
         prefix.mkdir(mode=0o700)
         try:
@@ -186,6 +176,53 @@ def pack(snapshot, manager, output):
                 digest.update(block)
         os.link(archive, output)
     print(f"{digest.hexdigest()}  {output}")
+    return digest.hexdigest()
+
+
+def bootstrap(arguments):
+    """Build a bundle for this host from pinned source revisions, then install it."""
+    plan = source_build.BootstrapPlan(
+        compiler=source_build.SourceRevision(arguments.compiler_source, arguments.compiler_revision),
+        stage0=source_build.SourceRevision(arguments.stage0_source, arguments.stage0_revision),
+        work=arguments.work.expanduser().absolute(),
+        package_manager_root=Path(__file__).resolve().parents[1],
+        seed_memory_gib=arguments.seed_memory_gib or source_build.default_seed_memory_gib(),
+    )
+    plan.work.mkdir(mode=0o700, parents=True, exist_ok=True)
+    tools = provision.host_tools(plan.work, arguments.llvm_major, arguments.provision)
+    snapshot, manager = source_build.build_toolchain(plan, tools)
+    bundle = plan.work / f"elisa-{host_tag()}.tar.gz"
+    if arguments.bundle is None:
+        bundle.unlink(missing_ok=True)
+    else:
+        bundle = arguments.bundle.expanduser().absolute()
+    digest = pack(snapshot, manager, bundle)
+    install(str(bundle), digest, arguments.prefix)
+
+
+def add_bootstrap_parser(commands):
+    builder = commands.add_parser(
+        "bootstrap", help="build a bundle from source on this Linux host and install it")
+    builder.add_argument("--compiler-revision", required=True,
+                         help="full commit hash of the Elisa compiler to build")
+    builder.add_argument("--stage0-revision", required=True,
+                         help="full commit hash of the Elisa-core Stage0 compiler that seeds it")
+    builder.add_argument("--compiler-source", default=COMPILER_REPOSITORY,
+                         help="git repository path or URL holding the compiler revision")
+    builder.add_argument("--stage0-source", default=STAGE0_REPOSITORY,
+                         help="git repository path or URL holding the Stage0 revision")
+    builder.add_argument("--provision", action="store_true",
+                         help="first install LLVM from apt.llvm.org and pinned Go and Z3 releases")
+    builder.add_argument("--llvm-major", default=provision.LLVM_MAJOR,
+                         help="LLVM major version the compiler links (default %(default)s)")
+    builder.add_argument("--work", type=Path, default=Path("~/.cache/elisa-bootstrap"),
+                         help="directory for sources, tools and build products (default %(default)s)")
+    builder.add_argument("--bundle", type=Path,
+                         help="write the bundle here instead of WORK/elisa-PLATFORM.tar.gz")
+    builder.add_argument("--seed-memory-gib", type=int, default=None,
+                         help=f"memory limit for seeding Stage1 (default the smaller of "
+                              f"{source_build.SINGLE_PASS_SEED_MEMORY_GIB} GiB and 3/4 of RAM)")
+    builder.add_argument("--prefix", type=Path, default=Path("~/.elisa"))
 
 
 def main():
@@ -202,15 +239,18 @@ def main():
     builder.add_argument("snapshot", type=Path)
     builder.add_argument("elisapkg", type=Path)
     builder.add_argument("output", type=Path)
+    add_bootstrap_parser(commands)
     args = parser.parse_args()
     try:
         if args.command == "pack":
             pack(args.snapshot, args.elisapkg, args.output)
+        elif args.command == "bootstrap":
+            bootstrap(args)
         else:
             if not re.fullmatch(r"[0-9a-fA-F]{64}", args.sha256):
                 parser.error("--sha256 requires 64 hexadecimal digits")
             install(args.bundle, args.sha256.lower(), args.prefix)
-    except (OSError, ValueError, KeyError, TypeError, tarfile.TarError,
+    except (OSError, ValueError, KeyError, TypeError, tarfile.TarError, zipfile.BadZipFile,
             subprocess.CalledProcessError) as error:
         parser.exit(1, f"error: {error}\n")
 

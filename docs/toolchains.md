@@ -88,6 +88,66 @@ compiler's installed Stage1 snapshot and a built `elisapkg` executable.
 python3 scripts/install-toolchain.py pack "$HOME/.elisac/stage1" build/elisapkg elisa-linux-x64.tar.gz
 ```
 
+## Building a bundle from source on Linux
+
+`install-toolchain.py bootstrap` builds a native bundle on a Linux x64 or
+arm64 host and installs it like `install` does. It needs only Python 3,
+git, and the tools that `--provision` can install.
+
+```sh
+python3 scripts/install-toolchain.py bootstrap --provision \
+  --compiler-revision "$ELISA_COMPILER_REVISION" --stage0-revision "$ELISA_CORE_REVISION"
+export PATH="$HOME/.elisa/bin:$PATH"
+```
+
+Both revisions are full commit hashes. Use the Stage0 revision that the
+compiler revision is seeded with; the compiler's Stage1 receipt records the
+Stage0 binary's digest, not its revision.
+
+It runs these steps:
+
+1. Provision tools. With `--provision`, LLVM comes from apt.llvm.org
+   (`llvm-23-dev`, `clang-23`, `lld-23`), unless that LLVM is already
+   installed. The archive key must have the LLVM project's published
+   fingerprint before apt trusts it. Go 1.27.1 and Z3 5.1.0 are release
+   archives checked against pinned SHA-256 digests, unpacked into the work
+   directory. Without `--provision`, the tools must already be installed:
+   `/usr/lib/llvm-23/bin/llvm-config` or `LLVM_CONFIG`, and `go` and `z3` on
+   `PATH`.
+2. Check out both revisions as shallow git repositories. The Stage1 seed
+   reads its source revision from git, so a plain exported tree doesn't work.
+3. Build Stage0 with Elisa-core's receipt recipe, `scripts/stage0_provenance.py
+   build`, and use LLVM's clang for cgo. Linux's default g++ rejects Stage0's
+   clang-only debug flag.
+4. Seed Stage1 at `-O3` with the compiler's `scripts/elisac_stage1.sh --seed`.
+5. Snapshot the seeded compiler with its `scripts/install_stage1.sh`, then
+   build `elisapkg` from this checkout with `scripts/build.sh`.
+6. Pack the bundle as `WORK/elisa-PLATFORM.tar.gz`, or at `--bundle`. Then
+   install it with the digest that `pack` printed.
+
+Steps 3 and 4 run under `scripts/compiler_rebuild_timeout.py`, as in
+[CI](ci.md#pinned-toolchain). The compilers' own five-second limits are
+meant for warm caches, so a cold build on a new host can't meet them.
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `--compiler-source`, `--stage0-source` | the GitHub repositories | Git repository path or URL that holds the revision |
+| `--provision` | off | Install missing tools first. Installing LLVM uses `sudo` unless you're root. |
+| `--llvm-major` | `23` | LLVM version that the compiler links |
+| `--work` | `~/.cache/elisa-bootstrap` | Sources, tools, caches, and the bundle |
+| `--seed-memory-gib` | 48, or 3/4 of RAM if less | Memory limit for the Stage1 seed |
+| `--prefix` | `~/.elisa` | Installation prefix, which must not exist yet |
+
+With a seed memory limit of at least 48 GiB, Stage0 analyzes the compiler in
+a single process. With a lower limit, Stage0 analyzes in resumable steps,
+which need less memory but take much longer. A rerun with the same work
+directory reuses each finished step whose provenance check still passes, so
+an interrupted bootstrap continues where it stopped.
+
+The bundle stays in the work directory. Install it on other hosts of the same
+platform with `install` and the SHA-256 that `bootstrap` printed. Those hosts
+need the same LLVM version, but not Go or Z3.
+
 ## Planned
 
 Future distribution features, recorded in

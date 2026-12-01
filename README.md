@@ -28,6 +28,26 @@ SHA-256 to distribute with the archive.
 python3 scripts/install-toolchain.py pack "$HOME/.elisac/stage1" build/elisapkg elisa-linux-x64.tar.gz
 ```
 
+### Build the toolchain from source on Linux
+
+On Linux x64 or arm64 with no Elisa compiler, one command builds the
+compiler and `elisapkg` from pinned source revisions, packs them into a
+bundle, and installs it. `--provision` first installs LLVM 23 from
+apt.llvm.org on Debian or Ubuntu, and Go and Z3 releases checked against
+pinned SHA-256 digests.
+
+```sh
+python3 scripts/install-toolchain.py bootstrap --provision \
+  --compiler-revision "$ELISA_COMPILER_REVISION" --stage0-revision "$ELISA_CORE_REVISION"
+export PATH="$HOME/.elisa/bin:$PATH"
+```
+
+The revisions are full commit hashes of Elisa-compiler and of the Elisa-core
+Stage0 compiler that seeds it. Sources come from GitHub unless
+`--compiler-source` and `--stage0-source` name other git repositories, such
+as local clones. See [toolchains](docs/toolchains.md#building-a-bundle-from-source-on-linux)
+for what each step does and what it needs.
+
 ### 1. Build elisapkg
 
 Start in the root of this repository. You'll need Bash, Python 3, and a separate Elisa compiler checkout with an executable Stage1 compiler, its wrapper script, and a built runtime object. Set the first path below to your actual compiler checkout. See [compiler compatibility](docs/compatibility.md) for the supported toolchain layout.
