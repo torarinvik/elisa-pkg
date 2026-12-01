@@ -31,22 +31,24 @@ python3 scripts/install-toolchain.py pack "$HOME/.elisac/stage1" build/elisapkg 
 ### Build the toolchain from source on Linux
 
 On Linux x64 or arm64 with no Elisa compiler, one command builds the
-compiler and `elisapkg` from pinned source revisions, packs them into a
-bundle, and installs it. `--provision` first installs LLVM 23 from
-apt.llvm.org on Debian or Ubuntu, and Go and Z3 releases checked against
-pinned SHA-256 digests.
+compiler and `elisapkg` from a pinned compiler revision, packs them into a
+bundle, and installs it. `--provision` first installs LLVM's newest stable
+release from apt.llvm.org on Debian or Ubuntu, unless an LLVM at least that
+new is installed, and Go and Z3 releases checked against pinned SHA-256
+digests. The compiler builds against the newest LLVM installed.
 
 ```sh
-python3 scripts/install-toolchain.py bootstrap --provision \
-  --compiler-revision "$ELISA_COMPILER_REVISION" --stage0-revision "$ELISA_CORE_REVISION"
+python3 scripts/install-toolchain.py bootstrap --provision --compiler-revision "$ELISA_COMPILER_REVISION"
 export PATH="$HOME/.elisa/bin:$PATH"
 ```
 
-The revisions are full commit hashes of Elisa-compiler and of the Elisa-core
-Stage0 compiler that seeds it. Sources come from GitHub unless
-`--compiler-source` and `--stage0-source` name other git repositories, such
-as local clones. See [toolchains](docs/toolchains.md#building-a-bundle-from-source-on-linux)
-for what each step does and what it needs.
+The revision is a full Elisa-compiler commit hash. The Stage0 compiler that
+seeds it comes from a build record when one is available, else from the tip
+of Elisa-core; `--stage0-revision` names it explicitly. Sources come from
+GitHub unless `--compiler-source` and `--stage0-source` name other git
+repositories, such as local clones. See
+[toolchains](docs/toolchains.md#building-a-bundle-from-source-on-linux) for
+what each step does and what it needs.
 
 ### 1. Build elisapkg
 

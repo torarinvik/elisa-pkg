@@ -20,7 +20,7 @@ import zipfile
 from pathlib import Path
 from shlex import quote
 
-from toolchain import provision, source_build
+from toolchain import provision, source_build, stage0_revision
 from toolchain.verified_download import copy_verified
 
 REQUIRED = (
@@ -181,17 +181,27 @@ def pack(snapshot, manager, output):
 
 def bootstrap(arguments):
     """Build a bundle for this host from pinned source revisions, then install it."""
+    work = arguments.work.expanduser().absolute()
+    compiler = source_build.SourceRevision(arguments.compiler_source, arguments.compiler_revision)
+    if arguments.stage0_revision is not None:
+        source_build.SourceRevision(arguments.stage0_source, arguments.stage0_revision)
+    work.mkdir(mode=0o700, parents=True, exist_ok=True)
+    tools = provision.host_tools(work, arguments.llvm_major, arguments.provision)
+    print(f"LLVM {tools.llvm_version}: {tools.llvm_config}")
+    stage0, origin = ((arguments.stage0_revision, "given") if arguments.stage0_revision else
+                      stage0_revision.default_revision(
+                          arguments.stage0_source, compiler.revision, arguments.stage0_record,
+                          source_build.snapshot_directory(work)))
+    print(f"Stage0 {stage0}: {origin}")
     plan = source_build.BootstrapPlan(
-        compiler=source_build.SourceRevision(arguments.compiler_source, arguments.compiler_revision),
-        stage0=source_build.SourceRevision(arguments.stage0_source, arguments.stage0_revision),
-        work=arguments.work.expanduser().absolute(),
+        compiler=compiler,
+        stage0=source_build.SourceRevision(arguments.stage0_source, stage0),
+        work=work,
         package_manager_root=Path(__file__).resolve().parents[1],
         seed_memory_gib=arguments.seed_memory_gib or source_build.default_seed_memory_gib(),
     )
-    plan.work.mkdir(mode=0o700, parents=True, exist_ok=True)
-    tools = provision.host_tools(plan.work, arguments.llvm_major, arguments.provision)
     snapshot, manager = source_build.build_toolchain(plan, tools)
-    bundle = plan.work / f"elisa-{host_tag()}.tar.gz"
+    bundle = work / f"elisa-{host_tag()}.tar.gz"
     if arguments.bundle is None:
         bundle.unlink(missing_ok=True)
     else:
@@ -205,16 +215,22 @@ def add_bootstrap_parser(commands):
         "bootstrap", help="build a bundle from source on this Linux host and install it")
     builder.add_argument("--compiler-revision", required=True,
                          help="full commit hash of the Elisa compiler to build")
-    builder.add_argument("--stage0-revision", required=True,
-                         help="full commit hash of the Elisa-core Stage0 compiler that seeds it")
+    stage0 = builder.add_mutually_exclusive_group()
+    stage0.add_argument("--stage0-revision",
+                        help="full commit hash of the Elisa-core Stage0 compiler that seeds it "
+                             "(default: from a build record, else the tip of --stage0-source)")
+    stage0.add_argument("--stage0-record", type=Path,
+                        help="Stage1 build record, or compiler snapshot directory, of the same "
+                             "compiler revision that names its Stage0 commit")
     builder.add_argument("--compiler-source", default=COMPILER_REPOSITORY,
                          help="git repository path or URL holding the compiler revision")
     builder.add_argument("--stage0-source", default=STAGE0_REPOSITORY,
                          help="git repository path or URL holding the Stage0 revision")
     builder.add_argument("--provision", action="store_true",
-                         help="first install LLVM from apt.llvm.org and pinned Go and Z3 releases")
-    builder.add_argument("--llvm-major", default=provision.LLVM_MAJOR,
-                         help="LLVM major version the compiler links (default %(default)s)")
+                         help="first install the newest stable LLVM from apt.llvm.org, unless an "
+                              "LLVM at least that new is installed, and pinned Go and Z3 releases")
+    builder.add_argument("--llvm-major",
+                         help="LLVM major version to build against (default: the newest installed)")
     builder.add_argument("--work", type=Path, default=Path("~/.cache/elisa-bootstrap"),
                          help="directory for sources, tools and build products (default %(default)s)")
     builder.add_argument("--bundle", type=Path,

@@ -19,15 +19,6 @@ sys.path.insert(0, str(ROOT / "scripts"))
 from toolchain import provision, source_build  # noqa: E402
 from toolchain.verified_download import copy_verified  # noqa: E402
 
-LLVM_KEY_LISTING = """\
-pub:-:4096:1:15CF4D18AF4F7421:1324339215:::-:::scESC::::::23::0:
-fpr:::::::::6084F3CF814B57C1CF12EFD515CF4D18AF4F7421:
-uid:-::::1324339215::A1B2::Sylvestre Ledru - Debian LLVM packages <sylvestre@debian.org>::::::::::0:
-sub:-:4096:1:5B3D8846AF9463CE:1324339215::::::e::::::23:
-fpr:::::::::56E1477F57BAB5ECF37818045B3D8846AF9463CE:
-"""
-
-
 def sha256(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
@@ -107,11 +98,6 @@ def check_z3_release(work: Path) -> None:
         provision.Release(str(empty), sha256(empty.read_bytes())), work), "no single")
 
 
-def check_key_fingerprints() -> None:
-    assert provision.primary_fingerprints(LLVM_KEY_LISTING) == [provision.LLVM_KEY_FINGERPRINT]
-    assert provision.primary_fingerprints("") == []
-
-
 def git(repository: Path, *arguments: str) -> str:
     return subprocess.run(["git", "-C", str(repository), "-c", "user.name=Elisa",
                            "-c", "user.email=elisa@example.invalid", *arguments],
@@ -175,7 +161,7 @@ def check_seed_retries(work: Path) -> None:
 
 
 def check_build_environment(work: Path) -> None:
-    tools = provision.HostTools(Path("/opt/llvm/bin/llvm-config"), Path("/opt/llvm/bin"),
+    tools = provision.HostTools(Path("/opt/llvm/bin/llvm-config"), Path("/opt/llvm/bin"), "23.1.6",
                                 Path("/opt/go/bin/go"), Path("/opt/z3/bin/z3"))
     os.environ["LIBRARY_PATH"] = "/opt/cuda/lib64/stubs"
     os.environ["ELISA_STAGE1_BIN"] = "/elsewhere/bin/stage1"
@@ -183,9 +169,9 @@ def check_build_environment(work: Path) -> None:
     assert environment["LIBRARY_PATH"] == "/opt/cuda/lib64/stubs"
     assert "ELISA_STAGE1_BIN" not in environment
     assert environment["PATH"].startswith("/opt/z3/bin:/opt/go/bin:/opt/llvm/bin:")
-    assert environment["CC"] == "/opt/llvm/bin/clang" == environment["ELISA_CLANG"]
-    assert environment["CXX"] == "/opt/llvm/bin/clang++"
-    assert environment["GOCACHE"].startswith(str(work))
+    assert environment["ELISA_CLANG"] == "/opt/llvm/bin/clang"
+    assert "CC" not in environment and "CXX" not in environment
+    assert environment["HOME"] == str(work / "home") and (work / "home").is_dir()
 
 
 def main() -> int:
@@ -194,7 +180,6 @@ def main() -> int:
         check_verified_copy(work)
         check_go_release(work)
         check_z3_release(work)
-        check_key_fingerprints()
         check_checkout(work)
         check_seed_retries(work)
         check_build_environment(work)

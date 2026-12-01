@@ -95,48 +95,55 @@ arm64 host and installs it like `install` does. It needs only Python 3,
 git, and the tools that `--provision` can install.
 
 ```sh
-python3 scripts/install-toolchain.py bootstrap --provision \
-  --compiler-revision "$ELISA_COMPILER_REVISION" --stage0-revision "$ELISA_CORE_REVISION"
+python3 scripts/install-toolchain.py bootstrap --provision --compiler-revision "$ELISA_COMPILER_REVISION"
 export PATH="$HOME/.elisa/bin:$PATH"
 ```
 
-Both revisions are full commit hashes. Use the Stage0 revision that the
-compiler revision is seeded with; the compiler's Stage1 receipt records the
-Stage0 binary's digest, not its revision.
+The compiler revision is a full commit hash. It runs these steps:
 
-It runs these steps:
-
-1. Provision tools. With `--provision`, LLVM comes from apt.llvm.org
-   (`llvm-23-dev`, `clang-23`, `lld-23`), unless that LLVM is already
-   installed. The archive key must have the LLVM project's published
+1. Choose LLVM. The compiler builds against the newest LLVM: `LLVM_CONFIG`
+   when set, else the installed `llvm-config` with the highest `--version`
+   among `llvm-config` and `llvm-config-N` on `PATH`, Homebrew's formula, and
+   `/usr/lib/llvm-N`. `--llvm-major N` limits the choice to LLVM N.
+2. Provision tools, with `--provision`. LLVM's newest stable release comes
+   from apt.llvm.org (`llvm-N-dev`, `clang-N`, `lld-N`) unless an LLVM at
+   least that new is installed. The newest stable release is the newest major
+   that apt.llvm.org's `llvm.sh` packages as a release branch, up to the
+   newest release on LLVM's GitHub. `llvm.sh`'s own `CURRENT_LLVM_STABLE` can
+   lag a release. The archive key must have the LLVM project's published
    fingerprint before apt trusts it. Go 1.27.1 and Z3 5.1.0 are release
    archives checked against pinned SHA-256 digests, unpacked into the work
-   directory. Without `--provision`, the tools must already be installed:
-   `/usr/lib/llvm-23/bin/llvm-config` or `LLVM_CONFIG`, and `go` and `z3` on
-   `PATH`.
-2. Check out both revisions as shallow git repositories. The Stage1 seed
-   reads its source revision from git, so a plain exported tree doesn't work.
-3. Build Stage0 with Elisa-core's receipt recipe, `scripts/stage0_provenance.py
-   build`, and use LLVM's clang for cgo. Linux's default g++ rejects Stage0's
-   clang-only debug flag.
-4. Seed Stage1 at `-O3` with the compiler's `scripts/elisac_stage1.sh --seed`.
-5. Snapshot the seeded compiler with its `scripts/install_stage1.sh`, then
+   directory. Without `--provision`, `go` and `z3` must be on `PATH`.
+3. Choose the Stage0 revision, unless `--stage0-revision` names it. See
+   [Stage0 revision](#stage0-revision).
+4. Check out both revisions as shallow git repositories.
+5. Build Stage0 with Elisa-core's `make build`, and check that its build
+   record names the chosen commit and sources that match it. Linux needs
+   Elisa-core 8f5e458d or later, which builds with GCC as well as clang.
+6. Seed Stage1 at `-O3` with the compiler's `scripts/elisac_stage1.sh --seed`.
+7. Snapshot the seeded compiler with its `scripts/install_stage1.sh`, then
    build `elisapkg` from this checkout with `scripts/build.sh`.
-6. Pack the bundle as `WORK/elisa-PLATFORM.tar.gz`, or at `--bundle`. Then
+8. Pack the bundle as `WORK/elisa-PLATFORM.tar.gz`, or at `--bundle`. Then
    install it with the digest that `pack` printed.
 
-Steps 3 and 4 run under `scripts/compiler_rebuild_timeout.py`, as in
+Steps 5 and 6 run under `scripts/compiler_rebuild_timeout.py`, as in
 [CI](ci.md#pinned-toolchain). The compilers' own five-second limits are
 meant for warm caches, so a cold build on a new host can't meet them.
 
 | Option | Default | Meaning |
 | --- | --- | --- |
 | `--compiler-source`, `--stage0-source` | the GitHub repositories | Git repository path or URL that holds the revision |
+| `--stage0-revision` | from a build record, else the Stage0 source's tip | Elisa-core commit of the Stage0 that seeds the compiler |
+| `--stage0-record` | none | Stage1 build record, or compiler snapshot directory, that names the Stage0 commit |
 | `--provision` | off | Install missing tools first. Installing LLVM uses `sudo` unless you're root. |
-| `--llvm-major` | `23` | LLVM version that the compiler links |
+| `--llvm-major` | the newest | LLVM major version to build against |
 | `--work` | `~/.cache/elisa-bootstrap` | Sources, tools, caches, and the bundle |
 | `--seed-memory-gib` | 48, or 3/4 of RAM if less | Memory limit for the Stage1 seed |
 | `--prefix` | `~/.elisa` | Installation prefix, which must not exist yet |
+
+Stage0 takes LLVM by Elisa-core's own rule, the newest installed. With
+`--llvm-major` set to an older LLVM, Stage1 builds against the older one and
+Stage0 still links the newest.
 
 With a seed memory limit of at least 48 GiB, Stage0 analyzes the compiler in
 a single process. With a lower limit, Stage0 analyzes in resumable steps,
@@ -144,15 +151,40 @@ which need less memory but take much longer. A rerun with the same work
 directory reuses each finished step whose provenance check still passes, so
 an interrupted bootstrap continues where it stopped.
 
-The build steps run with a clean environment that keeps only the caller's
-`HOME` and `LIBRARY_PATH`. The compiler's receipt records the link command
-that clang derives from `LIBRARY_PATH`, and the installed compiler refuses to
-run when its caller's `LIBRARY_PATH` gives a different one. Run `bootstrap`
-with the `LIBRARY_PATH` that you'll use the compiler with.
+The build steps run with a clean environment. Its `HOME` is a directory in
+the work directory, and it keeps the caller's `LIBRARY_PATH`. Compilers
+before Elisa-compiler 51e872676 record the link command that clang derives
+from `LIBRARY_PATH` and refuse to run under a different one. Later compilers
+leave those directories out of their record, so they run under any
+`LIBRARY_PATH`.
 
 The bundle stays in the work directory. Install it on other hosts of the same
 platform with `install` and the SHA-256 that `bootstrap` printed. Those hosts
-need the same LLVM version and `LIBRARY_PATH`, but not Go or Z3.
+need the same LLVM version, but not Go or Z3.
+
+### Stage0 revision
+
+A compiler is seeded by one Stage0 build. Build records name its commit:
+Elisa-core 7c1c2223 and later record `source_revision` in Stage0's record,
+and Elisa-compiler 51e872676 and later copy it into Stage1's record as
+`stage0_source_revision`. Without `--stage0-revision`, `bootstrap` takes the
+first of these:
+
+1. The record given with `--stage0-record`. It must describe the compiler
+   revision being built and name a Stage0 commit. Give it the record of an
+   installed compiler, such as `~/.elisac/stage1` or `PREFIX/compiler`, to
+   rebuild that compiler elsewhere.
+2. The record of the snapshot an earlier bootstrap left in the work
+   directory, when it describes the same compiler revision.
+3. The commit at the tip of `--stage0-source`, from `git ls-remote SOURCE
+   HEAD`. On a host without any record, a compiler is seeded with the newest
+   Stage0, as the compiler's own remote gate does.
+
+A record whose `matches_sources` is false names a commit that differs from
+the sources that were built, so `bootstrap` refuses it. Pass
+`--stage0-revision` instead. The bootstrap prints the commit it chose and
+where that came from. The installed compiler's record names it, so the
+build can be repeated with `--stage0-record`.
 
 ## Planned
 

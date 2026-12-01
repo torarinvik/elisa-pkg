@@ -1,8 +1,8 @@
 """Build the Elisa compiler and elisapkg from pinned source revisions.
 
-Each step runs the projects' own recipe: Elisa-core's receipt-producing Stage0
-build, the compiler's Stage1 seed and snapshot scripts, and this repository's
-scripts/build.sh. The two compiler rebuilds run under
+Each step runs the projects' own recipe: Elisa-core's `make build` for Stage0,
+the compiler's Stage1 seed and snapshot scripts, and this repository's
+scripts/build.sh. The two compiler builds run under
 scripts/compiler_rebuild_timeout.py, as in CI, instead of the compilers' own
 five-second limits, which only warm caches meet. A step reuses the product of
 an earlier run while that product's provenance check still passes, so an
@@ -14,14 +14,14 @@ from __future__ import annotations
 from dataclasses import dataclass
 import os
 from pathlib import Path
-import re
 import resource
 import shutil
 import subprocess
 
+from toolchain import stage0_revision
 from toolchain.provision import HostTools
+from toolchain.stage0_revision import FULL_REVISION
 
-FULL_REVISION = re.compile(r"[0-9a-f]{40}")
 # Stage0 exits with this status after saving a partial analysis; rerunning resumes it.
 ANALYSIS_CHECKPOINT_STATUS = "75"
 STAGE0_LIMIT_SECONDS = "1800"
@@ -75,9 +75,10 @@ def build_toolchain(plan: BootstrapPlan, tools: HostTools) -> tuple[Path, Path]:
     stage0_root = checkout(plan.stage0, sources / f"Elisa-core-{plan.stage0.revision[:12]}")
     compiler_root = checkout(plan.compiler, sources / f"Elisa-compiler-{plan.compiler.revision[:12]}")
     environment = build_environment(tools, plan.work)
-    stage0 = build_stage0(stage0_root / "compiler", environment, plan.rebuild_supervisor)
+    stage0 = build_stage0(stage0_root / "compiler", environment, plan)
+    stage0_revision.require_built_from(stage0, plan.stage0.revision)
     seed_stage1(compiler_root, stage0_root, stage0, environment, plan)
-    snapshot = install_snapshot(compiler_root, plan.work / "compiler-install", environment)
+    snapshot = install_snapshot(compiler_root, snapshot_directory(plan.work), environment)
     return snapshot, build_package_manager(plan.package_manager_root, snapshot, environment)
 
 
@@ -111,52 +112,49 @@ def git_output(repository: Path, *arguments: str) -> str:
 
 
 def build_environment(tools: HostTools, work: Path) -> dict[str, str]:
-    """A clean environment that selects the provisioned tools for every build step."""
-    cache = work / "cache"
-    temporary = work / "tmp"
-    temporary.mkdir(parents=True, exist_ok=True)
+    """A clean environment that selects the provisioned tools for every build step.
+
+    HOME is a private directory in the work tree. Elisa-core's `make build`
+    keeps only HOME, PATH, TMPDIR and LANG, so Go's caches and settings follow it.
+    """
+    home, temporary = work / "home", work / "tmp"
+    for directory in (home, temporary):
+        directory.mkdir(parents=True, exist_ok=True)
     search_path = (tools.z3.parent, tools.go.parent, tools.llvm_bin,
                    "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin")
-    clang = tools.llvm_bin / "clang"
-    # The Stage1 receipt records the link command clang derives from LIBRARY_PATH,
-    # and the installed compiler refuses to run when its caller's differs.
+    # Compilers before Elisa-compiler 51e872676 record the link command clang
+    # derives from LIBRARY_PATH, and refuse to run under a different one.
     caller = {name: os.environ[name] for name in ("LIBRARY_PATH",) if name in os.environ}
     return {
         **caller,
-        "HOME": os.environ.get("HOME", str(work)),
+        "HOME": str(home),
         "LANG": "C.UTF-8",
         "PATH": os.pathsep.join(dict.fromkeys(str(entry) for entry in search_path)),
         "TMPDIR": str(temporary),
-        "GOCACHE": str(cache / "go-build"),
-        "GOPATH": str(cache / "gopath"),
-        "XDG_CACHE_HOME": str(cache),
+        "XDG_CACHE_HOME": str(home / ".cache"),
         "LLVM_CONFIG": str(tools.llvm_config),
         "ELISA_LLVM_BIN_DIR": str(tools.llvm_bin),
-        "ELISA_CLANG": str(clang),
-        # Stage0's cgo flags include the clang-only -gline-tables-only. Its receipt
-        # records CC and CXX and the seed's Stage0 check compares them, so every
-        # step uses the same pair.
-        "CC": str(clang),
-        "CXX": str(tools.llvm_bin / "clang++"),
+        "ELISA_CLANG": str(tools.llvm_bin / "clang"),
     }
 
 
-def build_stage0(root: Path, environment: dict[str, str], supervisor: list[str]) -> Path:
-    """Build Stage0 with Elisa-core's receipt recipe and return the compiler binary.
+def build_stage0(root: Path, environment: dict[str, str], plan: BootstrapPlan) -> Path:
+    """Build Stage0 with Elisa-core's `make build`, as CI does, and return the binary.
 
-    This is the command Elisa-core's `make build` runs. Make would clear CC and
-    CXX, and Linux needs them: its default g++ rejects Stage0's cgo flags.
+    `make build` gives its Go build five seconds; stage0_rebuild_hook.py hands
+    that limit to the rebuild supervisor instead. Linux needs Elisa-core
+    8f5e458d or later, which builds with GCC as well as clang.
     """
     binary = root / "bin" / "elisac"
-    provenance = ["python3", "scripts/stage0_provenance.py"]
-    target = ["--root", ".", "--binary", "bin/elisac"]
-    if binary.is_file() and subprocess.run(provenance + ["check", *target], cwd=root, env=environment,
+    check = ["python3", "scripts/stage0_provenance.py", "check", "--root", ".", "--binary", "bin/elisac"]
+    if binary.is_file() and subprocess.run(check, cwd=root, env=environment,
                                            capture_output=True).returncode == 0:
         return binary
-    binary.parent.mkdir(exist_ok=True)
-    subprocess.run(supervisor + ["--limit-seconds", STAGE0_LIMIT_SECONDS, "--",
-                                 *provenance, "build", *target],
-                   cwd=root, check=True, env=dict(environment, ELISA_REBUILD_SUPERVISED="1"))
+    hook = plan.package_manager_root / "scripts" / "stage0_rebuild_hook.py"
+    subprocess.run(plan.rebuild_supervisor + [
+        "--limit-seconds", STAGE0_LIMIT_SECONDS, "--", "make", "-C", str(root), "build",
+        "PYTHON_BIN=python3", f"ELISA_STAGE0_TIMEOUT_SCRIPT={hook}",
+    ], check=True, env=environment)
     return binary
 
 
@@ -201,11 +199,16 @@ def raise_stack_limit() -> None:
         return
 
 
-def install_snapshot(compiler_root: Path, prefix: Path, environment: dict[str, str]) -> Path:
+def snapshot_directory(work: Path) -> Path:
+    """Where a bootstrap in `work` keeps the compiler snapshot it bundles."""
+    return work / "compiler-install" / "stage1"
+
+
+def install_snapshot(compiler_root: Path, snapshot: Path, environment: dict[str, str]) -> Path:
     """Take the compiler's installable snapshot with its scripts/install_stage1.sh."""
     subprocess.run(["bash", "scripts/install_stage1.sh"], cwd=compiler_root, check=True,
-                   env=dict(environment, ELISAC_PREFIX=str(prefix)))
-    return prefix / "stage1"
+                   env=dict(environment, ELISAC_PREFIX=str(snapshot.parent)))
+    return snapshot
 
 
 def build_package_manager(root: Path, snapshot: Path, environment: dict[str, str]) -> Path:
