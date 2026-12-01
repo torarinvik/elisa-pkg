@@ -118,7 +118,11 @@ def build_environment(tools: HostTools, work: Path) -> dict[str, str]:
     search_path = (tools.z3.parent, tools.go.parent, tools.llvm_bin,
                    "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin")
     clang = tools.llvm_bin / "clang"
+    # The Stage1 receipt records the link command clang derives from LIBRARY_PATH,
+    # and the installed compiler refuses to run when its caller's differs.
+    caller = {name: os.environ[name] for name in ("LIBRARY_PATH",) if name in os.environ}
     return {
+        **caller,
         "HOME": os.environ.get("HOME", str(work)),
         "LANG": "C.UTF-8",
         "PATH": os.pathsep.join(dict.fromkeys(str(entry) for entry in search_path)),

@@ -144,9 +144,15 @@ which need less memory but take much longer. A rerun with the same work
 directory reuses each finished step whose provenance check still passes, so
 an interrupted bootstrap continues where it stopped.
 
+The build steps run with a clean environment that keeps only the caller's
+`HOME` and `LIBRARY_PATH`. The compiler's receipt records the link command
+that clang derives from `LIBRARY_PATH`, and the installed compiler refuses to
+run when its caller's `LIBRARY_PATH` gives a different one. Run `bootstrap`
+with the `LIBRARY_PATH` that you'll use the compiler with.
+
 The bundle stays in the work directory. Install it on other hosts of the same
 platform with `install` and the SHA-256 that `bootstrap` printed. Those hosts
-need the same LLVM version, but not Go or Z3.
+need the same LLVM version and `LIBRARY_PATH`, but not Go or Z3.
 
 ## Planned
 

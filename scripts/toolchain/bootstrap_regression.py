@@ -177,7 +177,11 @@ def check_seed_retries(work: Path) -> None:
 def check_build_environment(work: Path) -> None:
     tools = provision.HostTools(Path("/opt/llvm/bin/llvm-config"), Path("/opt/llvm/bin"),
                                 Path("/opt/go/bin/go"), Path("/opt/z3/bin/z3"))
+    os.environ["LIBRARY_PATH"] = "/opt/cuda/lib64/stubs"
+    os.environ["ELISA_STAGE1_BIN"] = "/elsewhere/bin/stage1"
     environment = source_build.build_environment(tools, work)
+    assert environment["LIBRARY_PATH"] == "/opt/cuda/lib64/stubs"
+    assert "ELISA_STAGE1_BIN" not in environment
     assert environment["PATH"].startswith("/opt/z3/bin:/opt/go/bin:/opt/llvm/bin:")
     assert environment["CC"] == "/opt/llvm/bin/clang" == environment["ELISA_CLANG"]
     assert environment["CXX"] == "/opt/llvm/bin/clang++"
