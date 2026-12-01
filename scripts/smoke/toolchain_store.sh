@@ -114,7 +114,7 @@ expect_toolchain_status() {
   ELISAPKG_HOME=relative/home expect_toolchain_status 5 list
 
   # Another user's write access makes the whole store untrusted.
-  chmod 770 "$TOOLCHAIN_STORE"
+  python3 "$ROOT/scripts/security/shared_group.py" "$TOOLCHAIN_STORE"
   expect_toolchain_status 5 list
   expect_toolchain_status 5 link third "$FAKE_CHECKOUT"
   chmod 700 "$TOOLCHAIN_STORE"

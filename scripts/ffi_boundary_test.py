@@ -22,6 +22,7 @@ NATIVE_MODULES = {
         "src/platform/process.elisa",
         "src/platform/snapshot_tree.elisa",
         "src/platform/staging_tree.elisa",
+        "src/platform/stat.elisa",
         "src/platform/trusted_acl.elisa",
         "src/platform/trusted_paths.elisa",
     )

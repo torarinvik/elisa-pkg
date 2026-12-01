@@ -43,7 +43,8 @@ an older Stage1 executable is not supported.
 | sorted regular-file walk | bounded `opendir`/`readdir` traversal through the private Elisa platform module | package reproducibility tests | Symlinks and inaccessible entries fail collection; case-folded package-root state and VCS paths are excluded, while nested similarly named source directories remain fingerprinted |
 | atomic file replacement | `mkstemp` + file fsync + rename + parent-directory fsync | lockfile fixtures | Filesystem durability guarantees still depend on the host filesystem |
 | exclusive publication | hard-link from fsynced temp | install lock regression and install fixtures | macOS/Linux advisory `flock` on a persistent prefix inode; existing legacy directory lock paths fail closed |
-| compiler build isolation | macOS Seatbelt deny-default profile with network denial, verified read-only source snapshots, live source-root denial, unique scratch subtree for all compiler outputs, pre-created callback inode with data-write only, captured stdio | `scripts/sandbox_policy_test.py` probes the generated profile, confirms loopback reachability outside the sandbox, then verifies network denial, snapshot read/write boundaries, and callback inode confinement; CI environments require enforcement automatically, or set `ELISAPKG_REQUIRE_SANDBOX_TESTS=1` explicitly | Local runs skip when the host denies Seatbelt application; hostile descendants can escape process groups; selected toolchain roots and ordinary secrets inside eligible source files remain readable |
+| compiler build isolation (macOS) | macOS Seatbelt deny-default profile with network denial, verified read-only source snapshots, live source-root denial, unique scratch subtree for all compiler outputs, pre-created callback inode with data-write only, captured stdio | `scripts/sandbox_policy_test.py` probes the generated profile, confirms loopback reachability outside the sandbox, then verifies network denial, snapshot read/write boundaries, and callback inode confinement; CI environments require enforcement automatically, or set `ELISAPKG_REQUIRE_SANDBOX_TESTS=1` explicitly | Local runs skip when the host denies Seatbelt application; hostile descendants can escape process groups; selected toolchain roots and ordinary secrets inside eligible source files remain readable |
+| compiler build isolation (Linux) | Landlock deny-default filesystem rules (read-only system libraries, toolchain roots and verified snapshots; writes only inside the unique scratch subtree and the pre-created callback inode; execution only of the selected compiler, clang, shells, linker and assembler), TCP bind and connect denial from Landlock version 4, a seccomp filter that refuses socket and io_uring creation, and no-new-privileges; none of it needs privileges or user namespaces, so it works in ordinary containers | `scripts/linux_sandbox_policy_test.py` applies the generated rules to a probe and checks 14 allowed and denied operations, including live source, Git config and HOME reads, writes beside the callback file, other programs and loopback connections; CI requires enforcement, or set `ELISAPKG_REQUIRE_SANDBOX_TESTS=1` | Needs a kernel with Landlock enabled; builds fail closed without it. Before Landlock version 6 the compiler can still signal the user's other processes; selected toolchain roots and ordinary secrets inside eligible source files remain readable |
 | process execution | argv array through `env -i`, private process groups, monotonic deadlines, and resource profiles | compiler environment fixture and native timeout seam | `run` and `test` execute artifacts as the invoking user, outside the build sandbox. Linux subprocess launch requires the kernel to permit `close_range`. |
 | native target artifacts | `bin`/`test` targets use `-emit exe`; `lib` targets use `-emit obj` through the structured adapter; local v2 dependency libraries are flattened into a validated, bounded aggregate in dependency-first order | library-target fixture in `scripts/test.sh`; `scripts/local_dependency_build_regression.py` | Every local dependency must have exactly one `lib` target; registry dependency builds remain disabled until authenticated acquisition and graph compilation are integrated |
 | semantic checking | mandatory stage1 gate | invalid-source fixture | Supported toolchain must still be pinned for release |
@@ -58,9 +59,17 @@ an older Stage1 executable is not supported.
 Unsupported hosts and missing capabilities must produce an actionable error;
 they must not silently fall back to an unreviewed shell or network path.
 
-Build isolation currently requires macOS and a working `sandbox-exec`. Linux
-builds return the build error status before invoking a compiler. Other package
-operations use the documented native FFI target matrix above.
+Builds run only inside the build sandbox: Seatbelt through `sandbox-exec` on
+macOS, and Landlock with a seccomp socket filter on Linux. Without one, a build
+returns the build error status before invoking a compiler; `elisapkg doctor`
+reports which sandbox the host provides. Other package operations use the
+documented native FFI target matrix above.
+
+Windows has no native port yet. It needs a Win32 layer for the private
+platform module (file identity, ACL checks, process groups and descriptor
+inheritance), a build sandbox such as an AppContainer with a job object, and
+a Windows test host. Until then, run the Linux toolchain under WSL2 and check
+with `elisapkg doctor` that its kernel enables Landlock.
 
 The private POSIX FFI currently has explicit layouts for macOS arm64, Linux
 x86_64, and Linux arm64. Other host layouts remain unsupported and must be

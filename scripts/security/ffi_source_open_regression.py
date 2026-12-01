@@ -11,6 +11,8 @@ import stat
 import subprocess
 import tempfile
 
+from shared_group import moved_to_shared_group
+
 
 ROOT = Path(__file__).resolve().parents[2]
 COMPILER_ROOT = Path(os.environ.get("ELISA_COMPILER_ROOT", ""))
@@ -120,6 +122,9 @@ def main() -> int:
                 writable.mkdir(mode=0o700)
                 (writable / "file").write_bytes(b"must be rejected\n")
                 (writable / "file").chmod(0o700)
+                if name == "group-writable" and not moved_to_shared_group(writable):
+                    print("note: no shared group to test with; the group-writable probe uses world write")
+                    mode = 0o777
                 writable.chmod(mode)
 
             sticky_fd, sticky_name = tempfile.mkstemp(prefix="elisapkg-source-open-", dir=sticky_root)

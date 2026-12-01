@@ -280,7 +280,7 @@ echo "registry lock and signed yank regressions passed"
 
 # A writable package directory must be rejected as a security failure before
 # it can replace a signed snapshot or its detached signature.
-chmod 0770 "$REGISTRY_EXPIRY_ROOT/foo"
+python3 "$ROOT/scripts/security/shared_group.py" "$REGISTRY_EXPIRY_ROOT/foo"
 if (
   cd "$REGISTRY_EXPIRY_APP"
   ELISAPKG_REGISTRY_DIR="$REGISTRY_EXPIRY_ROOT" \

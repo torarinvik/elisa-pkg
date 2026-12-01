@@ -76,8 +76,9 @@ suite.
 
 ## D-008: trusted-source execution
 
-Compiler children on macOS require the deny-by-default Seatbelt profile. It
-denies network access, gives each build a private scratch directory, and
+Compiler children run under a deny-by-default sandbox: a Seatbelt profile on
+macOS, and Landlock rules with a seccomp socket filter on Linux. It denies
+network access, gives each build a private scratch directory, and
 permits compiler writes only inside it plus data writes to one exclusively
 pre-created stage1 callback inode. The compiler cannot create, chmod, or unlink
 that host path. Compiler output and adjacent linker intermediates stay in
@@ -91,8 +92,10 @@ Project and local dependency trees plus selected toolchain directories remain
 readable, and a name-based secret denylist is incomplete. Direct stage1
 execution skips wrapper freshness/RSS polling; resource limits are best effort.
 The policy does not cover run/test artifact execution; those commands execute
-as the invoking user. Linux builds remain unavailable. This is an interim
-platform adapter, not a claim that hostile build code is fully contained.
+as the invoking user. The Linux adapter needs no privileges, so it also works
+inside unprivileged containers; before Landlock version 6 it cannot stop the
+compiler from signalling the user's other processes. These are interim
+platform adapters, not a claim that hostile build code is fully contained.
 
 ## D-009: project transaction ownership
 

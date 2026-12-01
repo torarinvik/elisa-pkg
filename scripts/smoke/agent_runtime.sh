@@ -55,7 +55,7 @@ printf 'elisapkg-agent-runtime=1\npython=relative/python\n' > "$AGENT_RECORD"
 expect_agent_status 7 list
 grep -F 'record is unreadable' "$TEST_TMP/agent.out" >/dev/null
 cp "$TEST_TMP/agent-runtime.good" "$AGENT_RECORD"
-chmod 770 "$AGENT_HOME/.elisapkg/agent"
+python3 "$ROOT/scripts/security/shared_group.py" "$AGENT_HOME/.elisapkg/agent"
 expect_agent_status 5 list
 expect_agent_status 5 link "$AGENT_CHECKOUT"
 chmod 700 "$AGENT_HOME/.elisapkg/agent"

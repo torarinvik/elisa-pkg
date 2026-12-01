@@ -2,7 +2,7 @@
 
 **elisapkg** manages Elisa projects. Use it to create a project, declare dependencies, record the exact inputs in a lockfile, and build or package the result. The package manager itself is written in Elisa.
 
-**Project status:** Local projects and local path dependencies are supported. Building projects requires Apple Silicon macOS with a working Seatbelt sandbox. Linux x86-64 and arm64 can run supported commands that don't build projects. The registry implementation is a signed, file-backed fixture for development. Network downloads, remote installation, and publication are disabled.
+**Project status:** Local projects and local path dependencies are supported. Projects build on Apple Silicon macOS inside a Seatbelt sandbox, and on Linux x86-64 and arm64 inside a Landlock and seccomp sandbox. On Windows, use the Linux toolchain under WSL2 for now, with a kernel that enables Landlock. The registry implementation is a signed, file-backed fixture for development. Network downloads, remote installation, and publication are disabled.
 
 ## Quick start
 
@@ -87,9 +87,9 @@ cd hello-elisa
 
 The generated package and binary target are named `app`, even though the example directory is named `hello-elisa`. The manifest controls those names.
 
-### 3. Build and run on Apple Silicon macOS
+### 3. Build and run
 
-Register your trusted compiler checkout once as the default toolchain. Builds then find its wrapper, Stage1, and runtime without environment variables. macOS also needs the Xcode Command Line Tools or a supported Xcode installation.
+Register your trusted compiler checkout once as the default toolchain. Builds then find its wrapper, Stage1, and runtime without environment variables. macOS also needs the Xcode Command Line Tools or a supported Xcode installation. Linux needs clang, the system linker, and a kernel with Landlock (5.13 or later with Landlock enabled, as in current Ubuntu, Debian and Fedora releases).
 
 ```sh
 unset ELISA_STAGE1_BIN ELISA_RUNTIME_OBJ
@@ -100,7 +100,7 @@ unset ELISA_STAGE1_BIN ELISA_RUNTIME_OBJ
 
 To select the compiler through the environment instead, set `ELISAPKG_COMPILER` to the wrapper and keep `ELISA_STAGE1_BIN` and `ELISA_RUNTIME_OBJ` from step 1. See [toolchains](docs/toolchains.md) for the selection rules.
 
-The default build produces `.elisapkg/build/app`. Put program arguments after `--`. On Linux, you can still validate, resolve, and package this project, but `build`, `run`, and `test` require the macOS build sandbox.
+The default build produces `.elisapkg/build/app`. Put program arguments after `--`. Run `elisapkg doctor` to see which build sandbox this host provides.
 
 ### 4. Preview and create a package archive
 
@@ -112,7 +112,7 @@ The default build produces `.elisapkg/build/app`. Put program arguments after `-
 
 The preview shows which source files will ship. Packaging writes `.elisapkg/package.tar` and a verification receipt. Creating the archive does not compile or upload it.
 
-### 5. Install and remove a local binary on macOS
+### 5. Install and remove a local binary
 
 From the example project directory, use a dedicated prefix under your home directory.
 
@@ -162,7 +162,8 @@ normal exit returns the program's status.
 - **Manifest or target not found:** Check your working directory and the target's `name` and `kind` in `elisapkg.json`. Use [the manifest reference](docs/manifest.md) when defining a new target.
 - **Frozen lock is stale:** Review the source or dependency changes. If they're intentional, run `resolve` and review the updated `elisapkg.lock`.
 - **Project transaction recovery failed:** Let any active package edit finish, then retry. If recovery still fails, preserve `elisapkg.json`, `elisapkg.lock` if present, and the files named `.elisapkg/transaction.*` together for inspection. Run `elisapkg doctor` for toolchain diagnostics while recovery is blocked.
-- **Sandbox unavailable:** Project builds require macOS and successful Seatbelt profile application. An installed `sandbox-exec` alone does not prove a profile can run.
+- **Sandbox unavailable:** Project builds run only inside the build sandbox: Seatbelt on macOS, Landlock on Linux. On macOS, an installed `sandbox-exec` alone does not prove a profile can run. On Linux, `doctor` reports the Landlock version; a kernel without Landlock, or one booted without it in its `lsm=` list, cannot build projects.
+- **Destination already holds a package:** `init` also refuses a directory when a directory above it is writable by other users. A group-writable directory is accepted when its group is your own private group, as under a `umask` of `0002`.
 - **Local install refused:** Check for an existing destination and use a private, trusted prefix. You can choose another absolute directory with `ELISAPKG_INSTALL_PREFIX`. The installer will not replace an existing binary.
 
 ## How it works

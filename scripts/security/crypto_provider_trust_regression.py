@@ -10,6 +10,8 @@ import subprocess
 import tempfile
 from typing import Optional
 
+from shared_group import shared_group_id
+
 
 ROOT = Path(__file__).resolve().parents[2]
 COMPILER_ROOT = Path(os.environ.get("ELISA_COMPILER_ROOT", ""))
@@ -123,7 +125,9 @@ def main() -> int:
         fake_group_provider.write_text("#!/bin/sh\nexit 0\n", encoding="ascii")
         fake_group_provider.chmod(0o755)
         expected_user_uid = os.geteuid() if os.geteuid() != 0 else non_root_uid()
-        ordinary_gid = grp.getgrnam("staff").gr_gid if os.uname().sysname == "Darwin" else os.getgid()
+        # A group other users share: the owner's private group may stay group-writable.
+        ordinary_gid = shared_group_id(expected_user_uid)
+        ordinary_gid = os.getgid() if ordinary_gid is None else ordinary_gid
         os.chown(fake_group_prefix, expected_user_uid, ordinary_gid)
         os.chown(fake_group_bin, expected_user_uid, ordinary_gid)
         os.chown(fake_group_provider, expected_user_uid, ordinary_gid)
