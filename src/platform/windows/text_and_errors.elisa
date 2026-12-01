@@ -1,0 +1,135 @@
+# UTF-16 path text and POSIX error numbers for the Windows platform layer.
+#
+# elisapkg works in UTF-8 paths separated by '/'. Win32 and NT take UTF-16 with
+# '\'. Failures are reported the POSIX way, through errno, with Linux's error
+# numbers, which abi.elisa names for Windows too.
+include "./win32_api.elisa"
+
+static if ELISA_TARGET_OS_WINDOWS:
+    module WindowsText:
+        public:
+            # `text` as NUL-terminated UTF-16 with '/' turned into '\', or false
+            # when it is not valid UTF-8.
+            def wide_path(text: cstr, wide: mutable darray[u16]&) -> bool can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+                wide.resize(0)
+                length: usize = text.len
+                if length == 0.usize():
+                    wide.push(0)
+                    return true
+                return false if length > 32767.usize()
+                text_pointer: void& = text.cast[void&]
+                needed: i32 = windows_utf8_to_utf16(UTF8_CODE_PAGE, INVALID_UTF8_FAILS, text_pointer, length.i32(), null, 0)
+                return false if needed <= 0
+                wide.resize(needed.usize() + 1.usize())
+                written: i32 = windows_utf8_to_utf16(UTF8_CODE_PAGE, INVALID_UTF8_FAILS, text_pointer, length.i32(), (&wide[0]).cast[mutable void&], needed)
+                return false if written != needed
+                for index in 0..<written.usize() |wide|:
+                    wide[index] <- BACKSLASH if wide[index] == SLASH
+                wide[written.usize()] <- 0
+                true
+
+            # The UTF-8 text of `count` UTF-16 units at `wide`, with '\' turned
+            # into '/'. Empty when the units are not valid UTF-16.
+            def utf8_from_wide(wide: void&, count: usize, text: mutable darray[u8]&) -> bool can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+                text.resize(0)
+                return true if count == 0.usize()
+                needed: i32 = windows_utf16_to_utf8(UTF8_CODE_PAGE, INVALID_UTF16_FAILS, wide, count.i32(), null, 0, 0.usize(), 0.usize())
+                return false if needed <= 0
+                text.resize(needed.usize())
+                written: i32 = windows_utf16_to_utf8(UTF8_CODE_PAGE, INVALID_UTF16_FAILS, wide, count.i32(), (&text[0]).cast[mutable void&], needed, 0.usize(), 0.usize())
+                return false if written != needed
+                for index in 0..<text.count |text|:
+                    text[index] <- 47 if text[index] == 92
+                true
+
+            # Whether `name` is a drive designator such as `C:`.
+            def is_drive_name(name: cstr) -> bool:
+                name.len == 2.usize() and is_letter(name[0].u8()) and name[1].u8() == 58
+
+        private:
+            const UTF8_CODE_PAGE: u32 = 65001
+            # MB_ERR_INVALID_CHARS and WC_ERR_INVALID_CHARS: fail on invalid
+            # input instead of substituting a replacement character.
+            const INVALID_UTF8_FAILS: u32 = 0x08
+            const INVALID_UTF16_FAILS: u32 = 0x80
+            const SLASH: u16 = 47
+            const BACKSLASH: u16 = 92
+
+            def is_letter(byte: u8) -> bool:
+                (byte >= 65 and byte <= 90) or (byte >= 97 and byte <= 122)
+
+    module WindowsErrors:
+        public:
+            const NO_ENTRY: i32 = 2
+            const NO_PROCESS: i32 = 3
+            const INTERRUPTED: i32 = 4
+            const INPUT_OUTPUT: i32 = 5
+            const BAD_DESCRIPTOR: i32 = 9
+            const NO_CHILD: i32 = 10
+            const WOULD_BLOCK: i32 = 11
+            const OUT_OF_MEMORY: i32 = 12
+            const ACCESS_DENIED: i32 = 13
+            const BUSY: i32 = 16
+            const EXISTS: i32 = 17
+            const CROSS_DEVICE: i32 = 18
+            const NOT_DIRECTORY: i32 = 20
+            const IS_DIRECTORY: i32 = 21
+            const INVALID: i32 = 22
+            const NO_SPACE: i32 = 28
+            const READ_ONLY_FILE_SYSTEM: i32 = 30
+            const NAME_TOO_LONG: i32 = 36
+            const NOT_IMPLEMENTED: i32 = 38
+            const DIRECTORY_NOT_EMPTY: i32 = 39
+            const SYMBOLIC_LINK_LOOP: i32 = 40
+            const NOT_SUPPORTED: i32 = 95
+
+            # Report `error` through errno and return -1, as a failing libc call does.
+            def fail(posix_error: i32) -> i32:
+                windows_errno()[0] <- posix_error
+                -1
+
+            def fail_with_last_error() -> i32:
+                fail(from_win32(windows_last_error()))
+
+            def fail_with_status(status: i32) -> i32:
+                fail(from_status(status))
+
+            # The POSIX error for an NTSTATUS. The statuses that name a POSIX
+            # condition precisely are mapped directly, since their Win32 error
+            # codes merge several conditions into access denied.
+            def from_status(status: i32) -> i32:
+                status_code: u32 = status.u32()
+                return IS_DIRECTORY if status_code == STATUS_FILE_IS_A_DIRECTORY
+                return NOT_DIRECTORY if status_code == STATUS_NOT_A_DIRECTORY
+                return EXISTS if status_code == STATUS_OBJECT_NAME_COLLISION
+                return DIRECTORY_NOT_EMPTY if status_code == STATUS_DIRECTORY_NOT_EMPTY
+                return NO_ENTRY if status_code == STATUS_DELETE_PENDING
+                return SYMBOLIC_LINK_LOOP if status_code == STATUS_STOPPED_ON_SYMLINK
+                from_win32(windows_status_to_error(status))
+
+            def from_win32(code: u32) -> i32:
+                return NO_ENTRY if code == 2 or code == 3 or code == 15 or code == 161
+                return ACCESS_DENIED if code == 5 or code == 1920
+                return BAD_DESCRIPTOR if code == 6
+                return OUT_OF_MEMORY if code == 8 or code == 14
+                return CROSS_DEVICE if code == 17
+                return READ_ONLY_FILE_SYSTEM if code == 19
+                return BUSY if code == 32
+                return WOULD_BLOCK if code == 33
+                return NOT_SUPPORTED if code == 50
+                return EXISTS if code == 80 or code == 183
+                return INVALID if code == 87 or code == 123
+                return NO_SPACE if code == 112
+                return DIRECTORY_NOT_EMPTY if code == 145
+                return NAME_TOO_LONG if code == 206
+                return NOT_DIRECTORY if code == 267
+                return SYMBOLIC_LINK_LOOP if code == 681 or code == 1921
+                INPUT_OUTPUT
+
+        private:
+            const STATUS_FILE_IS_A_DIRECTORY: u32 = 0xC00000BA
+            const STATUS_NOT_A_DIRECTORY: u32 = 0xC0000103
+            const STATUS_OBJECT_NAME_COLLISION: u32 = 0xC0000035
+            const STATUS_DIRECTORY_NOT_EMPTY: u32 = 0xC0000101
+            const STATUS_DELETE_PENDING: u32 = 0xC0000056
+            const STATUS_STOPPED_ON_SYMLINK: u32 = 0x8000002D

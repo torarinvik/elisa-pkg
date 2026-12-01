@@ -1,0 +1,113 @@
+# Waiting for and stopping child processes on Windows, under the names libc.elisa
+# gives the POSIX calls elsewhere.
+#
+# Windows has no fork. elisapkg starts children with WindowsSpawn, which puts each
+# child in a job object named after the child's process identifier, so the job
+# plays the part of the child's process group: signalling `-identifier` acts on
+# the job and so on every process the child started.
+#
+# A wait status follows the POSIX encoding: an exit code below 256 is a normal
+# exit (code * 256); anything larger, such as an exception code or the code a
+# killed child ends with, reads as termination by SIGKILL (9).
+include "./posix_status.elisa"
+include "./win32_process_api.elisa"
+
+static if ELISA_TARGET_OS_WINDOWS:
+    module WindowsChildren:
+        public:
+            # The exit code of a child stopped by elisapkg: STATUS_CONTROL_C_EXIT.
+            const KILLED_EXIT_CODE: u32 = 0xC000013A
+
+            # `Local\elisapkg-job-<identifier>`, NUL-terminated UTF-16.
+            def job_name(process_identifier: u32) -> darray[u16] can[Memory.Allocate, Abort.Panic]:
+                name: mutable darray[u16] = []
+                prefix: cstr = "Local\\elisapkg-job-"
+                for index in 0..<prefix.len |name|:
+                    name.push(prefix[index].u8().u16())
+                digits: usize = while remaining >= 10 |remaining: u32 = process_identifier, count: usize = 1.usize()| -> count:
+                    count <- count + 1.usize()
+                    remaining <- remaining / 10
+                first: usize = name.count
+                for _ in 0..<digits |name|:
+                    name.push(48)
+                for index in 0..<digits |name, remaining: u32 = process_identifier|:
+                    name[first + digits - index - 1.usize()] <- (48 + remaining % 10).u16()
+                    remaining <- remaining / 10
+                name.push(0)
+                name
+
+            def wait_status(exit_code: u32) -> i32:
+                (exit_code * 256).i32() if exit_code < 256 else KILLED_SIGNAL
+
+        private:
+            const KILLED_SIGNAL: i32 = 9
+
+    def native_fork() -> i32:
+        WindowsErrors::fail(WindowsErrors::NOT_IMPLEMENTED)
+
+    def native_execvp(path: cstr, argument_vector: void&) -> i32:
+        WindowsErrors::fail(WindowsErrors::NOT_IMPLEMENTED)
+
+    def native_execve(path: cstr, argument_vector: void&, environment: void&) -> i32:
+        WindowsErrors::fail(WindowsErrors::NOT_IMPLEMENTED)
+
+    def native_exit(code: i32) -> void:
+        windows_exit(code)
+
+    # A started child already has its own job, which stands for its group.
+    def native_setpgid(child_process_identifier: i32, group: i32) -> i32:
+        0
+
+    # Limits are set on a child's job when WindowsSpawn starts it.
+    def native_setrlimit(resource: i32, limits: void&) -> i32:
+        0
+
+    # Signal 0 asks whether the process (or, for a negative identifier, any
+    # process of its job) still runs; any other signal stops it.
+    def native_kill(child_process_identifier: i32, signal: i32) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+        return WindowsErrors::fail(WindowsErrors::INVALID) if child_process_identifier == 0 or child_process_identifier == -1
+        return signal_job((-child_process_identifier).u32(), signal) if child_process_identifier < 0
+        process: usize = windows_open_process(TERMINATE | QUERY_LIMITED, 0, child_process_identifier.u32())
+        return WindowsErrors::fail(WindowsErrors::NO_PROCESS) if process == 0.usize()
+        exit_code: mutable u32 = 0
+        running: bool = windows_exit_code(process, &exit_code) != 0 and exit_code == STILL_ACTIVE
+        stopped: bool = signal == 0 or not running or windows_terminate_process(process, WindowsChildren::KILLED_EXIT_CODE) != 0
+        _ = windows_close_handle(process)
+        return WindowsErrors::fail(WindowsErrors::NO_PROCESS) if signal == 0 and not running
+        0 if stopped else WindowsErrors::fail_with_last_error()
+
+    # WNOHANG (1) returns 0 at once while the child runs.
+    def native_waitpid(child_process_identifier: i32, status: mutable i32&, options: i32) -> i32:
+        return WindowsErrors::fail(WindowsErrors::NO_CHILD) if child_process_identifier <= 0
+        process: usize = windows_open_process(SYNCHRONIZE | QUERY_LIMITED, 0, child_process_identifier.u32())
+        return WindowsErrors::fail(WindowsErrors::NO_CHILD) if process == 0.usize()
+        waited: u32 = windows_wait(process, 0 if (options & 1) != 0 else INFINITE)
+        exit_code: mutable u32 = 0
+        finished: bool = waited == 0 and windows_exit_code(process, &exit_code) != 0
+        _ = windows_close_handle(process)
+        return 0 if waited == WAIT_TIMEOUT
+        return WindowsErrors::fail_with_last_error() if not finished
+        status <- WindowsChildren::wait_status(exit_code)
+        child_process_identifier
+
+    const TERMINATE: u32 = 0x0001
+    const QUERY_LIMITED: u32 = 0x1000
+    const SYNCHRONIZE: u32 = 0x00100000
+    const STILL_ACTIVE: u32 = 259
+    const INFINITE: u32 = 0xFFFFFFFF
+    const WAIT_TIMEOUT: u32 = 0x102
+    const JOB_QUERY_AND_TERMINATE: u32 = 0x000C
+    const BASIC_ACCOUNTING_INFORMATION: i32 = 1
+
+    def signal_job(process_identifier: u32, signal: i32) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+        name: darray[u16] = WindowsChildren::job_name(process_identifier)
+        job: usize = windows_open_job(JOB_QUERY_AND_TERMINATE, 0, ((&name[0]).cast[void&] can Unsafe.PointerCast))
+        return WindowsErrors::fail(WindowsErrors::NO_PROCESS) if job == 0.usize()
+        # JOBOBJECT_BASIC_ACCOUNTING_INFORMATION; ActiveProcesses is the eleventh u32.
+        accounting: mutable darray[u32] = [0 for _ in 0..<12]
+        queried: bool = windows_job_information(job, BASIC_ACCOUNTING_INFORMATION, ((&accounting[0]).cast[mutable void&] can Unsafe.PointerCast), 48, 0) != 0
+        active: bool = queried and accounting[10] != 0
+        stopped: bool = signal == 0 or not active or windows_terminate_job(job, WindowsChildren::KILLED_EXIT_CODE) != 0
+        _ = windows_close_handle(job)
+        return WindowsErrors::fail(WindowsErrors::NO_PROCESS) if not active
+        0 if stopped else WindowsErrors::fail_with_last_error()

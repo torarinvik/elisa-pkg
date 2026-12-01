@@ -18,9 +18,7 @@ module NativeEd25519:
             return -38 if openssl_path.count == 0.usize()
             # OpenSSL reopens the inputs by name. Keep those names inside a
             # private directory while the child is running.
-            staging: mutable darray[u8] =
-                empty_directory: darray[u8] = []
-                crypto_input_path(empty_directory, crypto_directory_template)
+            staging: mutable darray[u8] = staging_template()
             return -38 if NativeFileMutation::mkdtemp(&staging) != 0
             staging_name: cstr = (&staging[0]).cast[cstr] can Unsafe.PointerCast
             public_path: mutable darray[u8] = crypto_input_path(staging, "/key.XXXXXX")
@@ -55,6 +53,13 @@ module NativeEd25519:
                 "-keyform", "DER", "-rawin", "-in", ((&message_path[0]).cast[cstr] can Unsafe.PointerCast), "-sigfile", ((&signature_path[0]).cast[cstr] can Unsafe.PointerCast)
             ]
             arguments <- arguments.push(null)
+            static if ELISA_TARGET_OS_WINDOWS:
+                # Started whole, with an empty environment and every standard
+                # stream on the null device.
+                arguments <- with_clean_environment(arguments)
+                child: i64 = -1
+                return NativeErrors::negative_errno() if child < 0
+                return wait_for_verifier(child)
             raw_child_argument_vector: void& = (&arguments[0]).cast[void&] can Unsafe.PointerCast
             empty_environment: mutable darray[cstr] = [null]
             raw_child_environment: void& = (&empty_environment[0]).cast[void&] can Unsafe.PointerCast
@@ -67,6 +72,29 @@ module NativeEd25519:
             else:
                 wait_for_verifier(child_process_identifier)
 
+        # `/usr/bin/env -i` before `arguments`, which starts them with an empty environment.
+        def with_clean_environment(arguments: darray[cstr]&) -> darray[cstr] can[Memory.Allocate, Abort.Panic]:
+            prefixed: mutable darray[cstr] = ["/usr/bin/env", "-i"]
+            for index in 0..<arguments.count |prefixed|:
+                prefixed.push(arguments[index])
+            prefixed
+
+        # The mkdtemp template of the private directory the verifier's inputs
+        # are staged in: under /tmp, or on Windows under the user's own
+        # temporary directory.
+        def staging_template() -> darray[u8] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            empty_directory: darray[u8] = []
+            static if ELISA_TARGET_OS_WINDOWS:
+                if native_getenv("TEMP") is temporary:
+                    directory: mutable darray[u8] = []
+                    text: cstr = temporary.cast[cstr] can Unsafe.PointerCast
+                    for index in 0..<native_strlen(text) |directory|:
+                        directory.push(47 if text[index].u8() == 92 else text[index].u8())
+                    directory.push(0)
+                    return crypto_input_path(directory, "/elisapkg-verify.XXXXXX")
+                return []
+            crypto_input_path(empty_directory, crypto_directory_template)
+
         # The NUL-terminated canonical path of the first fixed OpenSSL
         # candidate that resolves to a trusted executable, in Homebrew
         # openssl@3, Homebrew openssl, system order; empty when none does.
@@ -74,11 +102,18 @@ module NativeEd25519:
             resolved_openssl: mutable darray[u8] = []
             resolved_openssl <- resolved_openssl.resize(4096)
             trusted: bool =
-                candidates: darray[cstr] = ["/opt/homebrew/opt/openssl@3/bin/openssl", "/opt/homebrew/opt/openssl/bin/openssl", "/usr/bin/openssl"]
+                candidates: darray[cstr] = openssl_candidates()
                 for index in 0..<candidates.count |resolved_openssl, found: bool = false| -> found:
                     if PlatformNative::realpath(candidates[index], &resolved_openssl) is canonical and NativeTrustedPaths::is_trusted_crypto_executable(canonical, native_geteuid().u64()):
                         break true
             resolved_openssl if trusted else []
+
+        # Fixed OpenSSL locations in search order: Homebrew openssl@3, Homebrew
+        # openssl and the system's; on Windows, the MSYS2 environments'.
+        def openssl_candidates() -> darray[cstr] can[Memory.Allocate, Abort.Panic]:
+            static if ELISA_TARGET_OS_WINDOWS:
+                return ["C:/msys64/clangarm64/bin/openssl.exe", "C:/msys64/clang64/bin/openssl.exe", "C:/msys64/ucrt64/bin/openssl.exe", "C:/msys64/mingw64/bin/openssl.exe", "C:/msys64/usr/bin/openssl.exe"]
+            ["/opt/homebrew/opt/openssl@3/bin/openssl", "/opt/homebrew/opt/openssl/bin/openssl", "/usr/bin/openssl"]
 
         # In the forked child: isolate the process, discard its output, and
         # execute OpenSSL. OpenSSL writes a success sentence to stdout and
@@ -90,7 +125,7 @@ module NativeEd25519:
             if NativeProcess::set_process_limits(2) != 0:
                 native_exit(126)
             region null_file_descriptor_scope:
-                null_file_descriptor: i64 = native_open("/dev/null", flag_read_write)
+                null_file_descriptor: i64 = native_open("/dev/null", flag_read_write, 0)
                 if null_file_descriptor < 0 or PlatformNative::duplicate_file_descriptor(null_file_descriptor, 0) != 0 or PlatformNative::duplicate_file_descriptor(null_file_descriptor, 1) != 1 or PlatformNative::duplicate_file_descriptor(null_file_descriptor, 2) != 2:
                     native_exit(126)
             if PlatformNative::close_inherited_file_descriptors() != 0:

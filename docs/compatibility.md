@@ -65,15 +65,53 @@ returns the build error status before invoking a compiler; `elisapkg doctor`
 reports which sandbox the host provides. Other package operations use the
 documented native FFI target matrix above.
 
-Windows has no native port yet. It needs a Win32 layer for the private
-platform module (file identity, ACL checks, process groups and descriptor
-inheritance), a build sandbox such as an AppContainer with a job object, and
-a Windows test host. Until then, run the Linux toolchain under WSL2 and check
-with `elisapkg doctor` that its kernel enables Landlock.
+On Windows, `src/platform/windows` provides the private POSIX functions over
+Win32 and NT calls, so the rest of elisapkg runs unchanged; see
+[Windows](#windows) below.
 
 The private POSIX FFI currently has explicit layouts for macOS arm64, Linux
-x86_64, and Linux arm64. Other host layouts remain unsupported and must be
+x86_64, Linux arm64, and Windows x86_64 and arm64. Other host layouts remain unsupported and must be
 added as reviewed target-specific Elisa branches before those hosts are used.
 Run `scripts/linux_arm64_qemu_regression.sh` with an AArch64 Linux cross
 compiler, matching libc sysroot, and `qemu-user` to compile the package manager
 and execute the Linux source-open and ACL probes against the arm64 ABI.
+
+## Windows
+
+elisapkg builds and runs natively on Windows x86-64 and arm64 from an MSYS2
+shell with clang (the CLANGARM64 or CLANG64 environment). Build it with
+`scripts/build.sh`, which writes `build/elisapkg.exe`, from a Stage1 compiler
+built for Windows (see the compiler's `docs/development/windows.md`).
+
+The Windows platform layer keeps POSIX semantics where elisapkg depends on
+them:
+
+- **Paths.** elisapkg passes paths with `/`. An absolute path is either
+  rooted at a drive (`C:/...`) or in the form `realpath` returns, `/C:/...`.
+  Environment variables holding one drive path read in that rooted form, and
+  `HOME` falls back to `USERPROFILE`.
+- **Descriptor-relative opens.** Descriptors are C runtime descriptors over
+  Win32 handles. `openat` and the other `*at` calls open names relative to
+  the directory's handle with `NtCreateFile`, so a renamed or replaced parent
+  path cannot redirect them. No-follow opens refuse symbolic links and
+  junctions.
+- **Identity, ownership and permissions.** `fstat` reports the volume serial
+  number and file index as device and inode, and derives the owner and the
+  group/other write bits from the handle's owner and access list, as
+  [security](security.md) describes.
+- **Removal, rename and links.** Removal and rename use POSIX semantics where
+  the file system offers them, so a removed name disappears at once and a
+  rename replaces an existing file. Hard links refuse an existing name.
+- **Locks.** `flock` is a byte-range lock far beyond any file's data.
+- **Processes.** There is no `fork`. Children start whole through
+  `CreateProcessW` with exactly their three standard handles inherited. Each
+  runs in its own job object, which stands for its process group, carries its
+  CPU-time limit, and stops it if elisapkg ends. The `/usr/bin/env -i`
+  prefix becomes the child's environment block, with `SystemRoot`, `ComSpec`
+  and `PATHEXT` added so Windows programs can start.
+- **Build sandbox.** The compiler runs at low integrity, so it can write only
+  inside its scratch directory, which is labelled for it; see
+  [security](security.md). File-size limits have no Windows equivalent.
+- **Signatures.** Ed25519 verification uses OpenSSL from a fixed MSYS2
+  location, checked like the macOS and Linux candidates.
+

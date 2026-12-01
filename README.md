@@ -2,7 +2,7 @@
 
 **elisapkg** manages Elisa projects. Use it to create a project, declare dependencies, record the exact inputs in a lockfile, and build or package the result. The package manager itself is written in Elisa.
 
-**Project status:** Local projects and local path dependencies are supported. Projects build on Apple Silicon macOS inside a Seatbelt sandbox, and on Linux x86-64 and arm64 inside a Landlock and seccomp sandbox. On Windows, use the Linux toolchain under WSL2 for now, with a kernel that enables Landlock. The registry implementation is a signed, file-backed fixture for development. Network downloads, remote installation, and publication are disabled.
+**Project status:** Local projects and local path dependencies are supported. Projects build on Apple Silicon macOS inside a Seatbelt sandbox, and on Linux x86-64 and arm64 inside a Landlock and seccomp sandbox. On Windows x86-64 and arm64, projects build natively from an MSYS2 clang shell, with the compiler at low integrity inside a job object; see [compatibility](docs/compatibility.md#windows). The registry implementation is a signed, file-backed fixture for development. Network downloads, remote installation, and publication are disabled.
 
 ## Quick start
 

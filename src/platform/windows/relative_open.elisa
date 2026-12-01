@@ -1,0 +1,98 @@
+# Opening a file or directory relative to an open directory handle on Windows.
+#
+# NtCreateFile resolves a name against a directory handle the way openat resolves
+# one against a descriptor: a rename or replacement of the directory's own path
+# cannot redirect the open. Absolute names go through the same call with the NT
+# `\??\` prefix, so every open in elisapkg has one implementation.
+include "./text_and_errors.elisa"
+
+static if ELISA_TARGET_OS_WINDOWS:
+    struct WindowsUnicodeString:
+        byte_length: u16
+        maximum_byte_length: u16
+        buffer: void&?
+
+    struct WindowsObjectAttributes:
+        length: u32
+        root_directory: usize
+        object_name: void&?
+        attributes: u32
+        security_descriptor: void&?
+        quality_of_service: void&?
+
+    struct WindowsIoStatusBlock:
+        status: usize
+        information: usize
+
+    # What to open and how, in NtCreateFile's terms.
+    struct WindowsOpenRequest:
+        access: u32
+        disposition: u32
+        options: u32
+
+    module WindowsOpen:
+        public:
+            # Access rights every descriptor carries: its attributes, its security
+            # descriptor (for ownership checks) and synchronous I/O.
+            const BASE_ACCESS: u32 = 0x00120080
+            const READ_ACCESS: u32 = 0x00120089
+            const WRITE_ACCESS: u32 = 0x00120116
+            const DIRECTORY_ACCESS: u32 = 0x001200A1
+            const DELETE_ACCESS: u32 = 0x00010000
+            const WRITE_ATTRIBUTES_ACCESS: u32 = 0x00000100
+
+            const OPEN_EXISTING: u32 = 1
+            const CREATE_NEW: u32 = 2
+            const OPEN_OR_CREATE: u32 = 3
+            const OVERWRITE_OR_CREATE: u32 = 5
+
+            const DIRECTORY_ONLY: u32 = 0x00000001
+            const SYNCHRONOUS: u32 = 0x00000020
+            const NOT_DIRECTORY: u32 = 0x00000040
+            const NO_FOLLOW: u32 = 0x00200000
+            const BACKUP_INTENT: u32 = 0x00004000
+
+            const INVALID_HANDLE: usize = 18446744073709551615.usize()
+
+            # Open `name` relative to the directory `root` (0 for an absolute NT
+            # name). Returns the handle, or 0 with errno set.
+            def open_relative(root: usize, name: darray[u16]&, request: WindowsOpenRequest) -> usize can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+                ensure name.count > 0
+                units: usize = name.count - 1.usize()
+                return failed(WindowsErrors::NAME_TOO_LONG) if units > 32767.usize()
+                byte_length: u16 = (units * 2.usize()).u16()
+                object_name: WindowsUnicodeString = WindowsUnicodeString{byte_length: byte_length, maximum_byte_length: byte_length, buffer: (&name[0]).cast[void&]}
+                attributes: WindowsObjectAttributes = WindowsObjectAttributes{length: 48, root_directory: root, object_name: (&object_name).cast[void&], attributes: CASE_INSENSITIVE, security_descriptor: null, quality_of_service: null}
+                status_block: mutable WindowsIoStatusBlock = zeroed
+                handle: mutable usize = 0.usize()
+                status: i32 = windows_nt_create_file(&handle, request.access, (&attributes).cast[void&], (&status_block).cast[mutable void&], null, NORMAL_ATTRIBUTES, SHARE_ALL, request.disposition, request.options + SYNCHRONOUS, null, 0)
+                return handle if status >= 0
+                _ = WindowsErrors::fail_with_status(status)
+                0.usize()
+
+            # `path` as an absolute NT name: `\??\` and the full Win32 path. A
+            # leading '/' alone means the system drive, so the virtual POSIX root
+            # and paths such as `/dev/null` have a Windows meaning.
+            def absolute_name(path: cstr, name: mutable darray[u16]&) -> bool can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+                win32_path: mutable darray[u16] = []
+                return false if not WindowsText::wide_path(path, &win32_path)
+                full: mutable darray[u16] = []
+                full.resize(32768)
+                written: u32 = windows_full_path_name((&win32_path[0]).cast[void&], 32768, (&full[0]).cast[mutable void&], null)
+                return false if written == 0 or written >= 32768
+                name.resize(0)
+                for unit in [92, 63, 63, 92] |name|:
+                    name.push(unit.u16())
+                for index in 0..<written.usize() |name, full|:
+                    name.push(full[index])
+                name.push(0)
+                true
+
+        private:
+            const CASE_INSENSITIVE: u32 = 0x40
+            const NORMAL_ATTRIBUTES: u32 = 0x80
+            const SHARE_ALL: u32 = 7
+
+            def failed(posix_error: i32) -> usize:
+                _ = WindowsErrors::fail(posix_error)
+                0.usize()

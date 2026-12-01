@@ -1,0 +1,139 @@
+# Creating, removing, renaming and linking names relative to directory descriptors
+# on Windows.
+#
+# Each call opens the object it acts on relative to its directory's handle and then
+# acts on that handle, so the name is resolved once, as the *at calls resolve it.
+# Removal and rename use POSIX semantics where the file system offers them: a
+# removed name disappears at once even while the file is open, and a rename may
+# replace an existing file.
+include "./posix_descriptors.elisa"
+
+static if ELISA_TARGET_OS_WINDOWS:
+    module WindowsNamespace:
+        public:
+            # FILE_RENAME_INFORMATION and FILE_LINK_INFORMATION share this layout:
+            # a flags word, the target directory's handle at 8, the name's byte
+            # length at 16 and the UTF-16 name from 20.
+            def name_information(flags: u32, directory: usize, name: darray[u16]&, information: mutable darray[u8]&) -> void can[Memory.Allocate, Abort.Panic]:
+                units: usize = name.count - 1.usize()
+                information.resize(0)
+                information.resize(24.usize() + units * 2.usize())
+                write_unsigned(information, 0, flags.u64(), 4)
+                write_unsigned(information, 8, directory.u64(), 8)
+                write_unsigned(information, 16, (units * 2.usize()).u64(), 4)
+                for index in 0..<units |information|:
+                    write_unsigned(information, 20.usize() + index * 2.usize(), name[index].u64(), 2)
+
+            # The UTF-16 leaf `path`, or false when it is not a single valid name.
+            def leaf(path: cstr, name: mutable darray[u16]&) -> bool can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+                return false if not WindowsText::wide_path(path, name) or name.count <= 1.usize()
+                for index in 0..<(name.count - 1.usize()) |valid: bool = true| -> valid:
+                    break false if name[index] == 92
+
+            # The directory a rename or link names `path` in, relative to
+            # `directory` as renameat does, with the final component in
+            # `name`. 0 with errno set on failure. The handle is new, and the
+            # caller closes it, when `owned` comes back true.
+            def target_directory(directory: i64, path: cstr, name: mutable darray[u16]&, owned: mutable bool&) -> usize can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+                owned <- false
+                separator: usize = for index in 0..<path.len |found: usize = path.len| -> found:
+                    found <- index if path[index].u8() == 47 or path[index].u8() == 92
+                if separator == path.len:
+                    return invalid_name() if not leaf(path, name)
+                    return WindowsHandlePaths::handle_of(directory)
+                # A path directly under the root keeps the root as its parent.
+                parent: mutable darray[u8] = [path[index].u8() for index in 0..<(separator if separator > 0.usize() else 1.usize())]
+                parent.push(0)
+                final_component: mutable darray[u8] = [path[index].u8() for index in (separator + 1.usize())..<path.len]
+                final_component.push(0)
+                return invalid_name() if not leaf((&final_component[0]).cast[cstr], name)
+                request: WindowsOpenRequest = WindowsOpenRequest{access: WindowsOpen::DIRECTORY_ACCESS, disposition: WindowsOpen::OPEN_EXISTING, options: WindowsOpen::DIRECTORY_ONLY}
+                handle: usize = WindowsHandlePaths::open_at(directory, (&parent[0]).cast[cstr], request)
+                owned <- handle != 0.usize()
+                handle
+
+        private:
+            def invalid_name() -> usize:
+                _ = WindowsErrors::fail(WindowsErrors::INVALID)
+                0.usize()
+
+            def write_unsigned(bytes: mutable darray[u8]&, offset: usize, value: u64, width: usize) -> void:
+                for index in 0..<width |bytes|:
+                    bytes[offset + index] <- ((value >> (index * 8).u64()) & 255).u8()
+
+    def native_mkdirat(directory: i64, path: cstr, mode: i64) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+        request: WindowsOpenRequest = WindowsOpenRequest{access: WindowsOpen::DIRECTORY_ACCESS, disposition: WindowsOpen::CREATE_NEW, options: WindowsOpen::DIRECTORY_ONLY}
+        handle: usize = WindowsHandlePaths::open_at(directory, path, request)
+        return -1 if handle == 0.usize()
+        _ = windows_close_handle(handle)
+        0
+
+    # AT_REMOVEDIR (0x200) removes only a directory, and only an empty one; without it
+    # only a non-directory is removed. A link is removed itself, never its target.
+    def native_unlinkat(directory: i64, path: cstr, flags: i64) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+        remove_directory: bool = (flags & 0x200) != 0
+        kind: u32 = WindowsOpen::DIRECTORY_ONLY if remove_directory else WindowsOpen::NOT_DIRECTORY
+        request: WindowsOpenRequest = WindowsOpenRequest{access: WindowsOpen::DELETE_ACCESS | WindowsOpen::BASE_ACCESS, disposition: WindowsOpen::OPEN_EXISTING, options: kind + WindowsOpen::NO_FOLLOW}
+        handle: usize = WindowsHandlePaths::open_at(directory, path, request)
+        return -1 if handle == 0.usize()
+        # FILE_DISPOSITION_DELETE | POSIX_SEMANTICS | IGNORE_READONLY_ATTRIBUTE.
+        disposition: darray[u32] = [0x13]
+        removed: bool = windows_set_file_information(handle, DISPOSITION_INFORMATION_EX, (&disposition[0]).cast[void&], 4) != 0 or remove_classic(handle)
+        error_code: u32 = windows_last_error()
+        _ = windows_close_handle(handle)
+        0 if removed else WindowsErrors::fail(WindowsErrors::from_win32(error_code))
+
+    # Replaces an existing destination file, as rename(2) does.
+    def native_renameat(old_directory: i64, old_path: cstr, new_directory: i64, new_path: cstr) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+        name: mutable darray[u16] = []
+        owned: mutable bool = false
+        target_directory: usize = WindowsNamespace::target_directory(new_directory, new_path, &name, &owned)
+        return -1 if target_directory == 0.usize()
+        request: WindowsOpenRequest = WindowsOpenRequest{access: WindowsOpen::DELETE_ACCESS | WindowsOpen::BASE_ACCESS, disposition: WindowsOpen::OPEN_EXISTING, options: WindowsOpen::NO_FOLLOW}
+        source: usize = WindowsHandlePaths::open_at(old_directory, old_path, request)
+        if source == 0.usize():
+            release_target(target_directory, owned)
+            return -1
+        # FILE_RENAME_REPLACE_IF_EXISTS | POSIX_SEMANTICS | IGNORE_READONLY_ATTRIBUTE.
+        information: mutable darray[u8] = []
+        WindowsNamespace::name_information(0x43, target_directory, name, &information)
+        # NtSetInformationFile, because SetFileInformationByHandle refuses a
+        # name relative to a root directory.
+        status_block: mutable darray[u64] = [0, 0]
+        status: i32 = windows_nt_set_information(source, (&status_block[0]).cast[mutable void&], (&information[0]).cast[void&], information.count.u32(), RENAME_INFORMATION_EX)
+        _ = windows_close_handle(source)
+        release_target(target_directory, owned)
+        0 if status >= 0 else WindowsErrors::fail_with_status(status)
+
+    # A new hard link; an existing destination fails with EEXIST, as link(2) does.
+    def native_linkat(old_directory: i64, old_path: cstr, new_directory: i64, new_path: cstr, flags: i64) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+        name: mutable darray[u16] = []
+        owned: mutable bool = false
+        target_directory: usize = WindowsNamespace::target_directory(new_directory, new_path, &name, &owned)
+        return -1 if target_directory == 0.usize()
+        request: WindowsOpenRequest = WindowsOpenRequest{access: WindowsOpen::BASE_ACCESS, disposition: WindowsOpen::OPEN_EXISTING, options: WindowsOpen::NO_FOLLOW + WindowsOpen::NOT_DIRECTORY}
+        source: usize = WindowsHandlePaths::open_at(old_directory, old_path, request)
+        if source == 0.usize():
+            release_target(target_directory, owned)
+            return -1
+        information: mutable darray[u8] = []
+        WindowsNamespace::name_information(0, target_directory, name, &information)
+        status_block: mutable darray[u64] = [0, 0]
+        status: i32 = windows_nt_set_information(source, (&status_block[0]).cast[mutable void&], (&information[0]).cast[void&], information.count.u32(), LINK_INFORMATION)
+        _ = windows_close_handle(source)
+        release_target(target_directory, owned)
+        0 if status >= 0 else WindowsErrors::fail_with_status(status)
+
+    const DISPOSITION_INFORMATION: i32 = 4
+    const DISPOSITION_INFORMATION_EX: i32 = 21
+    const RENAME_INFORMATION_EX: i32 = 65
+    const LINK_INFORMATION: i32 = 11
+
+    # Delete on close, for file systems without POSIX-semantics deletion.
+    def remove_classic(handle: usize) -> bool can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+        delete: darray[u8] = [1]
+        windows_set_file_information(handle, DISPOSITION_INFORMATION, (&delete[0]).cast[void&], 1) != 0
+
+    def release_target(directory: usize, owned: bool) -> void:
+        if owned:
+            _ = windows_close_handle(directory)

@@ -26,6 +26,10 @@ OUT="$ROOT/build/elisapkg"
 if [[ ${1:-} == --strict ]]; then
   OUT="$ROOT/build/elisapkg-strict"
 fi
+# Windows (an MSYS2 shell) runs only files named as programs.
+case "$(uname -s)" in
+  MINGW*|MSYS*|CYGWIN*) OUT="$OUT.exe" ;;
+esac
 if [[ ! -x "$WRAPPER" ]]; then
   echo "error: compiler wrapper is not executable: $WRAPPER" >&2
   exit 2

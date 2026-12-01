@@ -1,0 +1,119 @@
+# Names for the Windows opens behind elisapkg's POSIX-shaped descriptor calls.
+#
+# A descriptor is a C runtime descriptor wrapping a Win32 handle. Opens relative to
+# a descriptor resolve against its handle, except for the three names NT does not
+# resolve itself: `..`, a drive designator such as `C:`, and an absolute path.
+include "./relative_open.elisa"
+
+static if ELISA_TARGET_OS_WINDOWS:
+    module WindowsHandlePaths:
+        public:
+            # The handle behind `descriptor`, or 0 with errno set to EBADF.
+            def handle_of(descriptor: i64) -> usize:
+                return bad_descriptor() if descriptor < 0 or descriptor > 2147483647
+                handle: usize = windows_handle_from_descriptor(descriptor.i32())
+                return bad_descriptor() if handle == 0.usize() or handle == WindowsOpen::INVALID_HANDLE
+                handle
+
+            # Open `path` as POSIX would: `/dev/null` is the null device, `/`
+            # alone is the system drive's root, `/C:/...` is `C:/...` (the form
+            # realpath returns, rooted like a POSIX path), and any other path is
+            # resolved against the working directory and drive.
+            def open_path(path: cstr, request: WindowsOpenRequest) -> usize can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+                name: mutable darray[u16] = []
+                if rooted_drive(path):
+                    drive_path: mutable darray[u8] = []
+                    for index in 1..<path.len |drive_path|:
+                        drive_path.push(path[index].u8())
+                    drive_path.push(0)
+                    return failed() if not WindowsOpen::absolute_name((&drive_path[0]).cast[cstr], &name)
+                elif text_equals(path, "/dev/null"):
+                    for unit in [92, 63, 63, 92, 78, 85, 76, 0] |name|:
+                        name.push(unit.u16())
+                elif text_equals(path, "/"):
+                    root: darray[u8] = drive_root(system_drive_letter())
+                    return failed() if not WindowsOpen::absolute_name((&root[0]).cast[cstr], &name)
+                elif not WindowsOpen::absolute_name(path, &name):
+                    return failed()
+                WindowsOpen::open_relative(0.usize(), name, request)
+
+            # Open `path` relative to the directory open at `directory`, as openat does.
+            def open_at(directory: i64, path: cstr, request: WindowsOpenRequest) -> usize can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+                return open_path(path, request) if absolute(path)
+                if WindowsText::is_drive_name(path):
+                    root: darray[u8] = drive_root(path[0].u8())
+                    return open_path((&root[0]).cast[cstr], request)
+                root: usize = handle_of(directory)
+                return 0.usize() if root == 0.usize()
+                return open_parent(root, request) if text_equals(path, "..")
+                name: mutable darray[u16] = []
+                if text_equals(path, "."):
+                    name.push(0)
+                elif not WindowsText::wide_path(path, &name):
+                    return failed()
+                WindowsOpen::open_relative(root, name, request)
+
+            # The Win32 path of the object open at `handle`, without the `\\?\`
+            # prefix a final path carries, NUL-terminated.
+            def final_path(handle: usize, path: mutable darray[u16]&) -> bool can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+                path.resize(32768)
+                length: u32 = windows_final_path_name(handle, (&path[0]).cast[mutable void&], 32768, 0)
+                return false if length == 0 or length >= 32768
+                prefix: usize = 4.usize() if length >= 6 and path[0] == 92 and path[1] == 92 and path[2] == 63 and path[3] == 92 and path[5] == 58 else 0.usize()
+                for index in 0..<(length.usize() - prefix) |path|:
+                    path[index] <- path[index + prefix]
+                path.resize(length.usize() - prefix + 1.usize())
+                path[length.usize() - prefix] <- 0
+                true
+
+            # Whether `path` is absolute: rooted at '/' or '\', or at a drive.
+            def absolute(path: cstr) -> bool:
+                return false if path.len == 0.usize()
+                first: u8 = path[0].u8()
+                return true if first == 47 or first == 92
+                path.len >= 3.usize() and path[1].u8() == 58 and (path[2].u8() == 47 or path[2].u8() == 92)
+
+            # Whether `path` is `/X:` followed by the end or a separator.
+            def rooted_drive(path: cstr) -> bool:
+                path.len >= 3.usize() and path[0].u8() == 47 and path[2].u8() == 58 and (path.len == 3.usize() or path[3].u8() == 47 or path[3].u8() == 92)
+
+        private:
+            def bad_descriptor() -> usize:
+                _ = WindowsErrors::fail(WindowsErrors::BAD_DESCRIPTOR)
+                0.usize()
+
+            def failed() -> usize:
+                _ = WindowsErrors::fail(WindowsErrors::NO_ENTRY)
+                0.usize()
+
+            def text_equals(left: cstr, right: cstr) -> bool:
+                return false if left.len != right.len
+                for index in 0..<left.len |same: bool = true| -> same:
+                    break false if left[index].u8() != right[index].u8()
+
+            # `X:/`, NUL-terminated, for the drive letter `X`.
+            def drive_root(letter: u8) -> darray[u8]:
+                [letter, 58, 47, 0]
+
+            # The letter of the drive Windows runs from, from %SystemDrive%.
+            def system_drive_letter() -> u8 can[Unsafe.PointerCast]:
+                if windows_crt_environment("SystemDrive") is drive:
+                    text: cstr = drive.cast[cstr]
+                    return text[0].u8() if WindowsText::is_drive_name(text)
+                67
+
+            # The parent of the directory open at `root`; a drive root is its own parent.
+            def open_parent(root: usize, request: WindowsOpenRequest) -> usize can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+                path: mutable darray[u16] = []
+                return failed() if not final_path(root, &path)
+                units: usize = path.count - 1.usize()
+                last_separator: usize = for index in 0..<units |found: usize = 0.usize()| -> found:
+                    found <- index if path[index] == 92
+                keep: usize = last_separator + 1.usize() if last_separator <= 2.usize() else last_separator
+                name: mutable darray[u16] = []
+                for unit in [92, 63, 63, 92] |name|:
+                    name.push(unit.u16())
+                for index in 0..<keep |name, path|:
+                    name.push(path[index])
+                name.push(0)
+                WindowsOpen::open_relative(0.usize(), name, request)

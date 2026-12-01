@@ -1,0 +1,214 @@
+# Turning a POSIX argument vector into what CreateProcessW takes on Windows.
+#
+# elisapkg builds children as `/usr/bin/env -i NAME=VALUE... program arguments...`
+# on every platform. On Windows that prefix becomes the child's environment block,
+# the program is found on the PATH it sets, and the arguments are quoted into one
+# command line the way the C runtime splits it again. Paths in the rooted form
+# realpath returns, `/C:/...`, are passed to the child as `C:/...`.
+include "./posix_status.elisa"
+include "./win32_process_api.elisa"
+
+static if ELISA_TARGET_OS_WINDOWS:
+    struct WindowsInvocation:
+        # The program as named in the argument vector, in native form.
+        program: darray[u8]
+        command_line: darray[u8]
+        environment: darray[darray[u8]]
+        inherit_environment: bool
+
+    module WindowsCommandLine:
+        public:
+            # Split `arguments`, which may end in a null entry, into a program,
+            # its command line and its environment.
+            def parse(arguments: darray[cstr]&) -> WindowsInvocation can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+                count: usize = for index in 0..<arguments.count |count: usize = arguments.count| -> count:
+                    break index if (arguments[index].cast[usize] can Unsafe.PointerCast) == 0.usize()
+                through_env: bool = count >= 2.usize() and ends_with_env(arguments[0])
+                clean: bool = through_env and text_equals(arguments[1], "-i")
+                first_assignment: usize = 2.usize() if clean else 1.usize() if through_env else 0.usize()
+                program_index: usize = while position < count and through_env and is_assignment(arguments[position]) |position: usize = first_assignment| -> position:
+                    position <- position + 1.usize()
+                environment: darray[darray[u8]] = [native_value(arguments[index]) for index in first_assignment..<program_index]
+                line: mutable darray[u8] = []
+                for index in program_index..<count |line|:
+                    line.push(32) if index > program_index
+                    quote_into(&line, native_text(arguments[index]))
+                program: darray[u8] = native_text(arguments[program_index]) if program_index < count else []
+                WindowsInvocation{program: program, command_line: line, environment: environment, inherit_environment: not clean}
+
+            # The NUL-terminated UTF-16 path of the program to start: as named
+            # when the name holds a separator, otherwise the first match on the
+            # child's PATH, trying `.exe` when the name has no extension. Empty
+            # when there is none.
+            def resolve_program(invocation: WindowsInvocation&) -> darray[u16] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+                name: darray[u8] = invocation.program.clone()
+                return [] if name.count == 0.usize()
+                return terminated_wide(name) if has_separator(name)
+                search: darray[u8] = path_variable(invocation)
+                candidates: mutable darray[u8] = []
+                for end in 0..=search.count |candidates, start: usize = 0.usize()|:
+                    if end == search.count or search[end] == 59:
+                        if end > start:
+                            for extension in 0..<2 |candidates|:
+                                candidates.resize(0)
+                                for index in start..<end |candidates|:
+                                    candidates.push(search[index])
+                                candidates.push(92)
+                                for index in 0..<name.count |candidates|:
+                                    candidates.push(name[index])
+                                if extension == 1:
+                                    for byte in [46, 101, 120, 101] |candidates|:
+                                        candidates.push(byte.u8())
+                                found: darray[u16] = terminated_wide(candidates)
+                                return found if (extension == 0 or not has_extension(name)) and is_file(found)
+                        start <- end + 1.usize()
+                []
+
+            # A CREATE_UNICODE_ENVIRONMENT block of the child's entries plus the
+            # variables Windows programs cannot run without, taken from this
+            # process when the entries do not set them. `TMPDIR` also sets `TMP`
+            # and `TEMP`, where Windows programs look for a temporary directory.
+            def environment_block(invocation: WindowsInvocation&) -> darray[u16] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+                entries: mutable darray[darray[u8]] = invocation.environment.clone()
+                inherited: darray[cstr] = ["SystemRoot", "ComSpec", "PATHEXT"]
+                for index in 0..<inherited.count |entries|:
+                    if find(entries, inherited[index]) == entries.count:
+                        if windows_crt_environment(inherited[index]) is value:
+                            entries.push(assignment(inherited[index], (value.cast[cstr] can Unsafe.PointerCast)))
+                temporary: usize = find(entries, "TMPDIR")
+                if temporary < entries.count:
+                    value: darray[u8] = entries[temporary].clone()
+                    aliases: darray[cstr] = ["TMP", "TEMP"]
+                    for alias in 0..<aliases.count |entries|:
+                        name: cstr = aliases[alias]
+                        if find(entries, name) == entries.count:
+                            renamed: mutable darray[u8] = []
+                            for index in 0..<name.len |renamed|:
+                                renamed.push(name[index].u8())
+                            for index in 6.usize()..<value.count |renamed|:
+                                renamed.push(value[index])
+                            entries.push(renamed)
+                block: mutable darray[u16] = []
+                for entry in entries |block|:
+                    widen_into(entry, &block)
+                    block.push(0)
+                block.push(0)
+                block
+
+            # `bytes` as NUL-terminated UTF-16.
+            def terminated_wide(bytes: darray[u8]&) -> darray[u16] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+                wide: mutable darray[u16] = []
+                widen_into(bytes, &wide)
+                wide.push(0)
+                wide
+
+        private:
+            def ends_with_env(text: cstr) -> bool:
+                length: usize = text.len
+                return true if text_equals(text, "env")
+                length >= 4.usize() and text[length - 4.usize()].u8() == 47 and text[length - 3.usize()].u8() == 101 and text[length - 2.usize()].u8() == 110 and text[length - 1.usize()].u8() == 118
+
+            def is_assignment(text: cstr) -> bool:
+                return false if text.len == 0.usize() or text[0].u8() == 61
+                for index in 0..<text.len |found: bool = false| -> found:
+                    break true if text[index].u8() == 61
+
+            def text_equals(left: cstr, right: cstr) -> bool:
+                return false if left.len != right.len
+                for index in 0..<left.len |same: bool = true| -> same:
+                    break false if left[index].u8() != right[index].u8()
+
+            # `text` without the leading '/' of the rooted drive form `/C:/`.
+            def native_text(text: cstr) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+                start: usize = 1.usize() if WindowsHandlePaths::rooted_drive(text) else 0.usize()
+                [text[index].u8() for index in start..<text.len]
+
+            # A `NAME=VALUE` entry whose value, when it is a drive path or a
+            # list of them, uses native separators.
+            def native_value(entry: cstr) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+                text: mutable darray[u8] = []
+                equals: usize = for index in 0..<entry.len |equals: usize = 0.usize()| -> equals:
+                    break index if entry[index].u8() == 61
+                for index in 0..=equals |text|:
+                    text.push(entry[index].u8())
+                value_start: usize = equals + 1.usize()
+                rooted: bool = entry.len >= value_start + 3.usize() and entry[value_start].u8() == 47 and entry[value_start + 2.usize()].u8() == 58
+                start: usize = value_start + 1.usize() if rooted else value_start
+                drive_path: bool = entry.len >= start + 2.usize() and entry[start + 1.usize()].u8() == 58
+                for index in start..<entry.len |text|:
+                    byte: u8 = entry[index].u8()
+                    text.push(92 if drive_path and byte == 47 else byte)
+                text
+
+            def assignment(name: cstr, value: cstr) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+                text: mutable darray[u8] = [name[index].u8() for index in 0..<name.len]
+                text.push(61)
+                for index in 0..<value.len |text|:
+                    text.push(value[index].u8())
+                text
+
+            # The index of the entry setting `name`, compared without case as
+            # Windows does, or the entry count when none does.
+            def find(entries: darray[darray[u8]]&, name: cstr) -> usize:
+                for index in 0..<entries.count |found: usize = entries.count| -> found:
+                    if entries[index].count > name.len and entries[index][name.len] == 61:
+                        same: bool = for offset in 0..<name.len |same: bool = true| -> same:
+                            break false if upper(entries[index][offset]) != upper(name[offset].u8())
+                        break index if same
+
+            def upper(byte: u8) -> u8:
+                byte - 32 if byte >= 97 and byte <= 122 else byte
+
+            # The value of the child's PATH, or of this process's when the
+            # child inherits the environment.
+            def path_variable(invocation: WindowsInvocation&) -> darray[u8] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+                if invocation.inherit_environment:
+                    if windows_crt_environment("PATH") is value:
+                        text: cstr = value.cast[cstr] can Unsafe.PointerCast
+                        return [text[index].u8() for index in 0..<text.len]
+                    return []
+                index: usize = find(invocation.environment, "PATH")
+                return [] if index == invocation.environment.count
+                [invocation.environment[index][offset] for offset in 5.usize()..<invocation.environment[index].count]
+
+            # Quote `text` so the C runtime's argument splitting gives it back:
+            # backslashes double only where they precede a quote.
+            def quote_into(line: mutable darray[u8]&, text: darray[u8]) -> void can[Memory.Allocate, Abort.Panic]:
+                plain: bool = for index in 0..<text.count |plain: bool = text.count > 0.usize()| -> plain:
+                    break false if text[index] == 32 or text[index] == 9 or text[index] == 34
+                if plain:
+                    for index in 0..<text.count |line|:
+                        line.push(text[index])
+                    return
+                line.push(34)
+                pending: usize = for index in 0..<text.count |line, pending: usize = 0.usize()| -> pending:
+                    byte: u8 = text[index]
+                    if byte == 34:
+                        for _ in 0..<(pending + 1.usize()) |line|:
+                            line.push(92)
+                    line.push(byte)
+                    pending <- pending + 1.usize() if byte == 92 else 0.usize()
+                for _ in 0..<pending |line|:
+                    line.push(92)
+                line.push(34)
+
+            def has_separator(name: darray[u8]&) -> bool:
+                for index in 0..<name.count |found: bool = false| -> found:
+                    break true if name[index] == 47 or name[index] == 92 or name[index] == 58
+
+            def has_extension(name: darray[u8]&) -> bool:
+                for index in 0..<name.count |found: bool = false| -> found:
+                    break true if name[index] == 46
+
+            def is_file(path: darray[u16]&) -> bool can[Unsafe.PointerCast]:
+                attributes: u32 = windows_file_attributes(((&path[0]).cast[void&] can Unsafe.PointerCast))
+                attributes != 0xFFFFFFFF and (attributes & 0x10) == 0
+
+            def widen_into(bytes: darray[u8]&, wide: mutable darray[u16]&) -> void can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+                return if bytes.count == 0.usize()
+                source: void& = (&bytes[0]).cast[void&] can Unsafe.PointerCast
+                needed: i32 = windows_utf8_to_utf16(65001, 8, source, bytes.count.i32(), null, 0)
+                return if needed <= 0
+                start: usize = wide.count
+                wide.resize(start + needed.usize())
+                _ = windows_utf8_to_utf16(65001, 8, source, bytes.count.i32(), ((&wide[start]).cast[mutable void&] can Unsafe.PointerCast), needed)

@@ -7,6 +7,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 FFI_DECLARATIONS = (ROOT / "src/platform/libc.elisa").resolve()
+# Windows has no libc functions for most of the POSIX calls, so its seam is a
+# directory: the Win32 declarations and the native_* functions written in Elisa.
+WINDOWS_SEAM = (ROOT / "src/platform/windows").resolve()
 NATIVE_MODULES = {
     (ROOT / path).resolve()
     for path in (
@@ -27,7 +30,8 @@ NATIVE_MODULES = {
         "src/platform/trusted_paths.elisa",
     )
 }
-GENERATED_DIRECTORIES = {".git", ".elisapkg", ".ruff_cache", "build"}
+# Generated output, and .claude, whose worktrees are other checkouts.
+GENERATED_DIRECTORIES = {".git", ".elisapkg", ".ruff_cache", ".claude", "build"}
 FORBIDDEN_NATIVE_SUFFIXES = {".c", ".h", ".cc", ".cpp", ".cxx", ".hpp"}
 FOREIGN_DECLARATION = re.compile(r"^\s*(?:@link_name\b|extern\b)")
 NATIVE_SYMBOL = re.compile(r"\bnative_[A-Za-z0-9_]+\b")
@@ -104,6 +108,12 @@ def main() -> int:
         native_source,
     ):
         extern_returns.setdefault(name, set()).add(return_type)
+    for windows_file in sorted(WINDOWS_SEAM.glob("*.elisa")):
+        for name, return_type in re.findall(
+            r"(?m)^\s*def\s+(native_[A-Za-z0-9_]+)\([^\n]*\)\s*->\s*([A-Za-z0-9_]+)",
+            windows_file.read_text(encoding="utf-8"),
+        ):
+            extern_returns.setdefault(name, set()).add(return_type)
     expected_returns = {
         **dict.fromkeys(C_INT_RETURN_SYMBOLS, "i32"),
         **dict.fromkeys(C_SSIZE_T_RETURN_SYMBOLS, "i64"),
@@ -151,6 +161,8 @@ def main() -> int:
             continue
         text = path.read_text(encoding="utf-8")
         resolved = path.resolve()
+        if resolved.parent == WINDOWS_SEAM:
+            continue
         for line_number, line in enumerate(text.splitlines(), 1):
             foreign_declaration = resolved != FFI_DECLARATIONS and FOREIGN_DECLARATION.search(line)
             foreign_call = resolved not in NATIVE_MODULES | {FFI_DECLARATIONS} and NATIVE_SYMBOL.search(line)

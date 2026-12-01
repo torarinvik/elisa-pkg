@@ -1,0 +1,163 @@
+# Directory streams, clocks, sleep, random bytes and process identity for Windows,
+# under the names libc.elisa gives them elsewhere.
+include "./posix_status.elisa"
+
+static if ELISA_TARGET_OS_WINDOWS:
+    # A directory stream is one allocation: the descriptor it owns, its cursor into
+    # the last batch of entries, the dirent record readdir returns, and the batch.
+    # The dirent record uses the layout abi.elisa reads on Windows: d_reclen (u16)
+    # at 16, d_namlen (u16) at 18 and the NUL-terminated d_name at 21.
+    module WindowsDirectoryStream:
+        public:
+            const DESCRIPTOR_OFFSET: usize = 0
+            const RESTART_OFFSET: usize = 4
+            const CURSOR_OFFSET: usize = 8
+            const BATCH_VALID_OFFSET: usize = 12
+            const RECORD_OFFSET: usize = 16
+            const RECORD_BYTES: usize = 288
+            const BATCH_OFFSET: usize = 304
+            const BATCH_BYTES: usize = 65536
+            const NAME_OFFSET: usize = 21
+            const NAME_CAPACITY: usize = 255
+
+            def read_u32(bytes: u8&, offset: usize) -> u32:
+                bytes[offset].u32() + bytes[offset + 1].u32() * 256 + bytes[offset + 2].u32() * 65536 + bytes[offset + 3].u32() * 16777216
+
+            def write_u32(bytes: mutable u8&, offset: usize, value: u32) -> void:
+                for index in 0..<4.usize() |bytes|:
+                    bytes[offset + index] <- ((value >> (index * 8).u32()) & 255).u8()
+
+            # Move the next entry of the batch into the dirent record and advance
+            # the cursor. A name longer than d_name holds gets length 0, which
+            # callers reject.
+            def take_entry(stream: usize) -> void can[Unsafe.PointerCast]:
+                bytes: mutable u8& = stream.cast[mutable u8&] can Unsafe.PointerCast
+                cursor: u32 = read_u32(bytes, CURSOR_OFFSET)
+                entry: usize = stream + BATCH_OFFSET + cursor.usize()
+                entry_bytes: u8& = entry.cast[u8&] can Unsafe.PointerCast
+                next: u32 = read_u32(entry_bytes, 0)
+                name_units: u32 = read_u32(entry_bytes, 60) / 2
+                written: i32 = windows_utf16_to_utf8(65001, 0x80, ((entry + 68.usize()).cast[void&] can Unsafe.PointerCast), name_units.i32(), ((stream + RECORD_OFFSET + NAME_OFFSET).cast[mutable void&] can Unsafe.PointerCast), NAME_CAPACITY.i32(), 0.usize(), 0.usize())
+                name_length: usize = written.usize() if written > 0 else 0.usize()
+                bytes[RECORD_OFFSET + NAME_OFFSET + name_length] <- 0
+                record_length: usize = NAME_OFFSET + name_length + 1.usize()
+                bytes[RECORD_OFFSET + 16] <- (record_length & 255).u8()
+                bytes[RECORD_OFFSET + 17] <- (record_length >> 8).u8()
+                bytes[RECORD_OFFSET + 18] <- (name_length & 255).u8()
+                bytes[RECORD_OFFSET + 19] <- (name_length >> 8).u8()
+                write_u32(bytes, CURSOR_OFFSET, cursor + next)
+                write_u32(bytes, BATCH_VALID_OFFSET, 1 if next != 0 else 0)
+
+            # Fill the batch with the next entries. False at the end of the
+            # directory, with errno untouched, or on an error, with errno set.
+            def refill(stream: usize) -> bool can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+                bytes: mutable u8& = stream.cast[mutable u8&] can Unsafe.PointerCast
+                handle: usize = WindowsHandlePaths::handle_of(read_u32(bytes, DESCRIPTOR_OFFSET).i64())
+                return false if handle == 0.usize()
+                information_class: i32 = FULL_DIRECTORY_RESTART if read_u32(bytes, RESTART_OFFSET) != 0 else FULL_DIRECTORY
+                filled: bool = windows_file_information_by_class(handle, information_class, ((stream + BATCH_OFFSET).cast[mutable void&] can Unsafe.PointerCast), BATCH_BYTES.u32()) != 0
+                if not filled:
+                    error_code: u32 = windows_last_error()
+                    if error_code != NO_MORE_FILES:
+                        _ = WindowsErrors::fail(WindowsErrors::from_win32(error_code))
+                    return false
+                write_u32(bytes, RESTART_OFFSET, 0)
+                write_u32(bytes, CURSOR_OFFSET, 0)
+                write_u32(bytes, BATCH_VALID_OFFSET, 1)
+                true
+
+        private:
+            const FULL_DIRECTORY: i32 = 14
+            const FULL_DIRECTORY_RESTART: i32 = 15
+            const NO_MORE_FILES: u32 = 18
+
+    # Takes ownership of `file_descriptor`, which closedir closes.
+    def native_fdopendir(file_descriptor: i64) -> mutable heap void&? can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+        return null if WindowsHandlePaths::handle_of(file_descriptor) == 0.usize()
+        size: usize = WindowsDirectoryStream::BATCH_OFFSET + WindowsDirectoryStream::BATCH_BYTES
+        if windows_allocate(size) is stream:
+            bytes: mutable u8& = stream.cast[mutable u8&]
+            for index in 0..<WindowsDirectoryStream::BATCH_OFFSET |bytes|:
+                bytes[index] <- 0
+            WindowsDirectoryStream::write_u32(bytes, WindowsDirectoryStream::DESCRIPTOR_OFFSET, file_descriptor.u32())
+            WindowsDirectoryStream::write_u32(bytes, WindowsDirectoryStream::RESTART_OFFSET, 1)
+            return stream
+        _ = WindowsErrors::fail(WindowsErrors::OUT_OF_MEMORY)
+        null
+
+    def native_readdir(directory: heap void&) -> mutable heap void&? can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+        stream: usize = directory.cast[u8&].cast[usize]
+        bytes: u8& = stream.cast[u8&] can Unsafe.PointerCast
+        return null if WindowsDirectoryStream::read_u32(bytes, WindowsDirectoryStream::BATCH_VALID_OFFSET) == 0 and not WindowsDirectoryStream::refill(stream)
+        WindowsDirectoryStream::take_entry(stream)
+        ((stream + WindowsDirectoryStream::RECORD_OFFSET).cast[mutable heap void&] can Unsafe.PointerCast)
+
+    def native_closedir(directory: heap void&) -> i32 can[Memory.Release, Unsafe.PointerCast]:
+        bytes: u8& = directory.cast[u8&]
+        descriptor: u32 = WindowsDirectoryStream::read_u32(bytes, WindowsDirectoryStream::DESCRIPTOR_OFFSET)
+        windows_release(directory)
+        windows_close_descriptor(descriptor.i32())
+
+    # timespec is two 64-bit fields, seconds then nanoseconds. Clock 0 is wall time
+    # since 1970; every other clock is monotonic.
+    def native_clock_gettime(clock: i64, timespec: mutable void&) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+        nanoseconds: i64 = wall_nanoseconds() if clock == 0 else monotonic_nanoseconds()
+        fields: mutable i64& = timespec.cast[mutable i64&]
+        trusted Unsafe.UncheckedIndex:
+            fields[0] <- nanoseconds / 1000000000
+            fields[1] <- nanoseconds % 1000000000
+        0
+
+    # Sleep counts milliseconds, rounded up so a short wait never becomes none.
+    def native_nanosleep(request: void&, remaining: mutable void&) -> i32 can[Unsafe.PointerCast]:
+        fields: i64& = request.cast[i64&]
+        nanoseconds: mutable i64 = 0
+        trusted Unsafe.UncheckedIndex:
+            nanoseconds <- fields[0] * 1000000000 + fields[1]
+        windows_sleep(((nanoseconds + 999999) / 1000000).u32())
+        0
+
+    def native_arc4random_buf(buffer: mutable void&, length: usize) -> void:
+        _ = windows_random(0.usize(), buffer, length.u32(), SYSTEM_RANDOM)
+
+    # The canonical absolute path of an existing file, with links resolved, as
+    # `/C:/...` in newly allocated memory that native_free releases.
+    def native_realpath(path: cstr, resolved: void&?) -> u8&? can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+        return null if resolved is caller_buffer
+        handle: usize = WindowsHandlePaths::open_path(path, WindowsOpenRequest{access: WindowsOpen::BASE_ACCESS, disposition: WindowsOpen::OPEN_EXISTING, options: 0})
+        return null if handle == 0.usize()
+        wide: mutable darray[u16] = []
+        found: bool = WindowsHandlePaths::final_path(handle, &wide)
+        _ = windows_close_handle(handle)
+        text: mutable darray[u8] = []
+        return null if not found or not WindowsText::utf8_from_wide((&wide[0]).cast[void&], wide.count - 1.usize(), &text)
+        if windows_allocate(text.count + 2.usize()) is copy:
+            bytes: mutable u8& = copy.cast[mutable u8&]
+            bytes[0] <- 47
+            for index in 0..<text.count |bytes, text|:
+                bytes[index + 1.usize()] <- text[index]
+            bytes[text.count + 1.usize()] <- 0
+            return copy.cast[u8&]
+        null
+
+    def native_getpid() -> i32:
+        windows_process_identifier()
+
+    def native_geteuid() -> u32:
+        WindowsStatus::CURRENT_USER_IDENTIFIER
+
+    const SYSTEM_RANDOM: u32 = 2
+    const UNIX_EPOCH_FILETIME: u64 = 116444736000000000
+
+    def wall_nanoseconds() -> i64:
+        now: mutable u64 = 0
+        windows_system_time(&now)
+        ((now - UNIX_EPOCH_FILETIME) * 100).i64()
+
+    def monotonic_nanoseconds() -> i64:
+        counter: mutable i64 = 0
+        frequency: mutable i64 = 0
+        _ = windows_performance_counter(&counter)
+        _ = windows_performance_frequency(&frequency)
+        return 0 if frequency <= 0
+        (counter / frequency) * 1000000000 + ((counter % frequency) * 1000000000) / frequency

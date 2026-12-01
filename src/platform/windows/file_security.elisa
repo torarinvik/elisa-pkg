@@ -1,0 +1,135 @@
+# Who owns an open file on Windows, and whether anyone else may change it.
+#
+# elisapkg's trust policy asks POSIX questions: is the owner the current user
+# or root, and is the file writable by group or other. On Windows the owner is
+# a SID and access comes from the discretionary access control list. This file
+# answers those questions from the security descriptor of an open handle.
+include "./text_and_errors.elisa"
+
+static if ELISA_TARGET_OS_WINDOWS:
+    enum WindowsOwnerKind:
+        CurrentUser
+        System
+        Other
+
+    # Write access granted to someone other than the owner, the current user or
+    # the system accounts: none, only the right to add new entries to a
+    # directory (as Windows grants users on a drive root), or more.
+    enum WindowsForeignWrite:
+        None
+        AddEntriesOnly
+        Modify
+
+    struct WindowsFileAccess:
+        owner: WindowsOwnerKind
+        foreign_write: WindowsForeignWrite
+
+    module WindowsFileSecurity:
+        public:
+            # The ownership and foreign write access of the object open at
+            # `handle`, which needs READ_CONTROL. False when the security
+            # descriptor cannot be read.
+            def file_access(handle: usize, access: mutable WindowsFileAccess&) -> bool can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+                user: mutable darray[u8] = []
+                default_owner: mutable darray[u8] = []
+                return false if not token_sid(TOKEN_USER_CLASS, &user) or not token_sid(TOKEN_OWNER_CLASS, &default_owner)
+                user_sid: usize = (&user[0]).cast[u8&].cast[usize]
+                default_owner_sid: usize = (&default_owner[0]).cast[u8&].cast[usize]
+                owner: mutable usize = 0.usize()
+                group: mutable usize = 0.usize()
+                dacl: mutable usize = 0.usize()
+                sacl: mutable usize = 0.usize()
+                descriptor: mutable usize = 0.usize()
+                return false if windows_security_info(handle, FILE_OBJECT, OWNER_AND_DACL, &owner, &group, &dacl, &sacl, &descriptor) != 0
+                access <- WindowsFileAccess{owner: owner_kind(owner, user_sid, default_owner_sid), foreign_write: foreign_write(dacl, owner, user_sid)}
+                _ = windows_local_free(descriptor)
+                true
+
+        private:
+            const FILE_OBJECT: i32 = 1
+            const OWNER_AND_DACL: u32 = 5
+            const TOKEN_QUERY: u32 = 8
+            const TOKEN_USER_CLASS: i32 = 1
+            const TOKEN_OWNER_CLASS: i32 = 4
+            const LOCAL_SYSTEM: i32 = 22
+            const BUILTIN_ADMINISTRATORS: i32 = 26
+            const CREATOR_OWNER: i32 = 3
+            const OWNER_RIGHTS: i32 = 71
+            const ACCESS_ALLOWED: u8 = 0
+            const ACCESS_ALLOWED_CALLBACK: u8 = 9
+            const INHERIT_ONLY: u8 = 8
+            # Every right that changes an object, its entries or its security.
+            const MODIFY_RIGHTS: u32 = 0x500D0156
+            # FILE_ADD_FILE and FILE_ADD_SUBDIRECTORY.
+            const ADD_ENTRY_RIGHTS: u32 = 0x00000006
+
+            # A copy of a SID from this process's token: the user it runs as
+            # (TokenUser), or the owner it gives new objects (TokenOwner), which is
+            # the Administrators group in an elevated process.
+            def token_sid(information_class: i32, sid: mutable darray[u8]&) -> bool can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+                token: mutable usize = 0.usize()
+                return false if windows_open_process_token(windows_current_process(), TOKEN_QUERY, &token) == 0
+                information: mutable darray[u8] = []
+                information.resize(256)
+                returned: mutable u32 = 0
+                queried: i32 = windows_token_information(token, information_class, (&information[0]).cast[mutable void&], 256, &returned)
+                _ = windows_close_handle(token)
+                return false if queried == 0
+                # TOKEN_USER and TOKEN_OWNER begin with the SID pointer, which points into the same buffer.
+                source: usize = read_pointer(information, 0)
+                length: u32 = windows_sid_length(source)
+                return false if length == 0 or length > 68
+                bytes: u8& = source.cast[u8&] can Unsafe.PointerCast
+                sid.resize(0)
+                for index in 0..<length.usize() |sid, bytes|:
+                    sid.push(bytes[index])
+                true
+
+            # Objects this process creates belong to its default owner, so that owner
+            # counts as the current user.
+            def owner_kind(owner: usize, user_sid: usize, default_owner_sid: usize) -> WindowsOwnerKind can[Abort.Panic, Unsafe.PointerCast]:
+                return WindowsOwnerKind.Other if owner == 0.usize()
+                return WindowsOwnerKind.CurrentUser if windows_equal_sid(owner, user_sid) != 0 or windows_equal_sid(owner, default_owner_sid) != 0
+                return WindowsOwnerKind.System if system_sid(owner)
+                WindowsOwnerKind.Other
+
+            # LocalSystem, the Administrators group, or the TrustedInstaller service.
+            def system_sid(sid: usize) -> bool can[Abort.Panic, Unsafe.PointerCast]:
+                windows_is_well_known_sid(sid, LOCAL_SYSTEM) != 0 or windows_is_well_known_sid(sid, BUILTIN_ADMINISTRATORS) != 0 or trusted_installer_sid(sid)
+
+            # S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464.
+            def trusted_installer_sid(sid: usize) -> bool can[Abort.Panic, Unsafe.PointerCast]:
+                expected: darray[u8] = [1, 6, 0, 0, 0, 0, 0, 5, 80, 0, 0, 0, 181, 137, 251, 56, 25, 132, 194, 203, 92, 108, 35, 109, 87, 0, 119, 110, 192, 2, 100, 135]
+                return false if windows_sid_length(sid) != expected.count.u32()
+                bytes: u8& = sid.cast[u8&] can Unsafe.PointerCast
+                for index in 0..<expected.count |same: bool = true| -> same:
+                    break false if bytes[index] != expected[index]
+
+            # The strongest write access an allow entry gives a SID other than the
+            # owner, the current user and the system accounts. A missing DACL
+            # grants everyone everything.
+            def foreign_write(dacl: usize, owner: usize, user_sid: usize) -> WindowsForeignWrite can[Abort.Panic, Unsafe.PointerCast]:
+                return WindowsForeignWrite.Modify if dacl == 0.usize()
+                header: u8& = dacl.cast[u8&] can Unsafe.PointerCast
+                count: u32 = header[4].u32() + header[5].u32() * 256
+                rights: u32 = for index in 0..<count |granted: u32 = 0| -> granted:
+                    entry: mutable usize = 0.usize()
+                    continue if windows_access_entry(dacl, index, &entry) == 0
+                    bytes: u8& = entry.cast[u8&] can Unsafe.PointerCast
+                    continue if (bytes[0] != ACCESS_ALLOWED and bytes[0] != ACCESS_ALLOWED_CALLBACK) or (bytes[1] & INHERIT_ONLY) != 0
+                    trustee: usize = entry + 8.usize()
+                    continue if trusted_trustee(trustee, owner, user_sid)
+                    granted <- granted | read_u32(bytes, 4)
+                modifying: u32 = rights & MODIFY_RIGHTS
+                return WindowsForeignWrite.None if modifying == 0
+                WindowsForeignWrite.AddEntriesOnly if (modifying & ~ADD_ENTRY_RIGHTS) == 0 else WindowsForeignWrite.Modify
+
+            def trusted_trustee(sid: usize, owner: usize, user_sid: usize) -> bool can[Abort.Panic, Unsafe.PointerCast]:
+                windows_equal_sid(sid, owner) != 0 or windows_equal_sid(sid, user_sid) != 0 or system_sid(sid) or windows_is_well_known_sid(sid, CREATOR_OWNER) != 0 or windows_is_well_known_sid(sid, OWNER_RIGHTS) != 0
+
+            def read_u32(bytes: u8&, offset: usize) -> u32:
+                bytes[offset].u32() + bytes[offset + 1].u32() * 256 + bytes[offset + 2].u32() * 65536 + bytes[offset + 3].u32() * 16777216
+
+            def read_pointer(bytes: darray[u8]&, offset: usize) -> usize:
+                for index in 0..<8.usize() |value: usize = 0.usize()| -> value:
+                    value <- value + bytes[offset + index].usize() * (1.usize() << (index * 8.usize()))
