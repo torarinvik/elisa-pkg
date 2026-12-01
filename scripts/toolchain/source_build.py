@@ -115,7 +115,8 @@ def build_environment(tools: HostTools, work: Path) -> dict[str, str]:
     """A clean environment that selects the provisioned tools for every build step.
 
     HOME is a private directory in the work tree. Elisa-core's `make build`
-    keeps only HOME, PATH, TMPDIR and LANG, so Go's caches and settings follow it.
+    keeps only HOME, PATH, TMPDIR, LANG and the C compilers and cgo flags, so
+    Go's caches and settings follow HOME.
     """
     home, temporary = work / "home", work / "tmp"
     for directory in (home, temporary):
@@ -125,6 +126,7 @@ def build_environment(tools: HostTools, work: Path) -> dict[str, str]:
     # Compilers before Elisa-compiler 51e872676 record the link command clang
     # derives from LIBRARY_PATH, and refuse to run under a different one.
     caller = {name: os.environ[name] for name in ("LIBRARY_PATH",) if name in os.environ}
+    clang = tools.llvm_bin / "clang"
     return {
         **caller,
         "HOME": str(home),
@@ -134,7 +136,12 @@ def build_environment(tools: HostTools, work: Path) -> dict[str, str]:
         "XDG_CACHE_HOME": str(home / ".cache"),
         "LLVM_CONFIG": str(tools.llvm_config),
         "ELISA_LLVM_BIN_DIR": str(tools.llvm_bin),
-        "ELISA_CLANG": str(tools.llvm_bin / "clang"),
+        "ELISA_CLANG": str(clang),
+        # Some Stage0 packages pass the C++ compiler clang's -gline-tables-only,
+        # which GCC rejects. Stage0's record names CC and CXX and the seed's
+        # Stage0 check compares them, so every step uses the same pair.
+        "CC": str(clang),
+        "CXX": str(tools.llvm_bin / "clang++"),
     }
 
 
@@ -142,8 +149,8 @@ def build_stage0(root: Path, environment: dict[str, str], plan: BootstrapPlan) -
     """Build Stage0 with Elisa-core's `make build`, as CI does, and return the binary.
 
     `make build` gives its Go build five seconds; stage0_rebuild_hook.py hands
-    that limit to the rebuild supervisor instead. Linux needs Elisa-core
-    8f5e458d or later, which builds with GCC as well as clang.
+    that limit to the rebuild supervisor instead. Elisa-core 8f5e458d and
+    later pass CC and CXX through to that build.
     """
     binary = root / "bin" / "elisac"
     check = ["python3", "scripts/stage0_provenance.py", "check", "--root", ".", "--binary", "bin/elisac"]

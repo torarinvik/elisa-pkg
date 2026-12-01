@@ -169,8 +169,8 @@ def check_build_environment(work: Path) -> None:
     assert environment["LIBRARY_PATH"] == "/opt/cuda/lib64/stubs"
     assert "ELISA_STAGE1_BIN" not in environment
     assert environment["PATH"].startswith("/opt/z3/bin:/opt/go/bin:/opt/llvm/bin:")
-    assert environment["ELISA_CLANG"] == "/opt/llvm/bin/clang"
-    assert "CC" not in environment and "CXX" not in environment
+    assert environment["CC"] == "/opt/llvm/bin/clang" == environment["ELISA_CLANG"]
+    assert environment["CXX"] == "/opt/llvm/bin/clang++"
     assert environment["HOME"] == str(work / "home") and (work / "home").is_dir()
 
 

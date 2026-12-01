@@ -118,8 +118,10 @@ The compiler revision is a full commit hash. It runs these steps:
    [Stage0 revision](#stage0-revision).
 4. Check out both revisions as shallow git repositories.
 5. Build Stage0 with Elisa-core's `make build`, and check that its build
-   record names the chosen commit and sources that match it. Linux needs
-   Elisa-core 8f5e458d or later, which builds with GCC as well as clang.
+   record names the chosen commit and sources that match it. Stage0 is
+   compiled with LLVM's clang, because some of its packages pass the C++
+   compiler clang-only flags. That needs Elisa-core 8f5e458d or later, whose
+   `make build` passes `CC` and `CXX` through.
 6. Seed Stage1 at `-O3` with the compiler's `scripts/elisac_stage1.sh --seed`.
 7. Snapshot the seeded compiler with its `scripts/install_stage1.sh`, then
    build `elisapkg` from this checkout with `scripts/build.sh`.
