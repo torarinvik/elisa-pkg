@@ -4,70 +4,169 @@
 
 **Project status:** Local projects and local path dependencies are supported. Projects build on Apple Silicon macOS inside a Seatbelt sandbox, and on Linux x86-64 and arm64 inside a Landlock and seccomp sandbox. On Windows x86-64 and arm64, projects build natively from an MSYS2 clang shell, with the compiler at low integrity inside a job object; see [compatibility](docs/compatibility.md#windows). The registry implementation is a signed, file-backed fixture for development. Network downloads, remote installation, and publication are disabled.
 
-## Quick start
+## Install
 
-### Install a prebuilt toolchain bundle
+elisapkg runs on Apple Silicon macOS, Linux x86-64 and arm64, and Windows
+x86-64 and arm64. Each platform needs an Elisa compiler (a Stage1 executable
+and its runtime object) and the tools the compiler links with:
 
-A verified toolchain bundle supplies both `elisac-stage1` and `elisapkg`.
-Give the installer a matching local archive or HTTPS URL, and its SHA-256
-from a trusted source. The compiler also needs the LLVM version used to
-build the bundle. The installer runs a small Elisa program before it
-registers the toolchain.
+| Platform | Shell | Needs | Build sandbox |
+| --- | --- | --- | --- |
+| macOS arm64 | any POSIX shell | Xcode Command Line Tools, Python 3, Bash | Seatbelt |
+| Linux x86-64, arm64 | any POSIX shell | clang, the system linker, Python 3, Bash; a kernel with Landlock (5.13 or later, as in current Ubuntu, Debian and Fedora) | Landlock and seccomp |
+| Windows x86-64, arm64 | MSYS2 CLANG64 (x86-64) or CLANGARM64 (arm64) | MSYS2's clang, lld, LLVM, git, make and Python | low integrity in a job object |
+
+Pick the route for your platform below, then continue with
+[using elisapkg](#use-elisapkg). Run `elisapkg doctor` after installing: it
+shows which compiler builds select and which sandbox the host provides.
+
+### macOS
+
+Install the Xcode Command Line Tools with `xcode-select --install`. Then
+either install a toolchain bundle or build elisapkg from a compiler checkout.
+
+**From a toolchain bundle.** A verified bundle supplies both `elisac-stage1`
+and `elisapkg`. Give the installer the archive, as a local path or HTTPS URL,
+and its SHA-256 from a trusted source. The compiler needs the LLVM version the
+bundle was built with; set `LLVM_CONFIG` if that LLVM is outside the default
+search path. The installer runs a small Elisa program before it registers the
+toolchain.
 
 ```sh
-python3 scripts/install-toolchain.py install elisa-linux-x64.tar.gz --sha256 "$ELISA_BUNDLE_SHA256"
+python3 scripts/install-toolchain.py install elisa-darwin-arm64.tar.gz --sha256 "$ELISA_BUNDLE_SHA256"
 export PATH="$HOME/.elisa/bin:$PATH"
 elisapkg toolchain list
 ```
 
-For now, build bundles from a working compiler snapshot and a native
-`elisapkg` binary on the target platform. The bundle command prints the
-SHA-256 to distribute with the archive.
+No bundles are published yet. To make one on a host that has a compiler
+snapshot and a built `elisapkg`, run `pack`; it prints the SHA-256 to
+distribute with the archive:
 
 ```sh
-python3 scripts/install-toolchain.py pack "$HOME/.elisac/stage1" build/elisapkg elisa-linux-x64.tar.gz
+python3 scripts/install-toolchain.py pack "$HOME/.elisac/stage1" build/elisapkg elisa-darwin-arm64.tar.gz
 ```
 
-### Build the toolchain from source on Linux
+**From a compiler checkout.** Seed the Elisa compiler as its README
+describes, then [build elisapkg](#build-elisapkg-from-a-compiler-checkout).
 
-On Linux x64 or arm64 with no Elisa compiler, one command builds the
-compiler and `elisapkg` from a pinned compiler revision, packs them into a
-bundle, and installs it. `--provision` first installs LLVM's newest stable
-release from apt.llvm.org on Debian or Ubuntu, unless an LLVM at least that
-new is installed, and Go and Z3 releases checked against pinned SHA-256
-digests. The compiler builds against the newest LLVM installed.
+### Linux
+
+Bundles install as on macOS, named for the platform: `elisa-linux-x64.tar.gz`
+or `elisa-linux-arm64.tar.gz`.
+
+**From source in one command.** With no Elisa compiler on the host,
+`bootstrap` builds the compiler and `elisapkg` from a pinned compiler
+revision, packs them into a bundle, and installs it. `--provision` first
+installs LLVM's newest stable release from apt.llvm.org on Debian or Ubuntu,
+unless an LLVM at least that new is installed, and Go and Z3 releases checked
+against pinned SHA-256 digests. Installing LLVM uses `sudo` unless you're
+root. The compiler builds against the newest LLVM installed.
 
 ```sh
 python3 scripts/install-toolchain.py bootstrap --provision --compiler-revision "$ELISA_COMPILER_REVISION"
 export PATH="$HOME/.elisa/bin:$PATH"
+elisapkg doctor
 ```
 
 The revision is a full Elisa-compiler commit hash. The Stage0 compiler that
 seeds it comes from a build record when one is available, else from the tip
 of Elisa-core; `--stage0-revision` names it explicitly. Sources come from
 GitHub unless `--compiler-source` and `--stage0-source` name other git
-repositories, such as local clones. See
-[toolchains](docs/toolchains.md#building-a-bundle-from-source-on-linux) for
-what each step does and what it needs.
+repositories, such as local clones. A rerun reuses finished steps. The bundle
+it leaves in `~/.cache/elisa-bootstrap` installs on other hosts of the same
+platform with `install`; they need the same LLVM version, but not Go or Z3.
+See [toolchains](docs/toolchains.md#building-a-bundle-from-source-on-linux)
+for each step and its options.
 
-### 1. Build elisapkg
+**From a compiler checkout.** Install clang, then
+[build elisapkg](#build-elisapkg-from-a-compiler-checkout).
 
-Start in the root of this repository. You'll need Bash, Python 3, and a separate Elisa compiler checkout with an executable Stage1 compiler, its wrapper script, and a built runtime object. Set the first path below to your actual compiler checkout. See [compiler compatibility](docs/compatibility.md) for the supported toolchain layout.
+### Windows
+
+elisapkg is a native Windows program. Install
+[MSYS2](https://www.msys2.org/) and open the **MSYS2 CLANGARM64** shell on
+arm64 or **MSYS2 CLANG64** on x86-64. Run every command in that shell. Install
+the toolchain, using the `mingw-w64-clang-x86_64-` prefix under CLANG64:
+
+```sh
+pacman -S --needed git make python mingw-w64-clang-aarch64-clang \
+  mingw-w64-clang-aarch64-lld mingw-w64-clang-aarch64-llvm mingw-w64-clang-aarch64-z3
+```
+
+The bundle installer and `bootstrap` do not support Windows. Get a Windows
+Stage1 compiler as the Elisa compiler's `docs/development/windows.md`
+describes: compile the compiler and its runtime for Windows on a macOS or
+Linux host, then link them in a checkout of the same commit on Windows with
+`scripts/link_windows_stage1.sh`. That writes `bin/elisac-stage1.exe` and
+`build/runtime/elisacore_runtime.o`. Such a compiler has no seed record, so
+set `ELISA_ALLOW_STALE_STAGE1=1` before you build:
+
+```sh
+export ELISA_COMPILER_ROOT="/c/path/to/elisa-compiler"
+export ELISA_ALLOW_STALE_STAGE1=1
+./scripts/build.sh
+export ELISAPKG="$(pwd)/build/elisapkg.exe"
+"$ELISAPKG" toolchain link dev "$ELISA_COMPILER_ROOT"
+"$ELISAPKG" doctor
+```
+
+On Windows the build writes `build/elisapkg.exe`, and `toolchain link` needs
+only `bin/elisac-stage1.exe` and the runtime object. To run elisapkg from
+`cmd.exe` or PowerShell instead, put the toolchain's `bin` directory, such as
+`C:\msys64\clangarm64\bin`, on `PATH` first, since builds link with its
+clang.
+
+Two features need software outside MSYS2:
+
+- **Registry signatures** are checked with OpenSSL from a location only
+  administrators can change: `C:\Program Files\OpenSSL` (or `OpenSSL-Win64`,
+  `OpenSSL-Win64-ARM`), or Git for Windows. Every signed-in user can modify
+  `C:\msys64` by default, so MSYS2's own OpenSSL is refused until that write
+  access is removed.
+- **The Elisa agent** needs a native Windows Python: the python.org
+  installer's, or an MSYS2 CLANG64, CLANGARM64 or UCRT64 one. MSYS2's
+  `/usr/bin/python3` is a POSIX build that native programs cannot start.
+
+The build sandbox on Windows only limits where the compiler can write; it can
+still read your files and use the network. See
+[compatibility](docs/compatibility.md#windows) and
+[security](docs/security.md) for what differs from macOS and Linux.
+
+### Build elisapkg from a compiler checkout
+
+On macOS or Linux, start in the root of this repository with a separate Elisa
+compiler checkout that has an executable Stage1 compiler, its wrapper script,
+and a built runtime object. Set the first path below to your checkout. See
+[compiler compatibility](docs/compatibility.md) for the supported layout and
+compiler versions.
 
 ```sh
 export ELISA_COMPILER_ROOT="/absolute/path/to/elisa-compiler"
-export ELISA_STAGE1_BIN="$ELISA_COMPILER_ROOT/bin/elisac-stage1"
-export ELISA_RUNTIME_OBJ="$ELISA_COMPILER_ROOT/build/runtime/elisacore_runtime.o"
-
 ./scripts/build.sh
 export ELISAPKG="$(pwd)/build/elisapkg"
+"$ELISAPKG" toolchain link dev "$ELISA_COMPILER_ROOT"
 "$ELISAPKG" --help
 "$ELISAPKG" doctor
 ```
 
-A successful build creates `build/elisapkg`. The example saves its absolute path so it still works after you change directories. If your checkout uses a different wrapper location, set `ELISA_COMPILER_WRAPPER` to that executable before running the script. The script uses your existing compiler checkout and does not download a toolchain.
+The script uses the checkout's `bin/elisac-stage1`, `scripts/elisac_stage1.sh`
+and `build/runtime/elisacore_runtime.o`; set `ELISA_STAGE1_BIN`,
+`ELISA_COMPILER_WRAPPER` or `ELISA_RUNTIME_OBJ` to use others. It does not
+download a toolchain. A successful build creates `build/elisapkg`, and the
+example saves its absolute path so it still works after you change
+directories. `toolchain link` registers the checkout once as the default
+toolchain, so builds find its compiler and runtime without environment
+variables. To select the compiler through the environment instead, set
+`ELISAPKG_COMPILER` to the wrapper together with `ELISA_STAGE1_BIN` and
+`ELISA_RUNTIME_OBJ`; see [toolchains](docs/toolchains.md) for the selection
+rules.
 
-### 2. Create and inspect a project
+## Use elisapkg
+
+The examples below call `"$ELISAPKG"`. After a bundle install, set
+`ELISAPKG=elisapkg`, since the launcher is on your `PATH`.
+
+### 1. Create and inspect a project
 
 Pick an unused directory name. Run these commands from a directory where you want to create the project.
 
@@ -87,22 +186,16 @@ cd hello-elisa
 
 The generated package and binary target are named `app`, even though the example directory is named `hello-elisa`. The manifest controls those names.
 
-### 3. Build and run
-
-Register your trusted compiler checkout once as the default toolchain. Builds then find its wrapper, Stage1, and runtime without environment variables. macOS also needs the Xcode Command Line Tools or a supported Xcode installation. Linux needs clang, the system linker, and a kernel with Landlock (5.13 or later with Landlock enabled, as in current Ubuntu, Debian and Fedora releases).
+### 2. Build and run
 
 ```sh
-unset ELISA_STAGE1_BIN ELISA_RUNTIME_OBJ
-"$ELISAPKG" toolchain link dev "$ELISA_COMPILER_ROOT"
 "$ELISAPKG" build --bin app
 "$ELISAPKG" run --bin app --
 ```
 
-To select the compiler through the environment instead, set `ELISAPKG_COMPILER` to the wrapper and keep `ELISA_STAGE1_BIN` and `ELISA_RUNTIME_OBJ` from step 1. See [toolchains](docs/toolchains.md) for the selection rules.
+The default build produces `.elisapkg/build/app`, or `app.exe` on Windows. Put program arguments after `--`. Run `elisapkg doctor` to see which build sandbox this host provides.
 
-The default build produces `.elisapkg/build/app`. Put program arguments after `--`. Run `elisapkg doctor` to see which build sandbox this host provides.
-
-### 4. Preview and create a package archive
+### 3. Preview and create a package archive
 
 ```sh
 "$ELISAPKG" package --list
@@ -112,7 +205,7 @@ The default build produces `.elisapkg/build/app`. Put program arguments after `-
 
 The preview shows which source files will ship. Packaging writes `.elisapkg/package.tar` and a verification receipt. Creating the archive does not compile or upload it.
 
-### 5. Install and remove a local binary
+### 4. Install and remove a local binary
 
 From the example project directory, use a dedicated prefix under your home directory.
 
@@ -124,7 +217,7 @@ export ELISAPKG_INSTALL_PREFIX="$HOME/.elisapkg-example"
 unset ELISAPKG_INSTALL_PREFIX
 ```
 
-The install destination uses the manifest's package name. Without a custom prefix, the binary goes under `$HOME/.elisapkg/bin` in the [elisapkg home](docs/elisapkg-home.md). Use the full path to run it if that directory is missing from your `PATH`. Keep the same prefix for uninstall so it can find the receipt and check that the installed file still matches.
+The install destination uses the manifest's package name. Without a custom prefix, the binary goes under `$HOME/.elisapkg/bin` in the [elisapkg home](docs/elisapkg-home.md). On Windows, `HOME` falls back to `USERPROFILE`. Use the full path to run it if that directory is missing from your `PATH`. Keep the same prefix for uninstall so it can find the receipt and check that the installed file still matches.
 
 ## Verifying a CI build candidate
 
@@ -157,12 +250,13 @@ normal exit returns the program's status.
 
 ## Troubleshooting
 
-- **Missing compiler, wrapper, or runtime:** Check the three paths in step 1 against your Elisa compiler checkout. Bootstrap the compiler in that checkout first if its Stage1 or runtime artifacts are missing.
+- **Missing compiler, wrapper, or runtime:** Check that your Elisa compiler checkout has `bin/elisac-stage1` (`bin/elisac-stage1.exe` on Windows), `scripts/elisac_stage1.sh`, and `build/runtime/elisacore_runtime.o`. Bootstrap the compiler in that checkout first if its Stage1 or runtime artifacts are missing.
 - **Cannot find the build compiler:** Run `doctor` to see which compiler builds select. Link a checkout with `elisapkg toolchain link NAME PATH`, or set `ELISAPKG_COMPILER` to the absolute path of the trusted compiler wrapper.
 - **Manifest or target not found:** Check your working directory and the target's `name` and `kind` in `elisapkg.json`. Use [the manifest reference](docs/manifest.md) when defining a new target.
 - **Frozen lock is stale:** Review the source or dependency changes. If they're intentional, run `resolve` and review the updated `elisapkg.lock`.
 - **Project transaction recovery failed:** Let any active package edit finish, then retry. If recovery still fails, preserve `elisapkg.json`, `elisapkg.lock` if present, and the files named `.elisapkg/transaction.*` together for inspection. Run `elisapkg doctor` for toolchain diagnostics while recovery is blocked.
-- **Sandbox unavailable:** Project builds run only inside the build sandbox: Seatbelt on macOS, Landlock on Linux. On macOS, an installed `sandbox-exec` alone does not prove a profile can run. On Linux, `doctor` reports the Landlock version; a kernel without Landlock, or one booted without it in its `lsm=` list, cannot build projects.
+- **Sandbox unavailable:** Project builds run only inside the build sandbox: Seatbelt on macOS, Landlock on Linux, low integrity on Windows. On macOS, an installed `sandbox-exec` alone does not prove a profile can run. On Linux, `doctor` reports the Landlock version; a kernel without Landlock, or one booted without it in its `lsm=` list, cannot build projects. On Windows, a build stops if it cannot label its scratch directory or lower the compiler's integrity level.
+- **Windows signature checks fail:** Install OpenSSL under `C:\Program Files\OpenSSL`, or remove other users' write access to `C:\msys64`. See [compatibility](docs/compatibility.md#windows).
 - **Destination already holds a package:** `init` also refuses a directory when a directory above it is writable by other users. A group-writable directory is accepted when its group is your own private group, as under a `umask` of `0002`.
 - **Local install refused:** Check for an existing destination and use a private, trusted prefix. You can choose another absolute directory with `ELISAPKG_INSTALL_PREFIX`. The installer will not replace an existing binary.
 
@@ -186,6 +280,6 @@ The local registry fixture verifies detached Ed25519 signatures, expiry, cached 
 | [CI and regression checks](docs/ci.md) | Development checks and host requirements |
 | [TUF profile](docs/tuf-profile.md) | Requirements for future production registry support |
 
-Source lives in `src/`. Build and regression tooling lives in `scripts/`. With the toolchain configured, `make build` builds the CLI, `make lint` checks layout and Elisa semantics, and `make test` runs the regression suite on a supported build host.
+Source lives in `src/`. Build and regression tooling lives in `scripts/`. With the toolchain configured, `make build` builds the CLI, `make lint` checks layout and Elisa semantics, and `make test` runs the regression suite on macOS or Linux. On Windows, `scripts/windows_smoke.sh` covers the platform layer from an MSYS2 clang shell.
 
 See [LICENSE](LICENSE) for license terms.
