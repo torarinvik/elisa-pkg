@@ -264,8 +264,13 @@ with tempfile.TemporaryDirectory(prefix='cli-review-', dir=ROOT / 'build') as di
     assert named_manifest['package']['name'] == 'hello-world', named_manifest
     assert named_manifest['targets'] == [{'name': 'hello-world', 'kind': 'bin',
                                           'entry': 'src/main.elisa'}], named_manifest
+    # A binary greets, and build outputs are kept out of version control.
+    assert 'puts("Hello, world!")' in (work / 'hello-world/src/main.elisa').read_text()
+    assert (work / 'hello-world/.gitignore').read_text() == '/.elisapkg/\n'
     (work / 'here').mkdir()
+    (work / 'here/.gitignore').write_text('kept\n')
     run([BIN, 'init', '--lib'], cwd=work / 'here', stdout=subprocess.DEVNULL)
+    assert (work / 'here/.gitignore').read_text() == 'kept\n'
     here_manifest = json.loads((work / 'here/elisapkg.json').read_text())
     assert here_manifest['package']['name'] == 'here', here_manifest
     assert here_manifest['targets'][0]['kind'] == 'lib', here_manifest

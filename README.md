@@ -182,10 +182,10 @@ cd hello
 "$ELISAPKG" tree
 ```
 
-- `src/main.elisa` is the starter program. It exits successfully without printing anything.
+- `src/main.elisa` is the starter program. `"$ELISAPKG" run` builds it and prints `Hello, world!`.
 - `elisapkg.json` is the **manifest**. It describes the package, targets, and dependencies you want.
 - `elisapkg.lock` is the **lockfile**. It records the resolved inputs. Commit it alongside the manifest. After an intentional input change, run `resolve` and review the lockfile diff.
-- `.elisapkg/` holds generated state and artifacts. Add it to your project's Git ignore rules.
+- `.elisapkg/` holds generated state and artifacts. `init` writes a `.gitignore` that excludes it, unless the directory already has one.
 
 The package and its binary target are named after the directory, `hello`; `init --name NAME` chooses another name, and `init --lib` creates a library. A name starts with a lowercase letter and has lowercase letters, digits and single hyphens.
 
