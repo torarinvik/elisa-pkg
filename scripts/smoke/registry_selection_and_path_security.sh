@@ -151,6 +151,21 @@ assert dependencies == {"foo": {"registry": "primary", "version": "^2.0.0"}, "ba
 selected = {record["name"]: record["version"] for record in json.loads(Path("elisapkg.lock").read_text())["packages"]}
 assert selected == {"bar": "1.0.0", "foo": "2.0.0"}, selected
 PY
+  # `remove` takes several names and changes nothing when one is missing.
+  manifest_before="$(cat elisapkg.json)"
+  if "$BIN" remove foo missing >/dev/null 2>&1; then
+    echo "remove accepted an undeclared dependency" >&2
+    exit 1
+  fi
+  test "$(cat elisapkg.json)" = "$manifest_before"
+  test "$("$BIN" remove foo bar)" = "$(printf 'removed dependency foo\nremoved dependency bar')"
+  python3 - <<'PY'
+from pathlib import Path
+import json
+
+assert json.loads(Path("elisapkg.json").read_text())["dependencies"] == {}
+assert json.loads(Path("elisapkg.lock").read_text())["packages"] == []
+PY
 )
 # `info NAME` needs no project and lists the signed versions, newest first.
 (

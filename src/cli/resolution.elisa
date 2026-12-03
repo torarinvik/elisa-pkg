@@ -57,18 +57,17 @@ module ResolutionCommand:
                 else:
                     print_lock(lock, options.json)
 
-        # Run `remove NAME`.
+        # Run `remove NAME...`.
         def remove(argument_count: i64, slots: cstr&&) -> CliStatus::ExitStatus can[Global{Read,Write}, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             can Global{Read,Write}:
-                return CliProblem::invalid_arguments("remove", "`remove` takes the name of one declared dependency") if argument_count != 3
-                alias: mutable darray[u8] = []
-                ByteText::append_bounded_text(&alias, slots[2].cast[cstr])
-                if not PackageIdentity::valid_name(alias):
-                    CliProblem::invalid_package_name(alias)
+                return CliProblem::invalid_arguments("remove", "`remove` takes the names of declared dependencies") if argument_count < 3
+                invalid: i64 = first_invalid_name(argument_count, slots)
+                if invalid >= 0:
+                    CliProblem::invalid_package_name(ByteText::with_bounded_text([], slots[invalid].cast[cstr]))
                 elif not ProjectContext::manifest_exists():
                     CliProblem::missing_manifest(CliStatus::usage)
                 else:
-                    CliStatus::security_failed if not ProjectTransaction::recover() else finish_removal(alias)
+                    CliStatus::security_failed if not ProjectTransaction::recover() else finish_removal(argument_count, slots)
 
         # Run `update [NAME]`.
         def update(argument_count: i64, slots: cstr&&) -> CliStatus::ExitStatus can[Global{Read,Write}, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
@@ -473,23 +472,37 @@ module ResolutionCommand:
 
         # ---------- remove and update ---------------------------------------------------------
 
-        def finish_removal(alias: darray[u8]&) -> CliStatus::ExitStatus can[Global{Read,Write}, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
-            can Global{Read,Write}:
-                status: i64 = committed_edit(resolve_removal(alias), "error: dependency removal failed and the original manifest could not be restored\n")
-                status if status != CliStatus::success else report_removed(alias)
+        # The index of the first argument from 2 on that is not a valid
+        # package name, or -1.
+        def first_invalid_name(argument_count: i64, slots: cstr&&) -> i64 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            for index in 2..<argument_count |found: i64 = -1| -> found:
+                found <- index if found < 0 and not PackageIdentity::valid_name(ByteText::with_bounded_text([], slots[index].cast[cstr]))
 
-        def resolve_removal(alias: darray[u8]&) -> CliStatus::ExitStatus can[Global{Read,Write}, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+        # Remove every named dependency in one edit and one resolution, so
+        # either all are removed or none is.
+        def finish_removal(argument_count: i64, slots: cstr&&) -> CliStatus::ExitStatus can[Global{Read,Write}, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global{Read,Write}:
+                status: i64 = committed_edit(resolve_removal(argument_count, slots), "error: dependency removal failed and the original manifest could not be restored\n")
+                status if status != CliStatus::success else report_removed(argument_count, slots)
+
+        def resolve_removal(argument_count: i64, slots: cstr&&) -> CliStatus::ExitStatus can[Global{Read,Write}, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             can Global{Read,Write}:
                 root: mutable darray[u8] = [46]
                 raw: mutable darray[u8] = []
                 root_name: mutable darray[u8] = []
-                CliProblem::invalid_manifest(CliStatus::usage) if not read_root_manifest(&root, &raw, &root_name) else publish_and_resolve(root, raw, ManifestEdits::remove(raw, alias), "error: dependency is not declared; no manifest or lockfile mutation was performed\n")
+                CliProblem::invalid_manifest(CliStatus::usage) if not read_root_manifest(&root, &raw, &root_name) else publish_and_resolve(root, raw, without_dependencies(raw, argument_count, slots), "error: a named dependency is not declared; no manifest or lockfile mutation was performed\n")
 
-        def report_removed(alias: darray[u8]&) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+        # `raw` without each named dependency, or empty when one is missing.
+        def without_dependencies(raw: darray[u8]&, argument_count: i64, slots: cstr&&) -> darray[u8] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            for index in 2..<argument_count |edited: mutable darray[u8] = ByteText::with_bytes([], raw)| -> edited:
+                edited <- ManifestEdits::remove(edited, ByteText::with_bounded_text([], slots[index].cast[cstr])) if edited.count > 0.usize()
+
+        def report_removed(argument_count: i64, slots: cstr&&) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             can Global.Read:
-                CliOutput::write_ok("removed dependency ")
-                CliOutput::write_bytes(1, alias)
-                CliOutput::write_ok("\n")
+                for index in 2..<argument_count:
+                    CliOutput::write_ok("removed dependency ")
+                    CliOutput::write_ok(slots[index].cast[cstr])
+                    CliOutput::write_ok("\n")
                 CliStatus::success
 
         # Resolve with an update, require a named package to stay locked,
