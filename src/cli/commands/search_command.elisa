@@ -1,0 +1,153 @@
+# `elisapkg search QUERY`: the registry packages whose names contain QUERY,
+# in name order, each with its newest stable release that is not yanked.
+# The package names come from the registry directory, which is not signed,
+# so a package is shown only when its signed index verifies; a note counts
+# the names whose index did not. It needs no project and changes nothing.
+include "../../package/model.elisa"
+include "../../package/package_identity.elisa"
+include "../../platform.elisa"
+include "../../platform/path_order.elisa"
+include "../../project/files.elisa"
+include "../../registry.elisa"
+include "../../registry/newest_release.elisa"
+include "../../text/bytes.elisa"
+include "../arguments.elisa"
+include "../output.elisa"
+include "../status.elisa"
+include "../messages/problems.elisa"
+
+module SearchCommand:
+    public:
+        # Run `search QUERY [--json]`.
+        def run(argument_count: i64, slots: cstr&&, options: Model::CommandOptions) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global.Read:
+                query: darray[u8] = lowercase(ByteText::with_bounded_text([], query_argument(argument_count, slots)))
+                if query.count == 0.usize() or query.count > PackageIdentity::maximum_name_bytes:
+                    CliProblem::invalid_arguments("search", "`search` takes part of a package name, at most 64 bytes")
+                else:
+                    search_registry(query, options.json)
+
+    private:
+        # The packages found: one row per verified package, and how many
+        # matching names had no index that verifies.
+        struct Results:
+            names: darray[darray[u8]]
+            newest_releases: darray[darray[u8]]
+            unverified: u64
+
+        # The registry directory holds at most this many bytes of entry names.
+        const listing_capacity: usize = 1048576.usize()
+
+        # The first argument that is neither an option nor an option's value.
+        def query_argument(argument_count: i64, slots: cstr&&) -> cstr can[Unsafe.PointerCast]:
+            for index in 2..<argument_count |found: cstr = ""| -> found:
+                found <- slots[index].cast[cstr] if Platform::c_string_length(found) == 0.usize() and is_positional(slots[index].cast[cstr], slots[index - 1].cast[cstr])
+
+        def is_positional(argument: cstr, previous: cstr) -> bool:
+            Platform::c_string_length(argument) > 0.usize() and argument[0].u8() != 45 and not CliArguments::takes_value(previous) and not Platform::c_string_equal(previous, "--manifest-path")
+
+        # `text` with ASCII capital letters made lowercase, since package
+        # names are lowercase.
+        def lowercase(text: darray[u8]) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            [text[index] + 32.u8() if text[index] >= 65 and text[index] <= 90 else text[index] for index in 0..<text.count]
+
+        def search_registry(query: darray[u8]&, json: bool) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global.Read:
+                root: mutable darray[u8] = []
+                if not RegistryConfiguration::configured_root(&root):
+                    report_registry_failure(Registry::ResultCode.NotConfigured)
+                elif not RegistryRoot::valid(root):
+                    report_registry_failure(Registry::ResultCode.InvalidConfiguration)
+                elif matching_names(root, query) is names:
+                    report(verified(names), json)
+                else:
+                    CliOutput::write_error("error: the registry directory cannot be listed, or lists more names than search supports\n")
+                    CliStatus::resolution_failed
+
+        def report_registry_failure(status: Registry::ResultCode) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global.Read:
+                CliOutput::write_error("error: cannot search the registry: ")
+                CliOutput::write_error(Registry::result_message(status))
+                CliOutput::write_error("\n")
+                CliStatus::security_failed if Registry::is_security_failure(status) else CliStatus::resolution_failed
+
+        # The valid package names in the registry directory that contain
+        # `query`, in byte order, or null when the directory cannot be listed.
+        def matching_names(root: darray[u8]&, query: darray[u8]&) -> darray[darray[u8]]? can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            found: darray[darray[u8]] =
+                listing: mutable darray[u8] = []
+                listing <- listing.resize(listing_capacity)
+                collected: i64 =
+                    root_c: darray[u8] = ProjectFiles::with_null_terminator(root)
+                    listing_raw: mutable u8& = (&listing[0]).cast[mutable u8&] can Unsafe.PointerCast
+                    Platform::list_entry_names(((&root_c[0]).cast[cstr] can Unsafe.PointerCast), listing_raw, listing.count)
+                return null if collected < 0
+                while cursor < collected.usize() |listing, cursor: usize = 0.usize(), entry_start: usize = 0.usize(), name: darray[u8] = [], matches: darray[darray[u8]] = []| -> matches:
+                    entry_start <- cursor
+                    while cursor < collected.usize() and listing[cursor] != 0 |listing, cursor|:
+                        cursor <- cursor + 1.usize()
+                    name <- ByteText::with_range([], listing, entry_start, cursor)
+                    cursor <- cursor + 1.usize()
+                    matches <- matches.push(name) if PackageIdentity::valid_name(name) and ByteText::contains(name, query)
+            ordered: mutable darray[usize] = [index for index in 0..<found.count]
+            CollectedPathOrder::sort_indices(&ordered, found)
+            [found[ordered[index]].clone() for index in 0..<ordered.count]
+
+        # Read the signed index of each name. Names whose index does not
+        # verify are only counted.
+        def verified(names: darray[darray[u8]]&) -> Results can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            for index in 0..<names.count |found: darray[darray[u8]] = [], releases: darray[darray[u8]] = [], unverified: u64 = 0.u64(), latest: darray[u8] = []| -> Results{names: found, newest_releases: releases, unverified: unverified}:
+                latest <- []
+                if NewestRelease::find(names[index], &latest) == Registry::ResultCode.Ok:
+                    found <- found.push(names[index].clone())
+                    releases <- releases.push(latest)
+                else:
+                    unverified <- unverified + 1.u64()
+
+        def report(results: Results&, json: bool) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global.Read:
+                if json:
+                    write_json(results)
+                else:
+                    write_text(results)
+                report_unverified(results.unverified)
+                CliStatus::success
+
+        # `name = "1.2.0"` per package, as `cargo search` prints, or
+        # `name (no stable release)`.
+        def write_text(results: Results&) -> void can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global.Read:
+                if results.names.count == 0.usize():
+                    CliOutput::write_ok("no packages match\n")
+                for index in 0..<results.names.count:
+                    CliOutput::write_bytes(1, results.names[index])
+                    if results.newest_releases[index].count == 0.usize():
+                        CliOutput::write_ok(" (no stable release)\n")
+                    else:
+                        CliOutput::write_ok(" = \"")
+                        CliOutput::write_bytes(1, results.newest_releases[index])
+                        CliOutput::write_ok("\"\n")
+
+        def write_json(results: Results&) -> void can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global.Read:
+                CliOutput::write_ok("{\"schema-version\":1,\"packages\":[")
+                for index in 0..<results.names.count:
+                    CliOutput::write_ok("," if index > 0.usize() else "")
+                    CliOutput::write_ok("{\"name\":\"")
+                    CliOutput::write_bytes(1, results.names[index])
+                    if results.newest_releases[index].count == 0.usize():
+                        CliOutput::write_ok("\",\"latest\":null}")
+                    else:
+                        CliOutput::write_ok("\",\"latest\":\"")
+                        CliOutput::write_bytes(1, results.newest_releases[index])
+                        CliOutput::write_ok("\"}")
+                CliOutput::write_ok("],\"unverified\":")
+                CliOutput::write_bytes(1, ByteText::with_decimal([], results.unverified))
+                CliOutput::write_ok("}\n")
+
+        def report_unverified(unverified: u64) -> void can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global.Read:
+                if unverified > 0.u64():
+                    CliOutput::write_error("note: ")
+                    CliOutput::write_bytes(2, ByteText::with_decimal([], unverified))
+                    CliOutput::write_error(" matching name(s) were left out because their signed index did not verify\n")
