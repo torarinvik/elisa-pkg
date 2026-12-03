@@ -84,10 +84,8 @@ module NativeLinuxIsolation:
         # Version 1 knows thirteen rights; later versions add refer (2),
         # truncate (3) and device control (5).
         def handled_filesystem_rights(version: i64) -> u64:
-            base: u64 = 8191
-            with_refer: u64 = base + landlock_access_refer if version >= 2 else base
-            with_truncate: u64 = with_refer + access_truncate if version >= 3 else with_refer
-            with_truncate + access_device_control if version >= 5 else with_truncate
+            version_one_rights: u64 = 8191
+            version_one_rights + (landlock_access_refer if version >= 2 else 0.u64()) + (access_truncate if version >= 3 else 0.u64()) + (access_device_control if version >= 5 else 0.u64())
 
         static if ELISA_TARGET_OS_LINUX:
             # A ruleset handling `handled` file rights and, from version 4, TCP
@@ -104,42 +102,54 @@ module NativeLinuxIsolation:
                 raw: mutable void& = (&attribute[0]).cast[mutable void&] can Unsafe.PointerCast
                 native_syscall(landlock_create_ruleset_syscall, raw, size, 0)
 
+            # Each rule is eight bytes of access rights and a NUL-terminated path.
             def added_rules(ruleset: i64, rules: darray[u8]&, handled: u64) -> bool can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
                 while cursor < rules.count |cursor: usize = 0.usize()|:
-                    return false if cursor + 9.usize() > rules.count
-                    access: u64 = read_little_endian(rules, cursor)
-                    path_start: usize = cursor + 8.usize()
-                    path_end: usize = while position < rules.count and rules[position] != 0 |position: usize = path_start| -> position:
-                        position <- position + 1.usize()
-                    return false if path_end >= rules.count
-                    path: darray[u8] =
-                        collected: mutable darray[u8] = []
-                        for index in path_start..=path_end |collected, rules|:
-                            collected.push(rules[index])
-                        collected
-                    cursor <- path_end + 1.usize()
-                    return false if not added_rule(ruleset, path, access & handled)
+                    cursor <- added_rule_at(ruleset, rules, cursor, handled)
+                    return false if cursor == malformed_rule
                 true
+
+            # Returned in place of a cursor for a truncated rule or one that
+            # could not be added; a real cursor is always past a rule.
+            const malformed_rule: usize = 0
+
+            # Add the rule at `cursor`. Returns the cursor after it, or
+            # `malformed_rule`.
+            def added_rule_at(ruleset: i64, rules: darray[u8]&, cursor: usize, handled: u64) -> usize can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+                return malformed_rule if cursor + 9.usize() > rules.count
+                path_end: usize = while position < rules.count and rules[position] != 0 |position: usize = cursor + 8.usize()| -> position:
+                    position <- position + 1.usize()
+                malformed_rule if path_end >= rules.count or not added_rule(ruleset, rule_path(rules, cursor + 8.usize(), path_end), read_little_endian(rules, cursor) & handled) else path_end + 1.usize()
+
+            # The bytes of a rule's path, its terminating NUL included.
+            def rule_path(rules: darray[u8]&, path_start: usize, path_end: usize) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+                for index in path_start..=path_end |collected: mutable darray[u8] = []| -> collected:
+                    collected <- collected.push(rules[index])
 
             # Open the rule's path as a handle, narrow the rights to file rights
             # when it is not a directory, and add it to the ruleset.
             def added_rule(ruleset: i64, path: darray[u8]&, access: u64) -> bool can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
-                name: cstr = (&path[0]).cast[cstr] can Unsafe.PointerCast
-                handle: i64 = native_open(name, linux_open_path + flag_close_on_exec, 0)
-                return false if handle < 0
+                handle: i64 = native_open(((&path[0]).cast[cstr] can Unsafe.PointerCast), linux_open_path + flag_close_on_exec, 0)
+                handle >= 0 and closed_after(handle, rule_added(ruleset, handle, granted_rights(handle, access)))
+
+            # `access`, narrowed to file rights unless `handle` is a directory.
+            def granted_rights(handle: i64, access: u64) -> u64 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
                 status: mutable darray[u8] = []
                 status <- status.resize(status_buffer_bytes)
-                raw_status: mutable void& = (&status[0]).cast[mutable void&] can Unsafe.PointerCast
-                is_directory: bool = native_fstat(handle, raw_status) == 0 and (status[status_mode_offset + 1.usize()].u64() & 240.u64()) == 64.u64()
-                granted: u64 = access if is_directory else access & file_rights
+                access if native_fstat(handle, ((&status[0]).cast[mutable void&] can Unsafe.PointerCast)) == 0 and (status[status_mode_offset + 1.usize()].u64() & 240.u64()) == 64.u64() else access & file_rights
+
+            # Add a path-beneath rule granting `granted` on `handle`.
+            def rule_added(ruleset: i64, handle: i64, granted: u64) -> bool can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
                 attribute: mutable darray[u8] = []
                 attribute <- attribute.resize(12)
                 attribute <- with_little_endian(attribute, 0.usize(), granted, 8.usize())
                 attribute <- with_little_endian(attribute, 8.usize(), handle.u64(), 4.usize())
-                raw_attribute: mutable void& = (&attribute[0]).cast[mutable void&] can Unsafe.PointerCast
-                added: bool = granted == 0.u64() or native_syscall(landlock_add_rule_syscall, ruleset, landlock_rule_path_beneath, raw_attribute, 0) == 0
+                granted == 0.u64() or native_syscall(landlock_add_rule_syscall, ruleset, landlock_rule_path_beneath, ((&attribute[0]).cast[mutable void&] can Unsafe.PointerCast), 0) == 0
+
+            # Close `handle`, then pass `result` on.
+            def closed_after(handle: i64, result: bool) -> bool can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
                 _ = native_close(handle)
-                added
+                result
 
         # A classic BPF program: kill a process using another system call
         # architecture, refuse x32 calls, socket and io_uring_setup with

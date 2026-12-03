@@ -23,18 +23,18 @@ static if ELISA_TARGET_OS_WINDOWS:
             def parse(arguments: darray[cstr]&) -> WindowsInvocation can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
                 count: usize = for index in 0..<arguments.count |count: usize = arguments.count| -> count:
                     break index if (arguments[index].cast[usize] can Unsafe.PointerCast) == 0.usize()
-                through_env: bool = count >= 2.usize() and ends_with_env(arguments[0])
-                clean: bool = through_env and text_equals(arguments[1], "-i")
-                first_assignment: usize = 2.usize() if clean else 1.usize() if through_env else 0.usize()
-                program_index: usize = while position < count and through_env and is_assignment(arguments[position]) |position: usize = first_assignment| -> position:
+                clean, first_assignment =
+                    through_env: bool = count >= 2.usize() and ends_with_env(arguments[0])
+                    clean: bool = through_env and text_equals(arguments[1], "-i")
+                    (clean, 2.usize() if clean else 1.usize() if through_env else 0.usize())
+                # `first_assignment` is past the start exactly when the vector runs through `env`.
+                program_index: usize = while position < count and first_assignment > 0.usize() and is_assignment(arguments[position]) |position: usize = first_assignment| -> position:
                     position <- position + 1.usize()
-                environment: darray[darray[u8]] = [native_value(arguments[index]) for index in first_assignment..<program_index]
-                line: mutable darray[u8] = []
-                for index in program_index..<count |line|:
-                    line.push(32) if index > program_index
-                    quote_into(&line, native_text(arguments[index]))
-                program: darray[u8] = native_text(arguments[program_index]) if program_index < count else []
-                WindowsInvocation{program: program, command_line: line, environment: environment, inherit_environment: not clean}
+                line: darray[u8] = for index in program_index..<count |line: mutable darray[u8] = []| -> line:
+                    if index > program_index:
+                        line <- line.push(32)
+                    line <- quote_into(line, native_text(arguments[index]))
+                WindowsInvocation{program: native_text(arguments[program_index]) if program_index < count else [], command_line: line, environment: [native_value(arguments[index]) for index in first_assignment..<program_index], inherit_environment: not clean}
 
             # The NUL-terminated UTF-16 path of the program to start: as named
             # when the name holds a separator, otherwise the first match on the
@@ -45,64 +45,70 @@ static if ELISA_TARGET_OS_WINDOWS:
                 return [] if name.count == 0.usize()
                 return terminated_wide(name) if has_separator(name)
                 search: darray[u8] = path_variable(invocation)
-                candidates: mutable darray[u8] = []
-                for end in 0..=search.count |candidates, start: usize = 0.usize()|:
+                # `missing` stays empty: a match returns as soon as it is found.
+                for end in 0..=search.count |candidates: mutable darray[u8] = [], start: usize = 0.usize(), missing: darray[u16] = []| -> missing:
                     if end == search.count or search[end] == 59:
                         if end > start:
                             for extension in 0..<2 |candidates|:
-                                candidates.resize(0)
+                                candidates <- candidates.resize(0)
                                 for index in start..<end |candidates|:
-                                    candidates.push(search[index])
-                                candidates.push(92)
+                                    candidates <- candidates.push(search[index])
+                                candidates <- candidates.push(92)
                                 for index in 0..<name.count |candidates|:
-                                    candidates.push(name[index])
+                                    candidates <- candidates.push(name[index])
                                 if extension == 1:
                                     for byte in [46, 101, 120, 101] |candidates|:
-                                        candidates.push(byte.u8())
+                                        candidates <- candidates.push(byte.u8())
                                 found: darray[u16] = terminated_wide(candidates)
                                 return found if (extension == 0 or not has_extension(name)) and is_file(found)
                         start <- end + 1.usize()
-                []
 
             # A CREATE_UNICODE_ENVIRONMENT block of the child's entries plus the
             # variables Windows programs cannot run without, taken from this
             # process when the entries do not set them. `TMPDIR` also sets `TMP`
             # and `TEMP`, where Windows programs look for a temporary directory.
             def environment_block(invocation: WindowsInvocation&) -> darray[u16] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
-                entries: mutable darray[darray[u8]] = invocation.environment.clone()
-                inherited: darray[cstr] = ["SystemRoot", "ComSpec", "PATHEXT"]
-                for index in 0..<inherited.count |entries|:
-                    if find(entries, inherited[index]) == entries.count:
-                        if windows_crt_environment(inherited[index]) is value:
-                            entries.push(assignment(inherited[index], (value.cast[cstr] can Unsafe.PointerCast)))
-                temporary: usize = find(entries, "TMPDIR")
-                if temporary < entries.count:
-                    value: darray[u8] = entries[temporary].clone()
-                    aliases: darray[cstr] = ["TMP", "TEMP"]
-                    for alias in 0..<aliases.count |entries|:
-                        name: cstr = aliases[alias]
-                        if find(entries, name) == entries.count:
-                            renamed: mutable darray[u8] = []
-                            for index in 0..<name.len |renamed|:
-                                renamed.push(name[index].u8())
-                            for index in 6.usize()..<value.count |renamed|:
-                                renamed.push(value[index])
-                            entries.push(renamed)
-                block: mutable darray[u16] = []
-                for entry in entries |block|:
-                    widen_into(entry, &block)
-                    block.push(0)
-                block.push(0)
+                block: mutable darray[u16] =
+                    entries: darray[darray[u8]] = with_temporary_aliases(with_required_variables(invocation.environment.clone()))
+                    for entry in entries |encoded: mutable darray[u16] = []| -> encoded:
+                        encoded <- widen_into(entry, encoded)
+                        encoded <- encoded.push(0)
+                block <- block.push(0)
                 block
 
             # `bytes` as NUL-terminated UTF-16.
             def terminated_wide(bytes: darray[u8]&) -> darray[u16] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
                 wide: mutable darray[u16] = []
-                widen_into(bytes, &wide)
-                wide.push(0)
+                wide <- widen_into(bytes, wide)
+                wide <- wide.push(0)
                 wide
 
         private:
+            # `entries` plus the variables Windows programs cannot run without,
+            # taken from this process when `entries` does not set them.
+            def with_required_variables(entries: mutable darray[darray[u8]]) -> darray[darray[u8]] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+                inherited: darray[cstr] = ["SystemRoot", "ComSpec", "PATHEXT"]
+                for index in 0..<inherited.count |entries| -> entries:
+                    if find(entries, inherited[index]) == entries.count:
+                        if windows_crt_environment(inherited[index]) is value:
+                            entries <- entries.push(assignment(inherited[index], (value.cast[cstr] can Unsafe.PointerCast)))
+
+            # `entries` plus `TMP` and `TEMP` set to the value of `TMPDIR`,
+            # where `entries` sets it and not them.
+            def with_temporary_aliases(entries: mutable darray[darray[u8]]) -> darray[darray[u8]] can[Memory.Allocate, Abort.Panic]:
+                # The whole `TMPDIR=...` entry, or empty when there is none.
+                value: darray[u8] =
+                    temporary: usize = find(entries, "TMPDIR")
+                    entries[temporary].clone() if temporary < entries.count else []
+                return entries if value.count == 0.usize()
+                aliases: darray[cstr] = ["TMP", "TEMP"]
+                for alias in 0..<aliases.count |entries| -> entries:
+                    name: cstr = aliases[alias]
+                    if find(entries, name) == entries.count:
+                        renamed: darray[u8] = for index in 6.usize()..<value.count |renamed: mutable darray[u8] = [name[offset].u8() for offset in 0..<name.len]| -> renamed:
+                            renamed <- renamed.push(value[index])
+                        entries <- entries.push(renamed)
+
             def ends_with_env(text: cstr) -> bool:
                 length: usize = text.len
                 return true if text_equals(text, "env")
@@ -126,25 +132,23 @@ static if ELISA_TARGET_OS_WINDOWS:
             # A `NAME=VALUE` entry whose value, when it is a drive path or a
             # list of them, uses native separators.
             def native_value(entry: cstr) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
-                text: mutable darray[u8] = []
                 equals: usize = for index in 0..<entry.len |equals: usize = 0.usize()| -> equals:
                     break index if entry[index].u8() == 61
-                for index in 0..=equals |text|:
-                    text.push(entry[index].u8())
-                value_start: usize = equals + 1.usize()
-                rooted: bool = entry.len >= value_start + 3.usize() and entry[value_start].u8() == 47 and entry[value_start + 2.usize()].u8() == 58
-                start: usize = value_start + 1.usize() if rooted else value_start
+                # Where the value starts, past the leading '/' of the rooted drive form.
+                start: usize =
+                    value_start: usize = equals + 1.usize()
+                    rooted: bool = entry.len >= value_start + 3.usize() and entry[value_start].u8() == 47 and entry[value_start + 2.usize()].u8() == 58
+                    value_start + 1.usize() if rooted else value_start
                 drive_path: bool = entry.len >= start + 2.usize() and entry[start + 1.usize()].u8() == 58
-                for index in start..<entry.len |text|:
+                for index in start..<entry.len |text: mutable darray[u8] = [entry[offset].u8() for offset in 0..=equals]| -> text:
                     byte: u8 = entry[index].u8()
-                    text.push(92 if drive_path and byte == 47 else byte)
-                text
+                    text <- text.push(92 if drive_path and byte == 47 else byte)
 
             def assignment(name: cstr, value: cstr) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
                 text: mutable darray[u8] = [name[index].u8() for index in 0..<name.len]
-                text.push(61)
+                text <- text.push(61)
                 for index in 0..<value.len |text|:
-                    text.push(value[index].u8())
+                    text <- text.push(value[index].u8())
                 text
 
             # The index of the entry setting `name`, compared without case as
@@ -173,24 +177,27 @@ static if ELISA_TARGET_OS_WINDOWS:
 
             # Quote `text` so the C runtime's argument splitting gives it back:
             # backslashes double only where they precede a quote.
-            def quote_into(line: mutable darray[u8]&, text: darray[u8]) -> void can[Memory.Allocate, Abort.Panic]:
+            def quote_into(line: mutable darray[u8], text: darray[u8]) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
                 plain: bool = for index in 0..<text.count |plain: bool = text.count > 0.usize()| -> plain:
                     break false if text[index] == 32 or text[index] == 9 or text[index] == 34
                 if plain:
-                    for index in 0..<text.count |line|:
-                        line.push(text[index])
-                    return
-                line.push(34)
-                pending: usize = for index in 0..<text.count |line, pending: usize = 0.usize()| -> pending:
-                    byte: u8 = text[index]
-                    if byte == 34:
-                        for _ in 0..<(pending + 1.usize()) |line|:
-                            line.push(92)
-                    line.push(byte)
-                    pending <- pending + 1.usize() if byte == 92 else 0.usize()
-                for _ in 0..<pending |line|:
-                    line.push(92)
-                line.push(34)
+                    for index in 0..<text.count |line| -> line:
+                        line <- line.push(text[index])
+                else:
+                    line <- line.push(34)
+                    line <-
+                        # Backslashes at the end of `text`, which precede the closing quote.
+                        pending: usize = for index in 0..<text.count |line, pending: usize = 0.usize()| -> pending:
+                            byte: u8 = text[index]
+                            if byte == 34:
+                                for _ in 0..<(pending + 1.usize()) |line|:
+                                    line <- line.push(92)
+                            line <- line.push(byte)
+                            pending <- pending + 1.usize() if byte == 92 else 0.usize()
+                        for _ in 0..<pending |line| -> line:
+                            line <- line.push(92)
+                    line <- line.push(34)
+                    line
 
             def has_separator(name: darray[u8]&) -> bool:
                 for index in 0..<name.count |found: bool = false| -> found:
@@ -204,11 +211,15 @@ static if ELISA_TARGET_OS_WINDOWS:
                 attributes: u32 = windows_file_attributes(((&path[0]).cast[void&] can Unsafe.PointerCast))
                 attributes != 0xFFFFFFFF and (attributes & 0x10) == 0
 
-            def widen_into(bytes: darray[u8]&, wide: mutable darray[u16]&) -> void can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
-                return if bytes.count == 0.usize()
+            # `wide` followed by `bytes` converted to UTF-16.
+            def widen_into(bytes: darray[u8]&, wide: mutable darray[u16]) -> darray[u16] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+                return wide if bytes.count == 0.usize()
                 source: void& = (&bytes[0]).cast[void&] can Unsafe.PointerCast
                 needed: i32 = windows_utf8_to_utf16(65001, 8, source, bytes.count.i32(), null, 0)
-                return if needed <= 0
-                start: usize = wide.count
-                wide.resize(start + needed.usize())
-                _ = windows_utf8_to_utf16(65001, 8, source, bytes.count.i32(), ((&wide[start]).cast[mutable void&] can Unsafe.PointerCast), needed)
+                if needed <= 0:
+                    wide
+                else:
+                    wide <- wide.resize(wide.count + needed.usize())
+                    # The converted text fills the `needed` units just added.
+                    _ = windows_utf8_to_utf16(65001, 8, source, bytes.count.i32(), ((&wide[wide.count - needed.usize()]).cast[mutable void&] can Unsafe.PointerCast), needed)
+                    wide

@@ -39,20 +39,28 @@ static if ELISA_TARGET_OS_WINDOWS:
                 separator: usize = for index in 0..<path.len |found: usize = path.len| -> found:
                     found <- index if path[index].u8() == 47 or path[index].u8() == 92
                 if separator == path.len:
-                    return invalid_name() if not leaf(path, name)
-                    return WindowsHandlePaths::handle_of(directory)
-                # A path directly under the root keeps the root as its parent.
-                parent: mutable darray[u8] = [path[index].u8() for index in 0..<(separator if separator > 0.usize() else 1.usize())]
-                parent.push(0)
-                final_component: mutable darray[u8] = [path[index].u8() for index in (separator + 1.usize())..<path.len]
-                final_component.push(0)
-                return invalid_name() if not leaf((&final_component[0]).cast[cstr], name)
-                request: WindowsOpenRequest = WindowsOpenRequest{access: WindowsOpen::DIRECTORY_ACCESS, disposition: WindowsOpen::OPEN_EXISTING, options: WindowsOpen::DIRECTORY_ONLY}
-                handle: usize = WindowsHandlePaths::open_at(directory, (&parent[0]).cast[cstr], request)
-                owned <- handle != 0.usize()
-                handle
+                    invalid_name() if not leaf(path, name) else WindowsHandlePaths::handle_of(directory)
+                else:
+                    parent_directory(directory, path, separator, name, owned)
 
         private:
+            # The directory before the separator at `separator` in `path`, opened
+            # relative to `directory`, with the final component after it in `name`.
+            def parent_directory(directory: i64, path: cstr, separator: usize, name: mutable darray[u16]&, owned: mutable bool&) -> usize can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+                # A path directly under the root keeps the root as its parent.
+                parent: mutable darray[u8] = [path[index].u8() for index in 0..<(separator if separator > 0.usize() else 1.usize())]
+                parent <- parent.push(0)
+                final_component: mutable darray[u8] = [path[index].u8() for index in (separator + 1.usize())..<path.len]
+                final_component <- final_component.push(0)
+                if not leaf((&final_component[0]).cast[cstr], name):
+                    invalid_name()
+                else:
+                    handle: usize =
+                        request: WindowsOpenRequest = WindowsOpenRequest{access: WindowsOpen::DIRECTORY_ACCESS, disposition: WindowsOpen::OPEN_EXISTING, options: WindowsOpen::DIRECTORY_ONLY}
+                        WindowsHandlePaths::open_at(directory, (&parent[0]).cast[cstr], request)
+                    owned <- handle != 0.usize()
+                    handle
+
             def invalid_name() -> usize:
                 _ = WindowsErrors::fail(WindowsErrors::INVALID)
                 0.usize()
@@ -62,26 +70,29 @@ static if ELISA_TARGET_OS_WINDOWS:
                     bytes[offset + index] <- ((value >> (index * 8).u64()) & 255).u8()
 
     def native_mkdirat(directory: i64, path: cstr, mode: i64) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
-        request: WindowsOpenRequest = WindowsOpenRequest{access: WindowsOpen::DIRECTORY_ACCESS, disposition: WindowsOpen::CREATE_NEW, options: WindowsOpen::DIRECTORY_ONLY}
-        handle: usize = WindowsHandlePaths::open_at(directory, path, request)
+        handle: usize =
+            request: WindowsOpenRequest = WindowsOpenRequest{access: WindowsOpen::DIRECTORY_ACCESS, disposition: WindowsOpen::CREATE_NEW, options: WindowsOpen::DIRECTORY_ONLY}
+            WindowsHandlePaths::open_at(directory, path, request)
         return -1 if handle == 0.usize()
-        _ = windows_close_handle(handle)
-        0
+        result_after_closing(handle, 0)
 
     # AT_REMOVEDIR (0x200) removes only a directory, and only an empty one; without it
     # only a non-directory is removed. A link is removed itself, never its target.
     def native_unlinkat(directory: i64, path: cstr, flags: i64) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
-        remove_directory: bool = (flags & 0x200) != 0
-        kind: u32 = WindowsOpen::DIRECTORY_ONLY if remove_directory else WindowsOpen::NOT_DIRECTORY
-        request: WindowsOpenRequest = WindowsOpenRequest{access: WindowsOpen::DELETE_ACCESS | WindowsOpen::BASE_ACCESS, disposition: WindowsOpen::OPEN_EXISTING, options: kind + WindowsOpen::NO_FOLLOW}
-        handle: usize = WindowsHandlePaths::open_at(directory, path, request)
+        handle: usize =
+            request: WindowsOpenRequest =
+                kind: u32 =
+                    remove_directory: bool = (flags & 0x200) != 0
+                    WindowsOpen::DIRECTORY_ONLY if remove_directory else WindowsOpen::NOT_DIRECTORY
+                WindowsOpenRequest{access: WindowsOpen::DELETE_ACCESS | WindowsOpen::BASE_ACCESS, disposition: WindowsOpen::OPEN_EXISTING, options: kind + WindowsOpen::NO_FOLLOW}
+            WindowsHandlePaths::open_at(directory, path, request)
         return -1 if handle == 0.usize()
-        # FILE_DISPOSITION_DELETE | POSIX_SEMANTICS | IGNORE_READONLY_ATTRIBUTE.
-        disposition: darray[u32] = [0x13]
-        removed: bool = windows_set_file_information(handle, DISPOSITION_INFORMATION_EX, (&disposition[0]).cast[void&], 4) != 0 or remove_classic(handle)
+        removed: bool =
+            # FILE_DISPOSITION_DELETE | POSIX_SEMANTICS | IGNORE_READONLY_ATTRIBUTE.
+            disposition: darray[u32] = [0x13]
+            windows_set_file_information(handle, DISPOSITION_INFORMATION_EX, (&disposition[0]).cast[void&], 4) != 0 or remove_classic(handle)
         error_code: u32 = windows_last_error()
-        _ = windows_close_handle(handle)
-        0 if removed else WindowsErrors::fail(WindowsErrors::from_win32(error_code))
+        outcome_after_closing(handle, removed, error_code)
 
     # Replaces an existing destination file, as rename(2) does.
     def native_renameat(old_directory: i64, old_path: cstr, new_directory: i64, new_path: cstr) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
@@ -89,21 +100,15 @@ static if ELISA_TARGET_OS_WINDOWS:
         owned: mutable bool = false
         target_directory: usize = WindowsNamespace::target_directory(new_directory, new_path, &name, &owned)
         return -1 if target_directory == 0.usize()
-        request: WindowsOpenRequest = WindowsOpenRequest{access: WindowsOpen::DELETE_ACCESS | WindowsOpen::BASE_ACCESS, disposition: WindowsOpen::OPEN_EXISTING, options: WindowsOpen::NO_FOLLOW}
-        source: usize = WindowsHandlePaths::open_at(old_directory, old_path, request)
+        source: usize =
+            request: WindowsOpenRequest = WindowsOpenRequest{access: WindowsOpen::DELETE_ACCESS | WindowsOpen::BASE_ACCESS, disposition: WindowsOpen::OPEN_EXISTING, options: WindowsOpen::NO_FOLLOW}
+            WindowsHandlePaths::open_at(old_directory, old_path, request)
         if source == 0.usize():
             release_target(target_directory, owned)
-            return -1
-        # FILE_RENAME_REPLACE_IF_EXISTS | POSIX_SEMANTICS | IGNORE_READONLY_ATTRIBUTE.
-        information: mutable darray[u8] = []
-        WindowsNamespace::name_information(0x43, target_directory, name, &information)
-        # NtSetInformationFile, because SetFileInformationByHandle refuses a
-        # name relative to a root directory.
-        status_block: mutable darray[u64] = [0, 0]
-        status: i32 = windows_nt_set_information(source, (&status_block[0]).cast[mutable void&], (&information[0]).cast[void&], information.count.u32(), RENAME_INFORMATION_EX)
-        _ = windows_close_handle(source)
-        release_target(target_directory, owned)
-        0 if status >= 0 else WindowsErrors::fail_with_status(status)
+            -1
+        else:
+            # FILE_RENAME_REPLACE_IF_EXISTS | POSIX_SEMANTICS | IGNORE_READONLY_ATTRIBUTE.
+            set_name_information(source, target_directory, owned, name, 0x43, RENAME_INFORMATION_EX)
 
     # A new hard link; an existing destination fails with EEXIST, as link(2) does.
     def native_linkat(old_directory: i64, old_path: cstr, new_directory: i64, new_path: cstr, flags: i64) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
@@ -111,18 +116,14 @@ static if ELISA_TARGET_OS_WINDOWS:
         owned: mutable bool = false
         target_directory: usize = WindowsNamespace::target_directory(new_directory, new_path, &name, &owned)
         return -1 if target_directory == 0.usize()
-        request: WindowsOpenRequest = WindowsOpenRequest{access: WindowsOpen::BASE_ACCESS, disposition: WindowsOpen::OPEN_EXISTING, options: WindowsOpen::NO_FOLLOW + WindowsOpen::NOT_DIRECTORY}
-        source: usize = WindowsHandlePaths::open_at(old_directory, old_path, request)
+        source: usize =
+            request: WindowsOpenRequest = WindowsOpenRequest{access: WindowsOpen::BASE_ACCESS, disposition: WindowsOpen::OPEN_EXISTING, options: WindowsOpen::NO_FOLLOW + WindowsOpen::NOT_DIRECTORY}
+            WindowsHandlePaths::open_at(old_directory, old_path, request)
         if source == 0.usize():
             release_target(target_directory, owned)
-            return -1
-        information: mutable darray[u8] = []
-        WindowsNamespace::name_information(0, target_directory, name, &information)
-        status_block: mutable darray[u64] = [0, 0]
-        status: i32 = windows_nt_set_information(source, (&status_block[0]).cast[mutable void&], (&information[0]).cast[void&], information.count.u32(), LINK_INFORMATION)
-        _ = windows_close_handle(source)
-        release_target(target_directory, owned)
-        0 if status >= 0 else WindowsErrors::fail_with_status(status)
+            -1
+        else:
+            set_name_information(source, target_directory, owned, name, 0, LINK_INFORMATION)
 
     const DISPOSITION_INFORMATION: i32 = 4
     const DISPOSITION_INFORMATION_EX: i32 = 21
@@ -133,6 +134,21 @@ static if ELISA_TARGET_OS_WINDOWS:
     def remove_classic(handle: usize) -> bool can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
         delete: darray[u8] = [1]
         windows_set_file_information(handle, DISPOSITION_INFORMATION, (&delete[0]).cast[void&], 1) != 0
+
+    # Name the object open at `source` `name` in `target_directory`, by rename
+    # or link as `information_class` says, then close `source` and release the
+    # target directory.
+    def set_name_information(source: usize, target_directory: usize, owned: bool, name: darray[u16]&, flags: u32, information_class: i32) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+        status: i32 =
+            information: mutable darray[u8] = []
+            WindowsNamespace::name_information(flags, target_directory, name, &information)
+            # NtSetInformationFile, because SetFileInformationByHandle refuses a
+            # name relative to a root directory.
+            status_block: mutable darray[u64] = [0, 0]
+            windows_nt_set_information(source, (&status_block[0]).cast[mutable void&], (&information[0]).cast[void&], information.count.u32(), information_class)
+        _ = windows_close_handle(source)
+        release_target(target_directory, owned)
+        0 if status >= 0 else WindowsErrors::fail_with_status(status)
 
     def release_target(directory: usize, owned: bool) -> void:
         if owned:

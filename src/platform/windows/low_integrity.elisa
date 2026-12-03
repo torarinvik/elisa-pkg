@@ -13,38 +13,44 @@ static if ELISA_TARGET_OS_WINDOWS:
             # A primary token of this process lowered to low integrity, or 0 with
             # errno set. The caller closes it.
             def lowered_token() -> usize can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
-                own_token: mutable usize = 0
-                return failed_token() if windows_open_process_token(windows_current_process(), TOKEN_ACCESS, &own_token) == 0
-                lowered: mutable usize = 0
-                duplicated: bool = windows_duplicate_token(own_token, 0, 0, IMPERSONATION_LEVEL, PRIMARY_TOKEN, &lowered) != 0
-                _ = windows_close_handle(own_token)
-                return failed_token() if not duplicated
-                sid: darray[u8] = low_integrity_sid()
-                label: mutable darray[u8] = [0 for _ in 0..<16]
-                write_address(&label, 0, ((&sid[0]).cast[usize] can Unsafe.PointerCast))
-                label[8] <- INTEGRITY_GROUP
-                labelled: bool = windows_set_token_information(lowered, TOKEN_INTEGRITY_LEVEL, ((&label[0]).cast[void&] can Unsafe.PointerCast), (label.count + sid.count).u32()) != 0
-                if not labelled:
-                    _ = windows_close_handle(lowered)
-                    return failed_token()
+                # The duplicate of this process's token, or 0 when duplicating failed.
+                _, lowered =
+                    own_token: mutable usize = 0
+                    return failed_token() if windows_open_process_token(windows_current_process(), TOKEN_ACCESS, &own_token) == 0
+                    duplicate: mutable usize = 0
+                    duplicated: bool = windows_duplicate_token(own_token, 0, 0, IMPERSONATION_LEVEL, PRIMARY_TOKEN, &duplicate) != 0
+                    (windows_close_handle(own_token), duplicate if duplicated else 0.usize())
+                return failed_token() if lowered == 0.usize()
+                region labelled_scope:
+                    labelled: bool =
+                        sid: darray[u8] = low_integrity_sid()
+                        label: mutable darray[u8] = [0 for _ in 0..<16]
+                        label <- write_address(label, 0, ((&sid[0]).cast[usize] can Unsafe.PointerCast))
+                        label[8] <- INTEGRITY_GROUP
+                        windows_set_token_information(lowered, TOKEN_INTEGRITY_LEVEL, ((&label[0]).cast[void&] can Unsafe.PointerCast), (label.count + sid.count).u32()) != 0
+                    if not labelled:
+                        _ = windows_close_handle(lowered)
+                        return failed_token()
                 lowered
 
             # Label the directory open at `descriptor`, and every file and
             # directory later created inside it, writable at low integrity.
             # Entries that already exist keep their label.
             def allow_writes(descriptor: i64) -> bool can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
-                directory: usize = WindowsHandlePaths::handle_of(descriptor)
-                return false if directory == 0.usize()
-                # An empty name relative to the directory opens the directory
-                # itself again, with the rights relabelling needs.
-                itself: darray[u16] = [0]
-                relabel: usize = WindowsOpen::open_relative(directory, itself, WindowsOpenRequest{access: RELABEL_ACCESS, disposition: WindowsOpen::OPEN_EXISTING, options: WindowsOpen::DIRECTORY_ONLY})
-                return false if relabel == 0.usize()
-                sid: darray[u8] = low_integrity_sid()
-                acl: mutable darray[u8] = [0 for _ in 0..<64]
-                built: bool = windows_initialize_acl(((&acl[0]).cast[mutable void&] can Unsafe.PointerCast), acl.count.u32(), ACL_REVISION) != 0 and windows_add_mandatory_entry(((&acl[0]).cast[mutable void&] can Unsafe.PointerCast), ACL_REVISION, INHERIT_TO_FILES_AND_DIRECTORIES, NO_WRITE_UP, ((&sid[0]).cast[void&] can Unsafe.PointerCast)) != 0
-                labelled: bool = built and windows_set_security_info(relabel, FILE_OBJECT, LABEL_INFORMATION, 0, 0, 0, ((&acl[0]).cast[void&] can Unsafe.PointerCast)) == 0
-                _ = windows_close_handle(relabel)
+                _, labelled =
+                    relabel: usize =
+                        directory: usize = WindowsHandlePaths::handle_of(descriptor)
+                        return false if directory == 0.usize()
+                        # An empty name relative to the directory opens the directory
+                        # itself again, with the rights relabelling needs.
+                        itself: darray[u16] = [0]
+                        WindowsOpen::open_relative(directory, itself, WindowsOpenRequest{access: RELABEL_ACCESS, disposition: WindowsOpen::OPEN_EXISTING, options: WindowsOpen::DIRECTORY_ONLY})
+                    return false if relabel == 0.usize()
+                    labelled: bool =
+                        sid: darray[u8] = low_integrity_sid()
+                        acl: mutable darray[u8] = [0 for _ in 0..<64]
+                        windows_initialize_acl(((&acl[0]).cast[mutable void&] can Unsafe.PointerCast), acl.count.u32(), ACL_REVISION) != 0 and windows_add_mandatory_entry(((&acl[0]).cast[mutable void&] can Unsafe.PointerCast), ACL_REVISION, INHERIT_TO_FILES_AND_DIRECTORIES, NO_WRITE_UP, ((&sid[0]).cast[void&] can Unsafe.PointerCast)) != 0 and windows_set_security_info(relabel, FILE_OBJECT, LABEL_INFORMATION, 0, 0, 0, ((&acl[0]).cast[void&] can Unsafe.PointerCast)) == 0
+                    (windows_close_handle(relabel), labelled)
                 labelled
 
         private:
@@ -70,6 +76,7 @@ static if ELISA_TARGET_OS_WINDOWS:
                 _ = WindowsErrors::fail_with_last_error()
                 0.usize()
 
-            def write_address(bytes: mutable darray[u8]&, offset: usize, value: usize) -> void:
+            def write_address(bytes: darray[u8], offset: usize, value: usize) -> darray[u8]:
                 for index in 0..<8.usize() |bytes|:
                     bytes[offset + index] <- ((value >> index * 8.usize()) & 255.usize()).u8()
+                bytes
