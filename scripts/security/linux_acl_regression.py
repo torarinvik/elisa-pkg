@@ -113,7 +113,10 @@ def main() -> int:
             f'''include "{ROOT / "src/platform.elisa"}"
 
 def main() -> i64 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
-    return 1 if Platform::is_trusted_directory({path_literals[0]}) != 1
+    # A clean directory fails as 100 plus the errno of the trust walk.
+    clean_status: i64 = Platform::trusted_directory_status({path_literals[0]})
+    return 100 - clean_status if clean_status < 0 and clean_status > -100
+    return 1 if clean_status != 0
     return 2 if Platform::is_trusted_directory({path_literals[1]}) != 0
     return 3 if Platform::is_trusted_directory({path_literals[2]}) != 0
     clean_key: mutable darray[u8] = []
@@ -148,7 +151,9 @@ def main() -> i64 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             raise SystemExit(f"error: could not compile Linux ACL probe:\n{result.stdout}")
         probe = subprocess.run([*EXECUTOR, str(binary)], cwd=work, env=compiler_env, timeout=10, check=False)
         if probe.returncode != 0:
-            raise SystemExit(f"error: Linux ACL probe failed at case {probe.returncode}")
+            detail = (f" (the clean directory's trust walk failed with errno {probe.returncode - 100})"
+                      if probe.returncode > 100 else "")
+            raise SystemExit(f"error: Linux ACL probe failed at case {probe.returncode}{detail}")
 
     print("Linux POSIX ACL trust-boundary regression passed")
     return 0
