@@ -14,6 +14,7 @@ The current source units are:
 | `Archive` | Bounded archive writing, verification, embedded entry reads, and staged extraction | selected-path serialization and read orchestration | Embedded bytes become available only after the full archive is validated. Native extraction uses the same format rules. |
 | `UstarFields` | Normalized header encoding and validation, entry path checks, and payload boundaries | Octal parsing, checksum calculation, and zero-range checks | Writer and readers share the ustar format limits. |
 | `Manifest` | Manifest schema and entry-path policy | Key and path rules | Filesystem validation stays with callers that know the project root. |
+| `ProjectWorkspace` | Reads `elisapkg-workspace.json` into its member directories | Member-string parsing and duplicate detection | Members must be distinct safe relative paths, at most 256; the file must be schema version 1. `--workspace` in `main` runs a command once per member from that member's directory (D-018). |
 | `ManifestTargets` | Target selection and output names | Target field and suffix helpers | Cleanup plans output names before removing files and works after source files are removed. |
 | `PackageSelection` | Include and exclude matching and archive path policy | Matcher and shared work budget accounting | Selection remains bounded across the full package walk. |
 | `PackageReceipt`, `InstallRecords` | Local archive receipts and installation record codecs | Record format and field validation | An invalid install journal yields no parsed fields. |

@@ -222,6 +222,24 @@ unset ELISAPKG_INSTALL_PREFIX
 
 The install destination uses the manifest's package name. Without a custom prefix, the binary goes under `$HOME/.elisapkg/bin` in the [elisapkg home](docs/elisapkg-home.md). On Windows, `HOME` falls back to `USERPROFILE`. Use the full path to run it if that directory is missing from your `PATH`. Keep the same prefix for uninstall so it can find the receipt and check that the installed file still matches.
 
+### 5. Work on several packages at once
+
+A workspace groups packages that are developed together. Put an `elisapkg-workspace.json` next to them:
+
+```json
+{"schema-version": 1, "members": ["app", "util"]}
+```
+
+From that directory, add `--workspace` to a project command to run it in every member, in the listed order:
+
+```sh
+"$ELISAPKG" check-manifest --workspace
+"$ELISAPKG" build --workspace
+"$ELISAPKG" test --workspace
+```
+
+Each member is an ordinary package with its own `elisapkg.json` and `elisapkg.lock`. A note on standard error names each member before its output. The command stops at the first member that fails and exits with that member's status. `run`, `install`, `uninstall` and `publish` name one package, so they don't accept `--workspace`; `add`, `remove` and `update` edit one manifest, so run those in the member's directory.
+
 ## Verifying a CI build candidate
 
 The macOS workflow can produce a downloadable build candidate with an attested executable, provenance manifest, archive, and checksum. Follow the verification commands before running a downloaded binary. [CI candidate verification](docs/ci.md#verify-a-candidate)

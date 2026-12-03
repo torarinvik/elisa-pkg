@@ -458,3 +458,20 @@ Installing an expert runs its code, so shared
 weights must use formats that cannot execute code on load, and running
 third-party agents inside the build sandbox is a prerequisite for a public
 index.
+
+## D-018: workspaces
+
+A workspace is a directory with an `elisapkg-workspace.json` holding
+`"schema-version": 1` and a `members` list of distinct relative package
+directories, at most 256. It is a separate file so that `elisapkg.json` keeps
+one schema. Each member stays an ordinary package with its own manifest and
+lockfile; there is no shared lock or shared dependency resolution, so a
+member behaves the same inside and outside the workspace. `--workspace` runs a
+project command in every member, in the listed order, from the member's own
+directory, exactly as if it were run there, and stops at the first failure
+with that member's exit status. Commands that name one package (`run`,
+`install`, `uninstall`, `publish`) and the dependency edits (`add`, `remove`,
+`update`) do not accept it, and it cannot be combined with `--manifest-path`.
+A shared lock and workspace-wide resolution remain possible later; they would
+need a lock format that records several roots. Fixture:
+`scripts/cli/command_regression.py`.

@@ -302,4 +302,34 @@ with tempfile.TemporaryDirectory(prefix='cli-review-', dir=ROOT / 'build') as di
                            '`-- b 0.1.0 (path ../b)\n'
                            '    `-- a 0.1.0 (path ../a) (*)\n'), tree.stdout
 
+    # `--workspace` runs a command in each member of elisapkg-workspace.json.
+    workspace = work / 'workspace'
+    workspace.mkdir()
+    run([BIN, 'init', workspace / 'app'], stdout=subprocess.DEVNULL)
+    run([BIN, 'init', workspace / 'util', '--lib'], stdout=subprocess.DEVNULL)
+    workspace_file = workspace / 'elisapkg-workspace.json'
+    workspace_file.write_text('{"schema-version": 1, "members": ["app", "util"]}\n')
+    checked = subprocess.run([BIN, 'check-manifest', '--workspace'], cwd=workspace,
+                             capture_output=True, text=True, timeout=120, check=True)
+    assert checked.stdout == 'manifest valid: elisapkg.json\n' * 2, checked
+    assert checked.stderr == 'note: in workspace member app\nnote: in workspace member util\n', checked
+    run([BIN, 'resolve', '--workspace'], cwd=workspace, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    assert (workspace / 'app/elisapkg.lock').exists() and (workspace / 'util/elisapkg.lock').exists()
+    for arguments in (['run', '--workspace'], ['add', 'x', '--workspace'],
+                      ['check-manifest', '--workspace', '--manifest-path', 'app']):
+        refused = subprocess.run([BIN, *arguments], cwd=workspace, capture_output=True,
+                                 text=True, timeout=120, check=False)
+        assert refused.returncode == 2 and 'error:' in refused.stderr, (arguments, refused)
+    for members in ('["app", "app"]', '["/absolute"]', '[]', '["app",]'):
+        workspace_file.write_text('{"schema-version": 1, "members": ' + members + '}\n')
+        refused = subprocess.run([BIN, 'check-manifest', '--workspace'], cwd=workspace,
+                                 capture_output=True, text=True, timeout=120, check=False)
+        assert refused.returncode == 2 and 'elisapkg-workspace.json' in refused.stderr, (members, refused)
+    # The first failing member stops the run with its status.
+    workspace_file.write_text('{"schema-version": 1, "members": ["missing", "app"]}\n')
+    stopped = subprocess.run([BIN, 'check-manifest', '--workspace'], cwd=workspace,
+                             capture_output=True, text=True, timeout=120, check=False)
+    assert stopped.returncode == 2 and stopped.stdout == '', stopped
+    assert 'workspace member app' not in stopped.stderr, stopped
+
 print('CLI regressions passed')

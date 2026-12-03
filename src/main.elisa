@@ -48,6 +48,7 @@ include "./project/transaction.elisa"
 include "./project/lock_validation.elisa"
 include "./project/files.elisa"
 include "./project/manifest.elisa"
+include "./project/workspace.elisa"
 
 module Cli:
     private:
@@ -299,8 +300,69 @@ module Cli:
                 quiet: mutable bool = false
                 if run_project_free_command(argument_count, slots, command, &quiet) is project_free_status:
                     return project_free_status
+                return run_in_workspace(argument_count, slots, command, &quiet) if workspace_requested(argument_count, slots)
                 manifest: mutable ManifestPathOption = ManifestPathOption{path: [], present: false}
                 report_invalid_manifest_path() if not read_manifest_path(argument_count, slots, &manifest.path, &manifest.present) else run_with_manifest_path(argument_count, slots, command, manifest, &quiet)
+
+        # ---------- workspaces (D-018) ----------------------------------------------------------
+
+        # Whether `--workspace` comes before any `--`.
+        def workspace_requested(argument_count: i64, slots: cstr&&) -> bool can[Unsafe.PointerCast]:
+            for index in 2..<argument_count |found: bool = false, separated: bool = false| -> found:
+                separated <- true if Platform::c_string_equal(slots[index].cast[cstr], "--")
+                found <- true if not separated and Platform::c_string_equal(slots[index].cast[cstr], "--workspace")
+
+        # The project commands a workspace can run in each member. Running or
+        # installing a program and publishing name one package.
+        def workspace_supported(command: cstr) -> bool can[Global.Read]:
+            CliHelp::shared_options(command) == CliHelp::SharedOptions.Project and not (Platform::c_string_equal(command, "run") or Platform::c_string_equal(command, "install") or Platform::c_string_equal(command, "uninstall") or Platform::c_string_equal(command, "publish"))
+
+        # Run `command` in every member of the workspace in the current
+        # directory, in the listed order, stopping at the first failure.
+        def run_in_workspace(argument_count: i64, slots: cstr&&, command: cstr, quiet: mutable bool&) -> CliStatus::ExitStatus can[Global{Read,Write}, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global{Read,Write}:
+                root: mutable darray[u8] = []
+                members: mutable darray[u8] = []
+                if not workspace_supported(command):
+                    CliProblem::invalid_arguments(command, "`--workspace` runs only project commands that do not name one package")
+                elif has_manifest_path(argument_count, slots):
+                    CliProblem::invalid_arguments(command, "--workspace and --manifest-path cannot be given together")
+                elif not ProjectFiles::canonical_existing_c_string_path(".", &root) or not ProjectWorkspace::read_members(&members):
+                    CliOutput::write_error("error: elisapkg-workspace.json is missing or invalid; it needs \"schema-version\": 1 and a \"members\" list of distinct relative package directories\n")
+                    CliStatus::usage
+                else:
+                    run_members(without_workspace_flag(argument_count, slots), command, root, members, quiet)
+
+        def has_manifest_path(argument_count: i64, slots: cstr&&) -> bool can[Unsafe.PointerCast]:
+            for index in 2..<argument_count |found: bool = false| -> found:
+                found <- true if Platform::c_string_equal(slots[index].cast[cstr], "--manifest-path")
+
+        # The arguments without `--workspace` before any `--`.
+        def without_workspace_flag(argument_count: i64, slots: cstr&&) -> darray[cstr] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            for index in 0..<argument_count |kept: mutable darray[cstr] = [], separated: bool = false| -> kept:
+                separated <- true if index >= 2 and Platform::c_string_equal(slots[index].cast[cstr], "--")
+                kept <- kept.push(slots[index].cast[cstr]) if separated or index < 2 or not Platform::c_string_equal(slots[index].cast[cstr], "--workspace")
+
+        def run_members(arguments: darray[cstr], command: cstr, root: darray[u8]&, members: darray[u8]&, quiet: mutable bool&) -> CliStatus::ExitStatus can[Global{Read,Write}, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global{Read,Write}:
+                for index in 0..<members.count |quiet, status: i64 = CliStatus::success, start: usize = 0.usize()| -> status:
+                    continue if members[index] != 0
+                    status <- run_member(arguments, command, root, ByteText::with_range([], members, start, index), quiet) if status == CliStatus::success
+                    start <- index + 1.usize()
+
+        # Run `command` from the directory of `member` under the workspace
+        # `root`, as if it had been run there.
+        def run_member(arguments: darray[cstr]&, command: cstr, root: darray[u8]&, member: darray[u8], quiet: mutable bool&) -> CliStatus::ExitStatus can[Global{Read,Write}, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global{Read,Write}:
+                CliOutput::write_error("note: in workspace member ")
+                CliOutput::write_bytes(2, member)
+                CliOutput::write_error("\n")
+                manifest: ManifestPathOption = ManifestPathOption{path: [], present: false}
+                if not ProjectContext::change_to_manifest_path(ProjectFiles::path_join_bytes(root, member)):
+                    CliOutput::write_error("error: the workspace member is not a directory that can be opened\n")
+                    CliStatus::usage
+                else:
+                    run_with_manifest_path(arguments.count.i64(), ((&arguments[0]).cast[cstr&&] can Unsafe.PointerCast), command, manifest, quiet)
 
         # Remove `--manifest-path` and the output modes from the arguments when
         # needed, then run a dependency edit or any other project command.
