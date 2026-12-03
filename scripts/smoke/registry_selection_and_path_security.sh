@@ -131,6 +131,27 @@ PY
   test "$("$BIN" outdated --json)" = '{"schema-version":1,"outdated":[{"name":"foo","locked":"1.0.0","latest":"2.0.0"}]}'
   test "$(cat elisapkg.lock)" = "$lock_before"
 )
+# `add NAME` takes the newest stable release; `--version` alone needs no
+# `--registry primary`.
+"$BIN" init "$REGISTRY_GRAPH_CASE/add-app" --name add-app >/dev/null
+(
+  cd "$REGISTRY_GRAPH_CASE/add-app"
+  export ELISAPKG_REGISTRY_DIR="$REGISTRY_GRAPH_ROOT"
+  export ELISAPKG_REGISTRY_TRUST_ROOT="$REGISTRY_GRAPH_KEY"
+  # Its own trust state, so recording foo 2.0.0 does not affect the app above.
+  export ELISAPKG_TRUST_STATE="$REGISTRY_GRAPH_CASE/trust/add-app-state"
+  test "$("$BIN" add foo)" = "added registry dependency foo with requirement ^2.0.0"
+  test "$("$BIN" add bar --version '^1.0.0')" = "added registry dependency bar with requirement ^1.0.0"
+  python3 - <<'PY'
+from pathlib import Path
+import json
+
+dependencies = json.loads(Path("elisapkg.json").read_text())["dependencies"]
+assert dependencies == {"foo": {"registry": "primary", "version": "^2.0.0"}, "bar": {"registry": "primary", "version": "^1.0.0"}}, dependencies
+selected = {record["name"]: record["version"] for record in json.loads(Path("elisapkg.lock").read_text())["packages"]}
+assert selected == {"bar": "1.0.0", "foo": "2.0.0"}, selected
+PY
+)
 (
   cd "$REGISTRY_GRAPH_APP"
   export ELISAPKG_REGISTRY_DIR="$REGISTRY_GRAPH_ROOT"

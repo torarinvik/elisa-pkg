@@ -8,6 +8,7 @@ include "../../project/files.elisa"
 include "../../project/lock_validation.elisa"
 include "../../project/manifest.elisa"
 include "../../registry.elisa"
+include "../../registry/newest_release.elisa"
 include "../../resolution/semver.elisa"
 include "../../text/bytes.elisa"
 include "../output.elisa"
@@ -52,7 +53,7 @@ module OutdatedCommand:
             can Global.Read:
                 survey: Survey = survey_lock(lock)
                 if survey.failure != Registry::ResultCode.Ok:
-                    report_failure(survey.failed_package, survey.failure)
+                    CliProblem::registry_index_failure(survey.failed_package, survey.failure)
                 elif json:
                     write_json(survey.upgrades)
                 else:
@@ -67,7 +68,7 @@ module OutdatedCommand:
                 locked: mutable darray[u8] = []
                 continue if not registry_record(lock, index, &package_name, &locked)
                 latest: mutable darray[u8] = []
-                status: Registry::ResultCode = latest_release(package_name, &latest)
+                status: Registry::ResultCode = NewestRelease::find(package_name, &latest)
                 if status != Registry::ResultCode.Ok:
                     survey.failed_package <- package_name
                     survey.failure <- status
@@ -82,54 +83,6 @@ module OutdatedCommand:
             source_start: mutable usize = 0.usize()
             source_end: mutable usize = 0.usize()
             record_end > record_start and Json::object_string_value(lock, record_start, record_end, "name", package_name) and Json::object_string_value(lock, record_start, record_end, "version", locked) and Json::object_value_span(lock, record_start, record_end, "source", &source_start, &source_end) and Json::object_string_equals_text(lock, source_start, source_end, "type", "registry")
-
-        # The newest stable release of `package` that is not yanked, or empty
-        # when it has none.
-        def latest_release(package: darray[u8]&, latest: mutable darray[u8]&) -> Registry::ResultCode can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
-            listed: mutable SignedVersions = SignedVersions{versions: [], yanked_flags: []}
-            status: Registry::ResultCode = read_signed_versions(package, &listed)
-            status if status != Registry::ResultCode.Ok else newest_offered(listed, latest)
-
-        # The version lines of a signed index and one yanked flag per line.
-        struct SignedVersions:
-            versions: mutable darray[u8]
-            yanked_flags: mutable darray[u8]
-
-        # Read the signed index of `package`; its evidence is not needed here.
-        def read_signed_versions(package: darray[u8]&, listed: mutable SignedVersions&) -> Registry::ResultCode can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
-            generation: mutable u64 = 0
-            snapshot_digest: mutable darray[u8] = []
-            identity: mutable darray[u8] = []
-            Registry::read_index_with_yanked(package, &listed.versions, &listed.yanked_flags, &generation, &snapshot_digest, &identity)
-
-        # Keep in `latest` the newest offered line of `listed`. Each line ends
-        # at a newline and has one yanked flag.
-        def newest_offered(listed: SignedVersions&, latest: mutable darray[u8]&) -> Registry::ResultCode can[Memory.Allocate, Abort.Panic]:
-            for index in 0..<listed.versions.count |latest, line_start: usize = 0.usize(), line: usize = 0.usize()|:
-                continue if listed.versions[index] != 10
-                keep_if_newer(ByteText::with_range([], listed.versions, line_start, index), line < listed.yanked_flags.count and listed.yanked_flags[line] == 0, latest)
-                line_start <- index + 1.usize()
-                line <- line + 1.usize()
-            Registry::ResultCode.Ok
-
-        # Replace `latest` with `candidate` when it is a newer stable release
-        # that is not yanked.
-        def keep_if_newer(candidate: darray[u8], not_yanked: bool, latest: mutable darray[u8]&) -> void can[Memory.Allocate, Abort.Panic]:
-            ByteText::replace(latest, candidate) if not_yanked and not is_prerelease(candidate) and (latest.count == 0.usize() or SemVer::compare_text(candidate, latest) == 1)
-
-        # Whether `version` carries a prerelease part, such as `2.0.0-beta.1`.
-        def is_prerelease(version: darray[u8]&) -> bool:
-            for index in 0..<version.count |found: bool = false| -> found:
-                found <- true if version[index] == 45
-
-        def report_failure(package: darray[u8]&, failure: Registry::ResultCode) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
-            can Global.Read:
-                CliOutput::write_error("error: cannot read the registry index for `")
-                CliOutput::write_bytes(2, package)
-                CliOutput::write_error("`: ")
-                CliOutput::write_error(Registry::result_message(failure))
-                CliOutput::write_error("\n")
-                CliStatus::security_failed if Registry::is_security_failure(failure) else CliStatus::resolution_failed
 
         # One line per package with a newer release, or a line saying none has.
         def write_text(survey: Survey&) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:

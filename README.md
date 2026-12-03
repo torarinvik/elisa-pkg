@@ -232,6 +232,7 @@ Run project commands from the project directory. Where supported, `--manifest-pa
 
 | I want to… | Command | What it does |
 | --- | --- | --- |
+| Add a registry package | `add json-lite` | Adds the newest stable release that is not yanked as `^VERSION`. Give `--version RANGE` to choose the range yourself. |
 | Add a sibling library | `add my-lib --path ../my-lib` | Adds a local dependency whose manifest name is `my-lib`. Local dependency builds require exactly one library target per dependency. |
 | Review dependency selections | `tree` or `why my-lib` | Displays the locked graph or explains why a package is present. |
 | Find newer releases | `outdated` | Lists locked registry packages whose signed index has a newer stable release that is not yanked. It changes nothing; `update NAME` moves to it. |
