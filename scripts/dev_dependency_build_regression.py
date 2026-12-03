@@ -78,6 +78,31 @@ def check_manifest_rules(root: Path) -> None:
     require(cli(root, "check-manifest"), 0, "accept a manifest with dev-dependencies")
 
 
+def check_dependency_edits(root: Path) -> None:
+    """`add --dev` and `remove` edit the dev-dependencies object."""
+    manifest = root / "elisapkg.json"
+    valid = manifest.read_text(encoding="utf-8")
+    write_manifest(
+        manifest, "dev-app",
+        [{"name": "dev-app", "kind": "bin", "entry": "src/main.elisa"}],
+        {"helper": {"path": "deps/helper"}},
+    )
+    added = cli(root, "add", "probe", "--dev", "--path", "deps/probe")
+    require(added, 0, "add a dev-dependency")
+    if added.stdout != "added local dev-dependency probe from deps/probe\n":
+        raise SystemExit(f"add --dev reported unexpected output:\n{added.stdout}")
+    edited = json.loads(manifest.read_text(encoding="utf-8"))
+    if edited["dev-dependencies"] != {"probe": {"path": "deps/probe"}} or "probe" in edited["dependencies"]:
+        raise SystemExit(f"add --dev edited the wrong object: {edited}")
+    require(cli(root, "add", "probe", "--path", "deps/probe"), 3, "refuse a dependency already declared as a dev-dependency")
+    require(cli(root, "add", "helper", "--path", "deps/helper", "--dev"), 3, "refuse a dev-dependency already declared as a dependency")
+    require(cli(root, "add", "probe", "--dev", "--dev", "--path", "deps/probe"), 2, "refuse a repeated --dev")
+    require(cli(root, "remove", "probe"), 0, "remove a dev-dependency")
+    if json.loads(manifest.read_text(encoding="utf-8"))["dev-dependencies"] != {}:
+        raise SystemExit("remove left the dev-dependency in place")
+    manifest.write_text(valid, encoding="utf-8")
+
+
 def check_lock(root: Path) -> None:
     """The lock names normal and dev-dependencies alike."""
     require(cli(root, "resolve"), 0, "resolve a graph with dev-dependencies")
@@ -193,6 +218,7 @@ def main() -> int:
         )
 
         check_manifest_rules(root)
+        check_dependency_edits(root)
         check_lock(root)
         check_publication_refused(root)
         built = check_builds(root)

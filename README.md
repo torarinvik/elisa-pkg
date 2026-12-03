@@ -252,7 +252,7 @@ Run project commands from the project directory. Where supported, `--manifest-pa
 | --- | --- | --- |
 | Add a registry package | `add json-lite` | Adds the newest stable release that is not yanked as `^VERSION`. Give `--version RANGE` to choose the range yourself. |
 | Add a sibling library | `add my-lib --path ../my-lib` | Adds a local dependency whose manifest name is `my-lib`. Local dependency builds require exactly one library target per dependency. |
-| Use a library only in tests | `"dev-dependencies": {"my-probe": {"path": "../my-probe"}}` in `elisapkg.json` | Locks it with the other dependencies, compiles it into `test` targets, and leaves it out of `bin` and `lib` builds. A package with dev-dependencies cannot be packaged yet. |
+| Use a library only in tests | `add my-probe --path ../my-probe --dev` | Adds it to `dev-dependencies`, locks it with the other dependencies, compiles it into `test` targets, and leaves it out of `bin` and `lib` builds. A package with dev-dependencies cannot be packaged yet. |
 | Review dependency selections | `tree` or `why my-lib` | Draws the locked packages as a tree, each under the packages that declare it, with its source; or explains why a package is present. Registry packages are nested once `fetch` has cached their metadata; until then they are listed under the root as `indirect`. Dev-dependencies are marked `dev`. |
 | See a package's releases | `info json-lite` | Lists the versions in its signed index, newest first, and marks yanked releases and prereleases. It needs no project. |
 | Find newer releases | `outdated` | Lists locked registry packages whose signed index has a newer stable release that is not yanked. It changes nothing; `update NAME` moves to it. |
