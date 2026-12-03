@@ -1,0 +1,110 @@
+# `elisapkg info NAME`: the versions a registry package has published, newest
+# first, with the newest stable release and which versions are yanked. It
+# needs no project and changes nothing.
+include "../../package/model.elisa"
+include "../../package/package_identity.elisa"
+include "../../platform.elisa"
+include "../../registry.elisa"
+include "../../registry/newest_release.elisa"
+include "../../text/bytes.elisa"
+include "../arguments.elisa"
+include "../output.elisa"
+include "../status.elisa"
+include "../messages/problems.elisa"
+
+module InfoCommand:
+    public:
+        # Run `info NAME`.
+        def run(argument_count: i64, slots: cstr&&, options: Model::CommandOptions) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global.Read:
+                package: darray[u8] = ByteText::with_bounded_text([], package_argument(argument_count, slots))
+                if package.count == 0.usize():
+                    CliProblem::invalid_arguments("info", "`info` takes the name of a registry package")
+                elif not PackageIdentity::valid_name(package):
+                    CliProblem::invalid_package_name(package)
+                else:
+                    show(package, options.json)
+
+    private:
+        # The first argument that is neither an option nor an option's value.
+        def package_argument(argument_count: i64, slots: cstr&&) -> cstr can[Unsafe.PointerCast]:
+            for index in 2..<argument_count |found: cstr = ""| -> found:
+                found <- slots[index].cast[cstr] if Platform::c_string_length(found) == 0.usize() and is_positional(slots[index].cast[cstr], slots[index - 1].cast[cstr])
+
+        def is_positional(argument: cstr, previous: cstr) -> bool:
+            Platform::c_string_length(argument) > 0.usize() and argument[0].u8() != 45 and not CliArguments::takes_value(previous) and not Platform::c_string_equal(previous, "--manifest-path")
+
+        def show(package: darray[u8]&, json: bool) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global.Read:
+                listed: mutable NewestRelease::SignedVersions = NewestRelease::SignedVersions{versions: [], yanked_flags: []}
+                status: Registry::ResultCode = NewestRelease::read(package, &listed)
+                if status != Registry::ResultCode.Ok:
+                    CliProblem::registry_index_failure(package, status)
+                elif json:
+                    write_json(package, listed)
+                else:
+                    write_text(package, listed)
+
+        # Where each version line starts, then where the list ends.
+        def line_starts(versions: darray[u8]&) -> darray[usize] can[Memory.Allocate, Abort.Panic]:
+            for index in 0..<versions.count |starts: mutable darray[usize] = [0.usize()]| -> starts:
+                starts.push(index + 1.usize()) if versions[index] == 10
+
+        # Line `line` of `listed`, without its newline.
+        def version_line(listed: NewestRelease::SignedVersions&, starts: darray[usize]&, line: usize) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            ByteText::with_range([], listed.versions, starts[line], starts[line + 1.usize()] - 1.usize())
+
+        def is_yanked(listed: NewestRelease::SignedVersions&, line: usize) -> bool:
+            line < listed.yanked_flags.count and listed.yanked_flags[line] == 1
+
+        def newest(listed: NewestRelease::SignedVersions&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            latest: mutable darray[u8] = []
+            _ = NewestRelease::newest_offered(listed, &latest)
+            latest
+
+        # The newest stable release between `quote` marks, or `missing`.
+        def write_newest(latest: darray[u8], missing: cstr, quote: cstr) -> void can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global.Read:
+                if latest.count == 0.usize():
+                    CliOutput::write_ok(missing)
+                else:
+                    CliOutput::write_ok(quote)
+                    CliOutput::write_bytes(1, latest)
+                    CliOutput::write_ok(quote)
+
+        def write_text(package: darray[u8]&, listed: NewestRelease::SignedVersions&) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global.Read:
+                CliOutput::write_bytes(1, package)
+                CliOutput::write_ok("\nlatest: ")
+                write_newest(newest(listed), "none", "")
+                CliOutput::write_ok("\nversions:\n")
+                for position in 0..<line_count |starts: darray[usize] = line_starts(listed.versions), line_count: usize = starts.count - 1.usize()|:
+                    write_version_line(listed, starts, line_count - 1.usize() - position)
+                CliStatus::success
+
+        # One version, marked when it is yanked or a prerelease.
+        def write_version_line(listed: NewestRelease::SignedVersions&, starts: darray[usize]&, line: usize) -> void can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global.Read:
+                version: darray[u8] = version_line(listed, starts, line)
+                CliOutput::write_ok("  ")
+                CliOutput::write_bytes(1, version)
+                CliOutput::write_ok(" (yanked)\n" if is_yanked(listed, line) else " (prerelease)\n" if NewestRelease::is_prerelease(version) else "\n")
+
+        def write_json(package: darray[u8]&, listed: NewestRelease::SignedVersions&) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global.Read:
+                CliOutput::write_ok("{\"schema-version\":1,\"name\":\"")
+                CliOutput::write_bytes(1, package)
+                CliOutput::write_ok("\",\"latest\":")
+                write_newest(newest(listed), "null", "\"")
+                CliOutput::write_ok(",\"versions\":[")
+                for position in 0..<line_count |starts: darray[usize] = line_starts(listed.versions), line_count: usize = starts.count - 1.usize()|:
+                    CliOutput::write_ok("," if position > 0.usize() else "")
+                    write_version_object(listed, starts, line_count - 1.usize() - position)
+                CliOutput::write_ok("]}\n")
+                CliStatus::success
+
+        def write_version_object(listed: NewestRelease::SignedVersions&, starts: darray[usize]&, line: usize) -> void can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global.Read:
+                CliOutput::write_ok("{\"version\":\"")
+                CliOutput::write_bytes(1, version_line(listed, starts, line))
+                CliOutput::write_ok("\",\"yanked\":true}" if is_yanked(listed, line) else "\",\"yanked\":false}")

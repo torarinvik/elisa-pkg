@@ -152,6 +152,15 @@ selected = {record["name"]: record["version"] for record in json.loads(Path("eli
 assert selected == {"bar": "1.0.0", "foo": "2.0.0"}, selected
 PY
 )
+# `info NAME` needs no project and lists the signed versions, newest first.
+(
+  cd "$REGISTRY_GRAPH_CASE"
+  export ELISAPKG_REGISTRY_DIR="$REGISTRY_GRAPH_ROOT"
+  export ELISAPKG_REGISTRY_TRUST_ROOT="$REGISTRY_GRAPH_KEY"
+  export ELISAPKG_TRUST_STATE="$REGISTRY_GRAPH_CASE/trust/add-app-state"
+  test "$("$BIN" info foo)" = "$(printf 'foo\nlatest: 2.0.0\nversions:\n  2.0.0\n  1.0.0')"
+  test "$("$BIN" info foo --json)" = '{"schema-version":1,"name":"foo","latest":"2.0.0","versions":[{"version":"2.0.0","yanked":false},{"version":"1.0.0","yanked":false}]}'
+)
 (
   cd "$REGISTRY_GRAPH_APP"
   export ELISAPKG_REGISTRY_DIR="$REGISTRY_GRAPH_ROOT"
