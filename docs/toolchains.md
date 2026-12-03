@@ -110,10 +110,12 @@ The compiler revision is a full commit hash. It runs these steps:
    least that new is installed. The newest stable release is the newest major
    that apt.llvm.org's `llvm.sh` packages as a release branch, up to the
    newest release on LLVM's GitHub. `llvm.sh`'s own `CURRENT_LLVM_STABLE` can
-   lag a release. The archive key must have the LLVM project's published
-   fingerprint before apt trusts it. Go 1.27.1 and Z3 5.1.0 are release
-   archives checked against pinned SHA-256 digests, unpacked into the work
-   directory. Without `--provision`, `go` and `z3` must be on `PATH`.
+   lag a release. apt installs the newest build that apt.llvm.org has of that
+   major, which can trail LLVM's newest patch release. The archive key must
+   have the LLVM project's published fingerprint before apt trusts it. Go
+   1.27.4 and Z3 5.4.1 are release archives checked against pinned SHA-256
+   digests, unpacked into the work directory. Without `--provision`, `go` and
+   `z3` must be on `PATH`.
 3. Choose the Stage0 revision, unless `--stage0-revision` names it. See
    [Stage0 revision](#stage0-revision).
 4. Check out both revisions as shallow git repositories.

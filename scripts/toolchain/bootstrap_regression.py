@@ -7,11 +7,13 @@ import hashlib
 import io
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tarfile
 import tempfile
 import zipfile
+from urllib.parse import urlsplit
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -60,10 +62,26 @@ def check_verified_copy(work: Path) -> None:
                                        sha256(b"elisa"), 16), "HTTPS")
 
 
+def check_pinned_releases() -> None:
+    """Both machines pin one Go and one Z3 release, from the publisher, by a full SHA-256."""
+    for releases, host, version_pattern in (
+        (provision.GO_RELEASES, "go.dev", r"go([0-9.]+)\.linux-"),
+        (provision.Z3_RELEASES, "github.com", r"z3-([0-9.]+)-"),
+    ):
+        assert set(releases) == {"x86_64", "aarch64"}
+        versions = {re.match(version_pattern, release.url.rsplit("/", 1)[1]).group(1)
+                    for release in releases.values()}
+        assert len(versions) == 1, f"machines pin different releases: {sorted(versions)}"
+        for release in releases.values():
+            location = urlsplit(release.url)
+            assert (location.scheme, location.hostname) == ("https", host), release.url
+            assert re.fullmatch(r"[0-9a-f]{64}", release.sha256), release.url
+
+
 def check_go_release(work: Path) -> None:
     archive = work / "go.tar.gz"
     digest = write_tar(archive, [(tar_member("go/bin/go", 0o755), b"#!/bin/sh\n"),
-                                 (tar_member("go/VERSION"), b"go1.27.1\n")])
+                                 (tar_member("go/VERSION"), b"go1.27.4\n")])
     tools = work / "go-tools"
     tools.mkdir()
     provision.install_go(provision.Release(str(archive), digest), tools)
@@ -84,8 +102,8 @@ def check_go_release(work: Path) -> None:
 def check_z3_release(work: Path) -> None:
     archive = work / "z3.zip"
     with zipfile.ZipFile(archive, "w") as bundle:
-        bundle.writestr("z3-5.1.0-x64-glibc-2.39/bin/z3", b"\x7fELF")
-        bundle.writestr("z3-5.1.0-x64-glibc-2.39/bin/libz3.so", b"\x7fELF")
+        bundle.writestr("z3-5.4.1-x64-glibc-2.39/bin/z3", b"\x7fELF")
+        bundle.writestr("z3-5.4.1-x64-glibc-2.39/bin/libz3.so", b"\x7fELF")
     tools = work / "z3-tools"
     tools.mkdir()
     provision.install_z3(provision.Release(str(archive), sha256(archive.read_bytes())), tools)
@@ -93,7 +111,7 @@ def check_z3_release(work: Path) -> None:
     assert (tools / "bin/z3").stat().st_mode & 0o777 == 0o755
     empty = work / "empty.zip"
     with zipfile.ZipFile(empty, "w") as bundle:
-        bundle.writestr("z3-5.1.0/include/z3.h", b"")
+        bundle.writestr("z3-5.4.1/include/z3.h", b"")
     expect_error(lambda: provision.install_z3(
         provision.Release(str(empty), sha256(empty.read_bytes())), work), "no single")
 
@@ -178,6 +196,7 @@ def main() -> int:
     with tempfile.TemporaryDirectory(prefix="elisa-bootstrap-regression-") as raw:
         work = Path(raw)
         check_verified_copy(work)
+        check_pinned_releases()
         check_go_release(work)
         check_z3_release(work)
         check_checkout(work)

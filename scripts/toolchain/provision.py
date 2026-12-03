@@ -33,26 +33,27 @@ class Release:
     sha256: str
 
 
-# The versions the compiler's tools/remote/setup_host.sh installs, with the
-# digests that go.dev/dl and the Z3 GitHub release publish.
+# The newest Go and Z3 releases, with the digests that go.dev/dl and the Z3
+# GitHub release publish. Every host builds with the same Go and Z3, so
+# update both machines' archives together.
 GO_RELEASES = {
     "x86_64": Release(
-        "https://go.dev/dl/go1.27.1.linux-amd64.tar.gz",
-        "63d339f0da5ab53635a56f2490a7984dfe12dfcff22ad749f63edaf590168445",
+        "https://go.dev/dl/go1.27.4.linux-amd64.tar.gz",
+        "7226736c2339719cda28fbf3a54d71aa63bcefe376e98cef00034268dab24840",
     ),
     "aarch64": Release(
-        "https://go.dev/dl/go1.27.1.linux-arm64.tar.gz",
-        "3450b45a3f9ee8568792736a5c5e70a1f2e9b36c35a8f74958c03e51d7d92bec",
+        "https://go.dev/dl/go1.27.4.linux-arm64.tar.gz",
+        "3392582988a273a87ab5043ee1b2c9c17a2c3c00580bf9326c47a2e0aaaeac92",
     ),
 }
 Z3_RELEASES = {
     "x86_64": Release(
-        "https://github.com/Z3Prover/z3/releases/download/z3-5.1.0/z3-5.1.0-x64-glibc-2.39.zip",
-        "f47be8d27d3230e823bf1eeede2fe0abaca55bb78d0b59974370e6689a92284a",
+        "https://github.com/Z3Prover/z3/releases/download/z3-5.4.1/z3-5.4.1-x64-glibc-2.39.zip",
+        "b548bac48ef2452b4e09ea2945cf4b011d5f43fcf39e4799df268ee7e0769d85",
     ),
     "aarch64": Release(
-        "https://github.com/Z3Prover/z3/releases/download/z3-5.1.0/z3-5.1.0-arm64-glibc-2.38.zip",
-        "2832cfd43c6862fbaf78834b5f1e35d031b4a87e85456b696c1c6f609cd5609e",
+        "https://github.com/Z3Prover/z3/releases/download/z3-5.4.1/z3-5.4.1-arm64-glibc-2.38.zip",
+        "9e8f781f15a423ede5bd491b665966dbb607d9f9c4f9f9b502116f271d1b050f",
     ),
 }
 
