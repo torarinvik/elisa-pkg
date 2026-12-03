@@ -1,0 +1,99 @@
+name: Linux x64 CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  # The same compiler and core revisions as the macOS workflow.
+  ELISA_COMPILER_SHA: a0fe756c11064d88d1f7f402ef9b1e38866d9f09
+  ELISA_CORE_SHA: ffb9ba3661e4aa734cd780089b8d5cc036379522
+
+concurrency:
+  group: linux-x64-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Linux bootstrap and required sandbox tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    env:
+      ELISAPKG_REQUIRE_SANDBOX_TESTS: "1"
+
+    steps:
+      - name: Check out elisapkg
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+        with:
+          persist-credentials: false
+
+      - name: Verify source policy and compiler timeout
+        run: |
+          python3 scripts/check_source_layout.py
+          python3 scripts/ffi_boundary_test.py
+          python3 scripts/compiler_rebuild_timeout_regression.py
+
+      - name: Report the kernel's security modules
+        run: |
+          uname -a
+          cat /sys/kernel/security/lsm || true
+
+      # `bootstrap --provision` installs LLVM from apt.llvm.org after checking
+      # the archive key's fingerprint, unpacks Go and Z3 releases checked
+      # against pinned SHA-256 digests, builds Stage0 and seeds Stage1 from
+      # the pinned revisions, and builds elisapkg against the seeded compiler.
+      - name: Bootstrap the toolchain from pinned sources
+        shell: bash
+        run: |
+          set -euo pipefail
+          printf 'ELISA_BOOTSTRAP_WORK=%s\n' "$RUNNER_TEMP/elisa-bootstrap" >> "$GITHUB_ENV"
+          python3 scripts/install-toolchain.py bootstrap --provision \
+            --compiler-revision "$ELISA_COMPILER_SHA" \
+            --stage0-revision "$ELISA_CORE_SHA" \
+            --work "$RUNNER_TEMP/elisa-bootstrap" \
+            --prefix "$RUNNER_TEMP/elisa-prefix"
+
+      # Later steps use the environment the bootstrap built elisapkg with:
+      # the provisioned tools on PATH, LLVM's clang, and the compiler snapshot.
+      - name: Export the bootstrap build environment
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - "$ELISA_BOOTSTRAP_WORK" <<'PY'
+          import os
+          import sys
+          from pathlib import Path
+
+          sys.path.insert(0, "scripts")
+          from toolchain import provision, source_build
+
+          work = Path(sys.argv[1])
+          environment = source_build.build_environment(provision.host_tools(work, None, False), work)
+          environment["ELISA_COMPILER_ROOT"] = str(source_build.snapshot_directory(work))
+          search_path = environment.pop("PATH").split(os.pathsep)
+          with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as exported:
+              for name, value in sorted(environment.items()):
+                  if "\n" in value:
+                      raise SystemExit(f"{name} spans lines")
+                  exported.write(f"{name}={value}\n")
+          with open(os.environ["GITHUB_PATH"], "a", encoding="utf-8") as exported:
+              for entry in reversed(search_path):
+                  exported.write(f"{entry}\n")
+          for name, value in sorted(environment.items()):
+              print(f"{name}={value}")
+          PY
+
+      - name: Check strict never-leak lint
+        env:
+          ELISA_ALLOW_STALE_STAGE1: "0"
+        run: make lint
+
+      - name: Run package-manager build and full regression suite
+        env:
+          ELISA_ALLOW_STALE_STAGE1: "0"
+        run: ./scripts/test.sh
