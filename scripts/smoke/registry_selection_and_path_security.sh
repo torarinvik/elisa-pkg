@@ -120,6 +120,17 @@ selected = {record["name"]: record["version"] for record in lock["packages"]}
 if selected != {"bar": "1.0.0", "foo": "1.0.0"}:
     raise SystemExit(f"initial dependency graph was not locked: {selected!r}")
 PY
+# `outdated` reports the newer foo release without touching the lock.
+(
+  cd "$REGISTRY_GRAPH_APP"
+  export ELISAPKG_REGISTRY_DIR="$REGISTRY_GRAPH_ROOT"
+  export ELISAPKG_REGISTRY_TRUST_ROOT="$REGISTRY_GRAPH_KEY"
+  export ELISAPKG_TRUST_STATE="$REGISTRY_GRAPH_STATE"
+  lock_before="$(cat elisapkg.lock)"
+  test "$("$BIN" outdated)" = "foo 1.0.0 -> 2.0.0"
+  test "$("$BIN" outdated --json)" = '{"schema-version":1,"outdated":[{"name":"foo","locked":"1.0.0","latest":"2.0.0"}]}'
+  test "$(cat elisapkg.lock)" = "$lock_before"
+)
 (
   cd "$REGISTRY_GRAPH_APP"
   export ELISAPKG_REGISTRY_DIR="$REGISTRY_GRAPH_ROOT"

@@ -18,7 +18,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 BIN = ROOT / 'build/elisapkg'
 COMMANDS = ['init', 'check-manifest', 'add', 'remove', 'update', 'resolve', 'tree', 'why',
-            'metadata', 'build', 'run', 'test', 'clean', 'fetch', 'cache', 'package', 'publish',
+            'outdated', 'metadata', 'build', 'run', 'test', 'clean', 'fetch', 'cache', 'package', 'publish',
             'install', 'uninstall', 'toolchain', 'agent', 'doctor', 'completions', 'help']
 
 # (arguments, expected exit status), run in a fresh project named `app`.
@@ -35,6 +35,7 @@ FAILURES = [
     (['why'], 2), (['why', 'INVALID'], 2), (['why', 'foo'], 3), (['why', 'app'], 3),
     (['metadata'], 2), (['check-manifest', 'extra'], 2), (['resolve', 'extra'], 2),
     (['resolve', '--list'], 2), (['tree', '--bin', 'app'], 2),
+    (['outdated', 'extra'], 2), (['outdated'], 3),
     (['build', 'extra'], 2), (['build', '--bin'], 2), (['build', '--profile'], 2),
     (['build', '--profile', 'fast'], 2), (['build', '--bin', 'a', '--bin', 'b'], 2),
     (['build', '--version'], 2), (['build', '--color', 'purple'], 2), (['build', '--', 'x'], 2),

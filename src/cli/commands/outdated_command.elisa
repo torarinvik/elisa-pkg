@@ -1,0 +1,163 @@
+# `elisapkg outdated`: list the locked registry packages that have a newer
+# stable release in the registry. Yanked releases and prereleases are never
+# offered, and nothing is written.
+include "../../json.elisa"
+include "../../package/model.elisa"
+include "../../platform.elisa"
+include "../../project/files.elisa"
+include "../../project/lock_validation.elisa"
+include "../../project/manifest.elisa"
+include "../../registry.elisa"
+include "../../resolution/semver.elisa"
+include "../../text/bytes.elisa"
+include "../output.elisa"
+include "../project_context.elisa"
+include "../status.elisa"
+include "../messages/problems.elisa"
+
+module OutdatedCommand:
+    public:
+        # Run `outdated` in the project at `start`.
+        def run(start: darray[u8]&, options: Model::CommandOptions) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global.Read:
+                return CliProblem::missing_manifest(CliStatus::resolution_failed) if not ProjectContext::manifest_exists()
+                raw: mutable darray[u8] = []
+                package_name: mutable darray[u8] = []
+                package_version: mutable darray[u8] = []
+                lock: mutable darray[u8] = []
+                if not ProjectFiles::read_project_document("elisapkg.json", &raw) or not ProjectManifest::validate(raw, &package_name, &package_version):
+                    CliProblem::invalid_manifest(CliStatus::resolution_failed)
+                elif not ProjectFiles::c_string_file_exists("elisapkg.lock") or not ProjectFiles::read_project_document("elisapkg.lock", &lock) or not LockValidation::matches_manifest(raw, lock, package_name, package_version, start):
+                    CliOutput::write_error("error: elisapkg.lock is missing or does not match elisapkg.json; run `elisapkg resolve`\n")
+                    CliStatus::resolution_failed
+                else:
+                    report_upgrades(lock, options.json)
+
+    private:
+        # A locked registry package and the newest stable release it could take.
+        struct Upgrade:
+            name: darray[u8]
+            locked: darray[u8]
+            latest: darray[u8]
+
+        # What checking the lock found: the packages with a newer release,
+        # how many registry packages were checked, and the first failure.
+        struct Survey:
+            upgrades: mutable darray[Upgrade]
+            checked: mutable usize
+            failed_package: mutable darray[u8]
+            failure: mutable Registry::ResultCode
+
+        def report_upgrades(lock: darray[u8]&, json: bool) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global.Read:
+                survey: Survey = survey_lock(lock)
+                if survey.failure != Registry::ResultCode.Ok:
+                    report_failure(survey.failed_package, survey.failure)
+                elif json:
+                    write_json(survey.upgrades)
+                else:
+                    write_text(survey)
+
+        # Check every registry record of the lock against its signed index,
+        # stopping at the first index that cannot be read.
+        def survey_lock(lock: darray[u8]&) -> Survey can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            for index in 0..<lock.count |survey: mutable Survey = Survey{upgrades: [], checked: 0.usize(), failed_package: [], failure: Registry::ResultCode.Ok}| -> survey:
+                continue if survey.failure != Registry::ResultCode.Ok or lock[index] != 123
+                package_name: mutable darray[u8] = []
+                locked: mutable darray[u8] = []
+                continue if not registry_record(lock, index, &package_name, &locked)
+                latest: mutable darray[u8] = []
+                status: Registry::ResultCode = latest_release(package_name, &latest)
+                if status != Registry::ResultCode.Ok:
+                    survey.failed_package <- package_name
+                    survey.failure <- status
+                else:
+                    survey.checked <- survey.checked + 1.usize()
+                    survey.upgrades.push(Upgrade{name: package_name, locked: locked, latest: latest}) if latest.count > 0.usize() and SemVer::compare_text(latest, locked) == 1
+
+        # Whether the object at `record_start` is a locked registry package,
+        # reading its name and version when it is.
+        def registry_record(lock: darray[u8]&, record_start: usize, package_name: mutable darray[u8]&, locked: mutable darray[u8]&) -> bool can[Memory.Allocate, Abort.Panic]:
+            record_end: usize = Json::object_end(lock, record_start)
+            source_start: mutable usize = 0.usize()
+            source_end: mutable usize = 0.usize()
+            record_end > record_start and Json::object_string_value(lock, record_start, record_end, "name", package_name) and Json::object_string_value(lock, record_start, record_end, "version", locked) and Json::object_value_span(lock, record_start, record_end, "source", &source_start, &source_end) and Json::object_string_equals_text(lock, source_start, source_end, "type", "registry")
+
+        # The newest stable release of `package` that is not yanked, or empty
+        # when it has none.
+        def latest_release(package: darray[u8]&, latest: mutable darray[u8]&) -> Registry::ResultCode can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            listed: mutable SignedVersions = SignedVersions{versions: [], yanked_flags: []}
+            status: Registry::ResultCode = read_signed_versions(package, &listed)
+            status if status != Registry::ResultCode.Ok else newest_offered(listed, latest)
+
+        # The version lines of a signed index and one yanked flag per line.
+        struct SignedVersions:
+            versions: mutable darray[u8]
+            yanked_flags: mutable darray[u8]
+
+        # Read the signed index of `package`; its evidence is not needed here.
+        def read_signed_versions(package: darray[u8]&, listed: mutable SignedVersions&) -> Registry::ResultCode can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            generation: mutable u64 = 0
+            snapshot_digest: mutable darray[u8] = []
+            identity: mutable darray[u8] = []
+            Registry::read_index_with_yanked(package, &listed.versions, &listed.yanked_flags, &generation, &snapshot_digest, &identity)
+
+        # Keep in `latest` the newest offered line of `listed`. Each line ends
+        # at a newline and has one yanked flag.
+        def newest_offered(listed: SignedVersions&, latest: mutable darray[u8]&) -> Registry::ResultCode can[Memory.Allocate, Abort.Panic]:
+            for index in 0..<listed.versions.count |latest, line_start: usize = 0.usize(), line: usize = 0.usize()|:
+                continue if listed.versions[index] != 10
+                keep_if_newer(ByteText::with_range([], listed.versions, line_start, index), line < listed.yanked_flags.count and listed.yanked_flags[line] == 0, latest)
+                line_start <- index + 1.usize()
+                line <- line + 1.usize()
+            Registry::ResultCode.Ok
+
+        # Replace `latest` with `candidate` when it is a newer stable release
+        # that is not yanked.
+        def keep_if_newer(candidate: darray[u8], not_yanked: bool, latest: mutable darray[u8]&) -> void can[Memory.Allocate, Abort.Panic]:
+            ByteText::replace(latest, candidate) if not_yanked and not is_prerelease(candidate) and (latest.count == 0.usize() or SemVer::compare_text(candidate, latest) == 1)
+
+        # Whether `version` carries a prerelease part, such as `2.0.0-beta.1`.
+        def is_prerelease(version: darray[u8]&) -> bool:
+            for index in 0..<version.count |found: bool = false| -> found:
+                found <- true if version[index] == 45
+
+        def report_failure(package: darray[u8]&, failure: Registry::ResultCode) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global.Read:
+                CliOutput::write_error("error: cannot read the registry index for `")
+                CliOutput::write_bytes(2, package)
+                CliOutput::write_error("`: ")
+                CliOutput::write_error(Registry::result_message(failure))
+                CliOutput::write_error("\n")
+                CliStatus::security_failed if Registry::is_security_failure(failure) else CliStatus::resolution_failed
+
+        # One line per package with a newer release, or a line saying none has.
+        def write_text(survey: Survey&) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global.Read:
+                for index in 0..<survey.upgrades.count:
+                    CliOutput::write_bytes(1, survey.upgrades[index].name)
+                    CliOutput::write_ok(" ")
+                    CliOutput::write_bytes(1, survey.upgrades[index].locked)
+                    CliOutput::write_ok(" -> ")
+                    CliOutput::write_bytes(1, survey.upgrades[index].latest)
+                    CliOutput::write_ok("\n")
+                if survey.checked == 0.usize():
+                    CliOutput::write_ok("no registry packages are locked\n")
+                elif survey.upgrades.count == 0.usize():
+                    CliOutput::write_ok("all locked registry packages are up to date\n")
+                CliStatus::success
+
+        def write_json(upgrades: darray[Upgrade]&) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global.Read:
+                CliOutput::write_ok("{\"schema-version\":1,\"outdated\":[")
+                for index in 0..<upgrades.count:
+                    CliOutput::write_ok("," if index > 0.usize() else "")
+                    CliOutput::write_ok("{\"name\":\"")
+                    CliOutput::write_bytes(1, upgrades[index].name)
+                    CliOutput::write_ok("\",\"locked\":\"")
+                    CliOutput::write_bytes(1, upgrades[index].locked)
+                    CliOutput::write_ok("\",\"latest\":\"")
+                    CliOutput::write_bytes(1, upgrades[index].latest)
+                    CliOutput::write_ok("\"}")
+                CliOutput::write_ok("]}\n")
+                CliStatus::success

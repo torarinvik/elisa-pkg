@@ -54,7 +54,7 @@ orchestration short and delegates each phase to a focused module:
 | `ResolutionCommand` | Resolves, edits, and presents dependency locks |
 | `LocalInstallCommand` | Publishes and removes verified local installations under a per-prefix lock |
 | `MaintenanceCommand`, `ProgramCommand` | Cleans outputs, verifies the package cache, and runs built programs |
-| `InitCommand`, `PackageCommand`, `InstallCommand`, `ToolchainCommand` (`src/cli/commands/`) | Creates a package scaffold, lists or writes the package archive and validates a publish dry run, installs the built binary target locally, and links, lists, selects, and unlinks toolchains |
+| `InitCommand`, `PackageCommand`, `InstallCommand`, `OutdatedCommand`, `ToolchainCommand` (`src/cli/commands/`) | Creates a package scaffold, lists or writes the package archive and validates a publish dry run, installs the built binary target locally, lists locked registry packages that have newer releases, and links, lists, selects, and unlinks toolchains |
 
 Command modules read the argument vector as an immutable `cstr&&`. Only the
 child-process argument vectors handed to `execvp` are writable.
