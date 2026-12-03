@@ -23,17 +23,7 @@ static if ELISA_TARGET_OS_WINDOWS:
                 return WindowsErrors::fail_with_last_error() if windows_file_information(handle, (&information[0]).cast[mutable void&]) == 0
                 access: mutable WindowsFileAccess = WindowsFileAccess{owner: WindowsOwnerKind.Other, foreign_write: WindowsForeignWrite.Modify}
                 return WindowsErrors::fail(WindowsErrors::ACCESS_DENIED) if not WindowsFileSecurity::file_access(handle, &access)
-                bytes: mutable u8& = status.cast[mutable u8&]
-                for index in 0..<STATUS_BYTES |bytes|:
-                    bytes[index] <- 0
-                write_u32(bytes, 0, information[7])
-                write_u32(bytes, 8, information[12])
-                write_u32(bytes, 12, information[11])
-                mode: u32 = file_type(handle, information[0]) | permissions(access.foreign_write)
-                bytes[16] <- (mode & 255).u8()
-                bytes[17] <- (mode >> 8).u8()
-                write_u32(bytes, 24, owner_identifier(access.owner))
-                0
+                write_status((status.cast[mutable u8&]), handle, information, access)
 
         private:
             const STATUS_BYTES: usize = 144
@@ -41,6 +31,18 @@ static if ELISA_TARGET_OS_WINDOWS:
             const SYMBOLIC_LINK_MODE: u32 = 40960
             const DIRECTORY_MODE: u32 = 16384
             const REGULAR_MODE: u32 = 32768
+
+            # Write the stat buffer at `bytes` from the file information and
+            # access of the object open at `handle`.
+            def write_status(bytes: mutable u8&, handle: usize, information: darray[u32]&, access: WindowsFileAccess) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+                for index in 0..<STATUS_BYTES |bytes|:
+                    bytes[index] <- 0
+                write_u32(bytes, 0, information[7])
+                write_u32(bytes, 8, information[12])
+                write_u32(bytes, 12, information[11])
+                write_u16(bytes, 16, file_type(handle, information[0]) | permissions(access.foreign_write))
+                write_u32(bytes, 24, owner_identifier(access.owner))
+                0
 
             def file_type(handle: usize, attributes: u32) -> u32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
                 return SYMBOLIC_LINK_MODE if WindowsDescriptors::is_link(handle)
@@ -61,6 +63,10 @@ static if ELISA_TARGET_OS_WINDOWS:
                     WindowsOwnerKind.System: ROOT_IDENTIFIER
                     WindowsOwnerKind.Other: NOBODY_IDENTIFIER
 
+            def write_u16(bytes: mutable u8&, offset: usize, value: u32) -> void:
+                for index in 0..<2.usize() |bytes|:
+                    bytes[offset + index] <- ((value >> (index * 8).u32()) & 255).u8()
+
             def write_u32(bytes: mutable u8&, offset: usize, value: u32) -> void:
                 for index in 0..<4.usize() |bytes|:
                     bytes[offset + index] <- ((value >> (index * 8).u32()) & 255).u8()
@@ -72,18 +78,17 @@ static if ELISA_TARGET_OS_WINDOWS:
 
     # Always without following a final symbolic link when AT_SYMLINK_NOFOLLOW (0x100) is set.
     def native_fstatat(directory: i64, path: cstr, stat: mutable void&, flags: i64) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
-        options: u32 = WindowsOpen::NO_FOLLOW if (flags & 0x100) != 0 else 0
-        handle: usize = WindowsHandlePaths::open_at(directory, path, WindowsOpenRequest{access: WindowsOpen::BASE_ACCESS, disposition: WindowsOpen::OPEN_EXISTING, options: options})
+        handle: usize =
+            options: u32 = WindowsOpen::NO_FOLLOW if (flags & 0x100) != 0 else 0
+            WindowsHandlePaths::open_at(directory, path, WindowsOpenRequest{access: WindowsOpen::BASE_ACCESS, disposition: WindowsOpen::OPEN_EXISTING, options: options})
         return -1 if handle == 0.usize()
-        result: i32 = WindowsStatus::fill(handle, stat)
-        _ = windows_close_handle(handle)
-        result
+        result_after_closing(handle, WindowsStatus::fill(handle, stat))
 
     # R_OK (4), W_OK (2) and X_OK (1) as the access an open of the file must be granted.
     def native_faccessat(directory: i32, path: cstr, mode: i32, flags: i32) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
-        access: u32 = 0x00100000 + (0x1 if (mode & 4) != 0 else 0) + (0x2 if (mode & 2) != 0 else 0) + (0x20 if (mode & 1) != 0 else 0)
-        options: u32 = WindowsOpen::NO_FOLLOW if (flags & 0x100) != 0 else 0
-        handle: usize = WindowsHandlePaths::open_at(directory.i64(), path, WindowsOpenRequest{access: access, disposition: WindowsOpen::OPEN_EXISTING, options: options})
+        handle: usize =
+            access: u32 = 0x00100000 + (0x1 if (mode & 4) != 0 else 0) + (0x2 if (mode & 2) != 0 else 0) + (0x20 if (mode & 1) != 0 else 0)
+            options: u32 = WindowsOpen::NO_FOLLOW if (flags & 0x100) != 0 else 0
+            WindowsHandlePaths::open_at(directory.i64(), path, WindowsOpenRequest{access: access, disposition: WindowsOpen::OPEN_EXISTING, options: options})
         return -1 if handle == 0.usize()
-        _ = windows_close_handle(handle)
-        0
+        result_after_closing(handle, 0)
