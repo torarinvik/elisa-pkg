@@ -59,6 +59,22 @@ EOF
   "$BIN" test --test checks >/dev/null
   test -x .elisapkg/build/checks
   "$BIN" run --bin tool -- >/dev/null
+  # Without a target option, build makes every bin and lib target, as
+  # `cargo build` does; --all-targets adds the test targets.
+  rm -rf .elisapkg/build
+  "$BIN" build >/dev/null
+  test -x .elisapkg/build/app
+  test -x .elisapkg/build/tool
+  test -f .elisapkg/build/util.o
+  test ! -e .elisapkg/build/checks
+  "$BIN" build --all-targets >/dev/null
+  test -x .elisapkg/build/checks
+  if "$BIN" build --all-targets --bin tool >/dev/null 2>&1; then
+    echo "--all-targets was accepted with a named target" >&2
+    exit 1
+  else
+    test "$?" -eq 2
+  fi
   if "$BIN" build --bin missing >/dev/null 2>&1; then
     echo "unknown named target was accepted" >&2
     exit 1

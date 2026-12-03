@@ -258,6 +258,7 @@ Run project commands from the project directory. Where supported, `--manifest-pa
 | Check a committed lockfile | `resolve --frozen` | Verifies the lockfile without rewriting it. |
 | Verify locked dependencies | `fetch --locked` | Checks local sources and verifies signed releases from the configured file-backed registry. Use `fetch --offline` to check cached registry releases. |
 | Inspect normalized metadata | `metadata --json` | Prints machine-readable package metadata. |
+| Build everything | `build`, or `build --all-targets` to include tests | Builds every `bin` and `lib` target in manifest order, stopping at the first failure. Name one target with `--bin`, `--lib` or `--test`. |
 | Build a release binary | `build --bin app --profile release` | Places the binary under `.elisapkg/build/release/`. |
 | Run a test target | `test --test app-tests` | Builds and runs a test target you have declared in the manifest. |
 | Install a local binary | `install --local --bin app` | Installs under `$HOME/.elisapkg/bin` by default. The destination uses the package name. |
