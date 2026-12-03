@@ -1,0 +1,246 @@
+name: Windows x64 CI
+
+# Stage1 compiles itself for Windows on another machine, and Windows links the
+# result (the compiler's docs/development/windows.md). So a Linux job seeds
+# Stage1 from source and cross-compiles the compiler and its runtime for
+# x86_64-w64-windows-gnu; the Windows job links them in MSYS2's CLANG64
+# environment, builds elisapkg and runs scripts/windows_smoke.sh.
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  # Windows support arrived in the compiler after the revision the macOS
+  # workflow pins, so this workflow pins a newer compiler and the Elisa-core
+  # revision its Stage0 seed was built from.
+  ELISA_COMPILER_SHA: afbe9e0dcd0c2999d82842eea5da3793a8e3215e
+  ELISA_CORE_SHA: 9433d7118f3899f515fbcd883b662c51b3ab56dd
+  WINDOWS_TRIPLE: x86_64-w64-windows-gnu
+
+concurrency:
+  group: windows-x64-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  cross-compile:
+    name: Cross-compile the Stage1 compiler for Windows
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    env:
+      GOFLAGS: -mod=readonly
+
+    steps:
+      - name: Check out elisapkg
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+        with:
+          persist-credentials: false
+
+      - name: Select newest stable Go toolchain
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: stable
+          check-latest: true
+          cache: false
+
+      # The toolchain installer's provisioning: LLVM from apt.llvm.org after
+      # checking the archive key's fingerprint, and the Z3 release checked
+      # against its pinned SHA-256 digest.
+      - name: Install and verify LLVM and Z3
+        shell: bash
+        run: |
+          set -euo pipefail
+          tools="$RUNNER_TEMP/elisapkg-tools"
+          mkdir -p "$tools"
+          python3 - "$tools" <<'PY'
+          import sys
+          from pathlib import Path
+
+          sys.path.insert(0, "scripts")
+          from toolchain import llvm, provision
+
+          llvm.provision_llvm(None)
+          provision.install_z3(provision.Z3_RELEASES[provision.machine()], Path(sys.argv[1]))
+          PY
+          llvm_config="$(ls -d /usr/lib/llvm-*/bin/llvm-config | sort -V | tail -n 1)"
+          llvm_bin="$("$llvm_config" --bindir)"
+          printf 'LLVM_CONFIG=%s\n' "$llvm_config" >> "$GITHUB_ENV"
+          printf 'ELISA_CLANG=%s\n' "$llvm_bin/clang" >> "$GITHUB_ENV"
+          printf 'ELISA_LLVM_BIN_DIR=%s\n' "$llvm_bin" >> "$GITHUB_ENV"
+          printf '%s\n' "$tools/bin" >> "$GITHUB_PATH"
+
+      # cgo calls `gcc` and `g++`, and GCC rejects the clang-only flags some
+      # Stage0 packages use, so those names run LLVM's clang here.
+      - name: Make the C compiler names run LLVM's clang
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo ln -sf "$ELISA_LLVM_BIN_DIR/clang" /usr/local/bin/gcc
+          sudo ln -sf "$ELISA_LLVM_BIN_DIR/clang" /usr/local/bin/cc
+          sudo ln -sf "$ELISA_LLVM_BIN_DIR/clang++" /usr/local/bin/g++
+          sudo ln -sf "$ELISA_LLVM_BIN_DIR/clang++" /usr/local/bin/c++
+
+      - name: Fetch pinned Elisa compiler and core sources
+        shell: bash
+        run: |
+          set -euo pipefail
+          toolchain_root="$RUNNER_TEMP/elisapkg-toolchain"
+          mkdir -p "$toolchain_root"
+          printf 'ELISA_COMPILER_ROOT=%s\n' "$toolchain_root/Elisa-compiler" >> "$GITHUB_ENV"
+          printf 'ELISA_CORE=%s\n' "$toolchain_root/Elisa-core" >> "$GITHUB_ENV"
+          printf 'ELISACORE_BIN=%s\n' "$toolchain_root/Elisa-core/compiler/bin/elisac" >> "$GITHUB_ENV"
+          for repository in Elisa-compiler Elisa-core; do
+            case "$repository" in
+              Elisa-compiler) revision="$ELISA_COMPILER_SHA" ;;
+              Elisa-core) revision="$ELISA_CORE_SHA" ;;
+            esac
+            checkout="$toolchain_root/$repository"
+            git init --quiet "$checkout"
+            git -C "$checkout" remote add origin "https://github.com/torarinvik/$repository.git"
+            git -C "$checkout" fetch --no-tags --depth=1 origin "$revision"
+            git -C "$checkout" checkout --quiet --detach FETCH_HEAD
+            test "$(git -C "$checkout" rev-parse HEAD)" = "$revision"
+          done
+
+      # The Stage0 receipt records GOTOOLCHAIN as `auto`.
+      - name: Record selected Go toolchain
+        shell: bash
+        run: printf 'GOTOOLCHAIN=auto\n' >> "$GITHUB_ENV"
+
+      - name: Build stage0 compiler
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 scripts/compiler_rebuild_timeout.py --limit-seconds 600 -- \
+            make -C "$ELISA_CORE/compiler" build ELISA_STAGE0_TIMEOUT_SCRIPT="$PWD/scripts/stage0_rebuild_hook.py"
+
+      - name: Seed stage1 compiler
+        shell: bash
+        run: |
+          set -euo pipefail
+          cache_root="$RUNNER_TEMP/elisapkg-fresh-compiler-caches"
+          mkdir -p "$cache_root/smt"
+          chmod 700 "$cache_root" "$cache_root/smt"
+          export ELISACORE_SMT_CACHE_DIR="$cache_root/smt"
+          export ELISACORE_RETAINED_SERVER=
+          python3 scripts/compiler_rebuild_timeout.py --limit-seconds 3600 --resume-status 75 -- \
+            "$ELISA_COMPILER_ROOT/scripts/elisac_stage1.sh" --seed
+
+      - name: Compile the compiler and runtime for Windows
+        shell: bash
+        run: |
+          set -euo pipefail
+          output="$RUNNER_TEMP/windows-objects"
+          mkdir -p "$output"
+          cd "$ELISA_COMPILER_ROOT"
+          scripts/elisac_stage1.sh -target-triple "$WINDOWS_TRIPLE" -emit obj -O2 \
+            -o "$output/elisac-stage1-windows.o" src/driver/elisac.elisa
+          ELISA_STAGE1_RUNTIME_STD=1 ELISACORE_FORCE_CONTRACTS=1 scripts/elisac_stage1.sh \
+            -target-triple "$WINDOWS_TRIPLE" -emit obj -O2 \
+            -o "$output/runtime-windows.o" elisacore_std/elisacore_runtime.elisa
+          ls -l "$output"
+
+      # elisapkg's own Windows code paths must compile before the Windows job
+      # spends time linking the compiler.
+      - name: Compile elisapkg for Windows
+        shell: bash
+        run: |
+          set -euo pipefail
+          "$ELISA_COMPILER_ROOT/scripts/elisac_stage1.sh" -target-triple "$WINDOWS_TRIPLE" -emit obj \
+            -o "$RUNNER_TEMP/elisapkg-windows.o" src/main.elisa
+
+      - name: Upload the Windows objects
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: stage1-windows-objects
+          path: ${{ runner.temp }}/windows-objects
+          retention-days: 3
+          if-no-files-found: error
+
+  smoke:
+    name: Windows build and smoke test
+    needs: cross-compile
+    runs-on: windows-latest
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: msys2 {0}
+
+    steps:
+      # Some generated compiler sources have long names.
+      - name: Enable long paths in Git
+        shell: pwsh
+        run: git config --global core.longpaths true
+
+      - name: Check out elisapkg
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+        with:
+          persist-credentials: false
+
+      - name: Install the MSYS2 CLANG64 toolchain
+        uses: msys2/setup-msys2@3c51bf698df1e37b2261f53cb67797b97761185c # v2.34.0
+        with:
+          msystem: CLANG64
+          update: true
+          install: >-
+            git
+            make
+            python
+            mingw-w64-clang-x86_64-clang
+            mingw-w64-clang-x86_64-lld
+            mingw-w64-clang-x86_64-llvm
+            mingw-w64-clang-x86_64-z3
+
+      - name: Fetch the pinned compiler sources
+        run: |
+          set -euo pipefail
+          compiler_root="$(cygpath -u "$RUNNER_TEMP")/Elisa-compiler"
+          printf 'ELISA_COMPILER_ROOT=%s\n' "$(cygpath -w "$compiler_root")" >> "$GITHUB_ENV"
+          git -c core.longpaths=true init --quiet "$compiler_root"
+          git -C "$compiler_root" config core.longpaths true
+          git -C "$compiler_root" remote add origin https://github.com/torarinvik/Elisa-compiler.git
+          git -C "$compiler_root" fetch --no-tags --depth=1 origin "$ELISA_COMPILER_SHA"
+          git -C "$compiler_root" checkout --quiet --detach FETCH_HEAD
+          test "$(git -C "$compiler_root" rev-parse HEAD)" = "$ELISA_COMPILER_SHA"
+
+      - name: Download the Windows objects
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: stage1-windows-objects
+          path: ${{ runner.temp }}/windows-objects
+
+      - name: Link the Stage1 compiler
+        run: |
+          set -euo pipefail
+          objects="$(cygpath -u "$RUNNER_TEMP")/windows-objects"
+          cd "$(cygpath -u "$ELISA_COMPILER_ROOT")"
+          scripts/link_windows_stage1.sh "$objects/elisac-stage1-windows.o" "$objects/runtime-windows.o"
+          bin/elisac-stage1.exe -emit exe -o "$objects/hello.exe" examples/hello.elisa
+          "$objects/hello.exe"
+
+      # A compiler linked on Windows has no seed record, so the wrapper is
+      # told to accept it.
+      - name: Build elisapkg
+        env:
+          ELISA_ALLOW_STALE_STAGE1: "1"
+        run: |
+          set -euo pipefail
+          compiler_root="$(cygpath -u "$ELISA_COMPILER_ROOT")"
+          export ELISA_COMPILER_ROOT="$compiler_root"
+          export ELISA_STAGE1_BIN="$compiler_root/bin/elisac-stage1.exe"
+          ./scripts/build.sh
+
+      - name: Run the Windows smoke test
+        env:
+          ELISA_ALLOW_STALE_STAGE1: "1"
+        run: |
+          set -euo pipefail
+          compiler_root="$(cygpath -u "$ELISA_COMPILER_ROOT")"
+          export ELISAPKG_COMPILER="$compiler_root/bin/elisac-stage1.exe"
+          export ELISA_RUNTIME_OBJ="$compiler_root/build/runtime/elisacore_runtime.o"
+          ./scripts/windows_smoke.sh
