@@ -20,6 +20,12 @@ static if ELISA_TARGET_OS_WINDOWS:
         security_descriptor: void&?
         quality_of_service: void&?
 
+    # An object name and the attributes that point at it, kept in one value so
+    # the pointer stays valid for as long as the attributes are in use.
+    struct WindowsNamedObject:
+        object_name: mutable WindowsUnicodeString
+        attributes: mutable WindowsObjectAttributes
+
     struct WindowsIoStatusBlock:
         status: usize
         information: usize
@@ -58,35 +64,29 @@ static if ELISA_TARGET_OS_WINDOWS:
             # name). Returns the handle, or 0 with errno set.
             def open_relative(root: usize, name: darray[u16]&, request: WindowsOpenRequest) -> usize can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
                 ensure name.count > 0
-                units: usize = name.count - 1.usize()
-                return failed(WindowsErrors::NAME_TOO_LONG) if units > 32767.usize()
-                byte_length: u16 = (units * 2.usize()).u16()
-                object_name: WindowsUnicodeString = WindowsUnicodeString{byte_length: byte_length, maximum_byte_length: byte_length, buffer: (&name[0]).cast[void&]}
-                attributes: WindowsObjectAttributes = WindowsObjectAttributes{length: 48, root_directory: root, object_name: (&object_name).cast[void&], attributes: CASE_INSENSITIVE, security_descriptor: null, quality_of_service: null}
-                status_block: mutable WindowsIoStatusBlock = zeroed
+                return failed(WindowsErrors::NAME_TOO_LONG) if name.count - 1.usize() > 32767.usize()
                 handle: mutable usize = 0.usize()
-                status: i32 = windows_nt_create_file(&handle, request.access, (&attributes).cast[void&], (&status_block).cast[mutable void&], null, NORMAL_ATTRIBUTES, SHARE_ALL, request.disposition, request.options + SYNCHRONOUS, null, 0)
-                return handle if status >= 0
-                _ = WindowsErrors::fail_with_status(status)
-                0.usize()
+                status: i32 = |handle|
+                    named: mutable WindowsNamedObject = zeroed
+                    named.object_name <-
+                        byte_length: u16 = ((name.count - 1.usize()) * 2.usize()).u16()
+                        WindowsUnicodeString{byte_length: byte_length, maximum_byte_length: byte_length, buffer: (&name[0]).cast[void&]}
+                    named.attributes <- WindowsObjectAttributes{length: 48, root_directory: root, object_name: (&named.object_name).cast[void&], attributes: CASE_INSENSITIVE, security_descriptor: null, quality_of_service: null}
+                    status_block: mutable WindowsIoStatusBlock = zeroed
+                    windows_nt_create_file(&handle, request.access, (&named.attributes).cast[void&], (&status_block).cast[mutable void&], null, NORMAL_ATTRIBUTES, SHARE_ALL, request.disposition, request.options + SYNCHRONOUS, null, 0)
+                handle if status >= 0 else failed_with_status(status)
 
             # `path` as an absolute NT name: `\??\` and the full Win32 path. A
             # leading '/' alone means the system drive, so the virtual POSIX root
             # and paths such as `/dev/null` have a Windows meaning.
             def absolute_name(path: cstr, name: mutable darray[u16]&) -> bool can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
-                win32_path: mutable darray[u16] = []
-                return false if not WindowsText::wide_path(path, &win32_path)
                 full: mutable darray[u16] = []
                 full.resize(32768)
-                written: u32 = windows_full_path_name((&win32_path[0]).cast[void&], 32768, (&full[0]).cast[mutable void&], null)
-                return false if written == 0 or written >= 32768
-                name.resize(0)
-                for unit in [92, 63, 63, 92] |name|:
-                    name.push(unit.u16())
-                for index in 0..<written.usize() |name, full|:
-                    name.push(full[index])
-                name.push(0)
-                true
+                written: u32 =
+                    win32_path: mutable darray[u16] = []
+                    return false if not WindowsText::wide_path(path, &win32_path)
+                    windows_full_path_name((&win32_path[0]).cast[void&], 32768, (&full[0]).cast[mutable void&], null)
+                written != 0 and written < 32768 and prefixed_name(full, written.usize(), name)
 
         private:
             const CASE_INSENSITIVE: u32 = 0x40
@@ -96,3 +96,17 @@ static if ELISA_TARGET_OS_WINDOWS:
             def failed(posix_error: i32) -> usize:
                 _ = WindowsErrors::fail(posix_error)
                 0.usize()
+
+            def failed_with_status(status: i32) -> usize:
+                _ = WindowsErrors::fail_with_status(status)
+                0.usize()
+
+            # `\??\` and the first `length` units of `full`, NUL-terminated, in `name`.
+            def prefixed_name(full: darray[u16]&, length: usize, name: mutable darray[u16]&) -> bool can[Memory.Allocate, Abort.Panic]:
+                name.resize(0)
+                for unit in [92, 63, 63, 92] |name|:
+                    name.push(unit.u16())
+                for index in 0..<length |name, full|:
+                    name.push(full[index])
+                name.push(0)
+                true

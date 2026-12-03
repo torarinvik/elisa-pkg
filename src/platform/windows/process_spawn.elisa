@@ -36,40 +36,7 @@ static if ELISA_TARGET_OS_WINDOWS:
             def start(arguments: darray[cstr]&, streams: WindowsChildStreams, policy: WindowsChildPolicy) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
                 invocation: WindowsInvocation = WindowsCommandLine::parse(arguments)
                 application: darray[u16] = WindowsCommandLine::resolve_program(&invocation)
-                return WindowsErrors::fail(WindowsErrors::NO_ENTRY) if application.count == 0.usize()
-                command_line: mutable darray[u16] = WindowsCommandLine::terminated_wide(invocation.command_line)
-                environment: darray[u16] = [] if invocation.inherit_environment else WindowsCommandLine::environment_block(&invocation)
-                directory: mutable darray[u16] = []
-                if policy.working_directory >= 0:
-                    handle: usize = WindowsHandlePaths::handle_of(policy.working_directory)
-                    return -1 if handle == 0.usize() or not WindowsHandlePaths::final_path(handle, &directory)
-                if policy.sandboxed and policy.writable_directory >= 0 and not WindowsLowIntegrity::allow_writes(policy.writable_directory):
-                    return -1
-                token: usize = WindowsLowIntegrity::lowered_token() if policy.sandboxed else 0.usize()
-                return -1 if policy.sandboxed and token == 0.usize()
-                handles: darray[usize] = [inheritable(streams.standard_input), inheritable(streams.standard_output), inheritable(streams.standard_error)]
-                information: mutable darray[u8] = [0 for _ in 0..<24]
-                created: bool =
-                    complete: bool = handles[0] != 0.usize() and handles[1] != 0.usize() and handles[2] != 0.usize()
-                    complete and create_suspended(token, application, &command_line, environment, directory, handles, &information)
-                error_code: u32 = windows_last_error()
-                for handle in handles:
-                    if handle != 0.usize():
-                        _ = windows_close_handle(handle)
-                if token != 0.usize():
-                    _ = windows_close_handle(token)
-                return WindowsErrors::fail(WindowsErrors::from_win32(error_code)) if not created
-                process: usize = read_unsigned(information, 0, 8).usize()
-                thread: usize = read_unsigned(information, 8, 8).usize()
-                process_identifier: u32 = read_unsigned(information, 16, 4).u32()
-                if not placed_in_job(process, process_identifier, policy.limits_profile):
-                    placement_error: u32 = windows_last_error()
-                    _ = windows_terminate_process(process, WindowsChildren::KILLED_EXIT_CODE)
-                    _ = windows_close_handle(thread)
-                    return WindowsErrors::fail(WindowsErrors::from_win32(placement_error))
-                _ = windows_resume_thread(thread)
-                _ = windows_close_handle(thread)
-                process_identifier.i32()
+                WindowsErrors::fail(WindowsErrors::NO_ENTRY) if application.count == 0.usize() else start_resolved(&invocation, application, streams, policy)
 
         private:
             const NULL_DEVICE_ACCESS: u32 = 0xC0000000
@@ -89,18 +56,71 @@ static if ELISA_TARGET_OS_WINDOWS:
             const LIMIT_KILL_ON_JOB_CLOSE: u64 = 0x2000
             const TICKS_PER_SECOND: u64 = 10000000
 
+            # Start `application`, the program `invocation` names, in the
+            # directory and with the bounds `policy` sets.
+            def start_resolved(invocation: WindowsInvocation&, application: darray[u16]&, streams: WindowsChildStreams, policy: WindowsChildPolicy) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+                command_line: mutable darray[u16] = WindowsCommandLine::terminated_wide(invocation.command_line)
+                environment: darray[u16] = [] if invocation.inherit_environment else WindowsCommandLine::environment_block(invocation)
+                directory: mutable darray[u16] = []
+                if policy.working_directory >= 0:
+                    handle: usize = WindowsHandlePaths::handle_of(policy.working_directory)
+                    return -1 if handle == 0.usize() or not WindowsHandlePaths::final_path(handle, &directory)
+                if policy.sandboxed and policy.writable_directory >= 0 and not WindowsLowIntegrity::allow_writes(policy.writable_directory):
+                    return -1
+                token: usize = WindowsLowIntegrity::lowered_token() if policy.sandboxed else 0.usize()
+                -1 if policy.sandboxed and token == 0.usize() else start_suspended(token, application, &command_line, environment, directory, streams, policy.limits_profile)
+
+            # Create the child suspended, place it in its job and let it run.
+            def start_suspended(token: usize, application: darray[u16]&, command_line: mutable darray[u16]&, environment: darray[u16]&, directory: darray[u16]&, streams: WindowsChildStreams, limits_profile: i64) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+                information: mutable darray[u8] = [0 for _ in 0..<24]
+                created, error_code =
+                    handles: darray[usize] = [inheritable(streams.standard_input), inheritable(streams.standard_output), inheritable(streams.standard_error)]
+                    created: bool =
+                        complete: bool = handles[0] != 0.usize() and handles[1] != 0.usize() and handles[2] != 0.usize()
+                        complete and create_suspended(token, application, command_line, environment, directory, handles, &information)
+                    (created, release_inherited(handles, token, windows_last_error()))
+                if not created:
+                    WindowsErrors::fail(WindowsErrors::from_win32(error_code))
+                else:
+                    process: usize = read_unsigned(information, 0, 8).usize()
+                    thread: usize = read_unsigned(information, 8, 8).usize()
+                    process_identifier: u32 = read_unsigned(information, 16, 4).u32()
+                    if not placed_in_job(process, process_identifier, limits_profile):
+                        placement_error: u32 = windows_last_error()
+                        _ = windows_terminate_process(process, WindowsChildren::KILLED_EXIT_CODE)
+                        _ = windows_close_handle(thread)
+                        WindowsErrors::fail(WindowsErrors::from_win32(placement_error))
+                    else:
+                        _ = windows_resume_thread(thread)
+                        _ = windows_close_handle(thread)
+                        process_identifier.i32()
+
+            # Close the inheritable duplicates and the lowered token, which the
+            # parent no longer needs, and give back `error_code`.
+            def release_inherited(handles: darray[usize]&, token: usize, error_code: u32) -> u32:
+                for handle in handles:
+                    if handle != 0.usize():
+                        _ = windows_close_handle(handle)
+                if token != 0.usize():
+                    _ = windows_close_handle(token)
+                error_code
+
             # An inheritable duplicate of the handle behind `descriptor`, or of
             # the null device for -1; 0 on failure.
             def inheritable(descriptor: i64) -> usize can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
                 if descriptor < 0:
-                    name: darray[u16] = [78, 85, 76, 0]
-                    device: usize = windows_create_file(((&name[0]).cast[void&] can Unsafe.PointerCast), NULL_DEVICE_ACCESS, SHARE_ALL, null, OPEN_EXISTING, 0, 0)
-                    return 0.usize() if device == WindowsOpen::INVALID_HANDLE
-                    copy: usize = duplicate(device)
-                    _ = windows_close_handle(device)
-                    return copy
-                handle: usize = WindowsHandlePaths::handle_of(descriptor)
-                0.usize() if handle == 0.usize() else duplicate(handle)
+                    device: usize =
+                        name: darray[u16] = [78, 85, 76, 0]
+                        windows_create_file(((&name[0]).cast[void&] can Unsafe.PointerCast), NULL_DEVICE_ACCESS, SHARE_ALL, null, OPEN_EXISTING, 0, 0)
+                    0.usize() if device == WindowsOpen::INVALID_HANDLE else close_result(device, duplicate(device))
+                else:
+                    handle: usize = WindowsHandlePaths::handle_of(descriptor)
+                    0.usize() if handle == 0.usize() else duplicate(handle)
+
+            # Close `handle`, then give back `result`.
+            def close_result(handle: usize, result: usize) -> usize:
+                _ = windows_close_handle(handle)
+                result
 
             def duplicate(handle: usize) -> usize:
                 copy: mutable usize = 0
@@ -111,42 +131,51 @@ static if ELISA_TARGET_OS_WINDOWS:
             def create_suspended(token: usize, application: darray[u16]&, command_line: mutable darray[u16]&, environment: darray[u16]&, directory: darray[u16]&, handles: darray[usize]&, information: mutable darray[u8]&) -> bool can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
                 list_size: mutable usize = 0
                 _ = windows_initialize_attributes(0, 1, 0, &list_size)
+                # The attribute list lives in `attributes` until this returns.
                 attributes: mutable darray[u8] = [0 for _ in 0..<list_size]
-                attribute_list: usize = (&attributes[0]).cast[usize] can Unsafe.PointerCast
-                return false if windows_initialize_attributes(attribute_list, 1, 0, &list_size) == 0
-                handle_list: usize = (&handles[0]).cast[usize] can Unsafe.PointerCast
-                listed: bool = windows_update_attribute(attribute_list, 0, HANDLE_LIST_ATTRIBUTE, handle_list, handles.count * 8.usize(), 0, 0) != 0
-                startup: mutable darray[u8] = [0 for _ in 0..<STARTUP_BYTES]
-                write_unsigned(&startup, 0, STARTUP_BYTES.u64(), 4)
-                write_unsigned(&startup, 60, USE_STANDARD_HANDLES, 4)
-                for index in 0..<3.usize() |startup, handles|:
-                    write_unsigned(&startup, 80.usize() + index * 8.usize(), handles[index].u64(), 8)
-                write_unsigned(&startup, 104, attribute_list.u64(), 8)
+                windows_initialize_attributes(((&attributes[0]).cast[usize] can Unsafe.PointerCast), 1, 0, &list_size) != 0 and create_with_attributes(((&attributes[0]).cast[usize] can Unsafe.PointerCast), token, application, command_line, environment, directory, handles, information)
+
+            # Create the child with the initialized attribute list at
+            # `attribute_list` listing `handles`, then delete the list.
+            def create_with_attributes(attribute_list: usize, token: usize, application: darray[u16]&, command_line: mutable darray[u16]&, environment: darray[u16]&, directory: darray[u16]&, handles: darray[usize]&, information: mutable darray[u8]&) -> bool can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+                listed: bool = windows_update_attribute(attribute_list, 0, HANDLE_LIST_ATTRIBUTE, ((&handles[0]).cast[usize] can Unsafe.PointerCast), handles.count * 8.usize(), 0, 0) != 0
+                startup: darray[u8] =
+                    fields: mutable darray[u8] = [0 for _ in 0..<STARTUP_BYTES]
+                    fields <- write_unsigned(fields, 0, STARTUP_BYTES.u64(), 4)
+                    fields <- write_unsigned(fields, 60, USE_STANDARD_HANDLES, 4)
+                    for index in 0..<3.usize() |fields|:
+                        fields <- write_unsigned(fields, 80.usize() + index * 8.usize(), handles[index].u64(), 8)
+                    write_unsigned(fields, 104, attribute_list.u64(), 8)
                 environment_address: usize = 0.usize() if environment.count == 0.usize() else ((&environment[0]).cast[usize] can Unsafe.PointerCast)
                 directory_address: usize = 0.usize() if directory.count == 0.usize() else ((&directory[0]).cast[usize] can Unsafe.PointerCast)
-                application_pointer: void& = (&application[0]).cast[void&] can Unsafe.PointerCast
-                command_pointer: mutable void& = (&command_line[0]).cast[mutable void&] can Unsafe.PointerCast
-                startup_pointer: void& = (&startup[0]).cast[void&] can Unsafe.PointerCast
-                information_pointer: mutable void& = (&information[0]).cast[mutable void&] can Unsafe.PointerCast
-                created: bool = listed and (windows_create_process(application_pointer, command_pointer, 0, 0, 1, CREATION_FLAGS, environment_address, directory_address, startup_pointer, information_pointer) if token == 0.usize() else windows_create_process_as_user(token, application_pointer, command_pointer, 0, 0, 1, CREATION_FLAGS, environment_address, directory_address, startup_pointer, information_pointer)) != 0
+                attributes_deleted(attribute_list, listed and create_process(token, ((&application[0]).cast[void&] can Unsafe.PointerCast), ((&command_line[0]).cast[mutable void&] can Unsafe.PointerCast), environment_address, directory_address, ((&startup[0]).cast[void&] can Unsafe.PointerCast), ((&information[0]).cast[mutable void&] can Unsafe.PointerCast)))
+
+            # CreateProcessW, or CreateProcessAsUserW with `token` when it is not 0.
+            def create_process(token: usize, application: void&, command_line: mutable void&, environment_address: usize, directory_address: usize, startup: void&, information: mutable void&) -> bool:
+                (windows_create_process(application, command_line, 0, 0, 1, CREATION_FLAGS, environment_address, directory_address, startup, information) if token == 0.usize() else windows_create_process_as_user(token, application, command_line, 0, 0, 1, CREATION_FLAGS, environment_address, directory_address, startup, information)) != 0
+
+            # Delete the attribute list at `attribute_list`, then give back `created`.
+            def attributes_deleted(attribute_list: usize, created: bool) -> bool:
                 windows_delete_attributes(attribute_list)
                 created
 
             # Create the child's named job with the profile's limits and put
             # the suspended child in it.
             def placed_in_job(process: usize, process_identifier: u32, limits_profile: i64) -> bool can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
-                name: darray[u16] = WindowsChildren::job_name(process_identifier)
-                job: usize = windows_create_job(0, ((&name[0]).cast[void&] can Unsafe.PointerCast))
+                job: usize =
+                    name: darray[u16] = WindowsChildren::job_name(process_identifier)
+                    windows_create_job(0, ((&name[0]).cast[void&] can Unsafe.PointerCast))
                 return false if job == 0.usize()
-                seconds: u64 = 600 if limits_profile == 1 else 120 if limits_profile == 2 else 0
-                limits: mutable darray[u8] = [0 for _ in 0..<LIMIT_BYTES]
-                write_unsigned(&limits, 0, seconds * TICKS_PER_SECOND, 8)
-                write_unsigned(&limits, 16, LIMIT_KILL_ON_JOB_CLOSE | LIMIT_DIE_ON_UNHANDLED_EXCEPTION | (LIMIT_PROCESS_TIME if seconds > 0 else 0), 4)
-                limited: bool = windows_set_job_information(job, EXTENDED_LIMIT_INFORMATION, ((&limits[0]).cast[void&] can Unsafe.PointerCast), LIMIT_BYTES.u32()) != 0
-                limited and windows_assign_to_job(job, process) != 0
+                limits: darray[u8] =
+                    seconds: u64 = 600 if limits_profile == 1 else 120 if limits_profile == 2 else 0
+                    fields: mutable darray[u8] = [0 for _ in 0..<LIMIT_BYTES]
+                    fields <- write_unsigned(fields, 0, seconds * TICKS_PER_SECOND, 8)
+                    write_unsigned(fields, 16, LIMIT_KILL_ON_JOB_CLOSE | LIMIT_DIE_ON_UNHANDLED_EXCEPTION | (LIMIT_PROCESS_TIME if seconds > 0 else 0), 4)
+                windows_set_job_information(job, EXTENDED_LIMIT_INFORMATION, ((&limits[0]).cast[void&] can Unsafe.PointerCast), LIMIT_BYTES.u32()) != 0 and windows_assign_to_job(job, process) != 0
 
-            def write_unsigned(bytes: mutable darray[u8]&, offset: usize, value: u64, width: usize) -> void:
-                for index in 0..<width |bytes|:
+            # `bytes` with `value` written little-endian in `width` bytes at `offset`.
+            def write_unsigned(bytes: mutable darray[u8], offset: usize, value: u64, width: usize) -> darray[u8]:
+                for index in 0..<width |bytes| -> bytes:
                     bytes[offset + index] <- ((value >> (index * 8.usize()).u64()) & 255).u8()
 
             def read_unsigned(bytes: darray[u8]&, offset: usize, width: usize) -> u64:
