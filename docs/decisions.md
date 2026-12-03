@@ -179,7 +179,8 @@ must not have group or other write bits; symlinks are rejected by the
 descriptor-relative walker. On macOS it rejects extended ACL allow entries and
 unknown tags while accepting deny-only entries. Linux checks parse access ACLs
 on opened descriptors, reject named user/group entries and malformed or
-unreadable ACLs, and reject default ACLs on trusted directories. A durable
+unreadable ACLs, and reject default ACLs on trusted directories that elisapkg
+could create entries in. A durable
 per-prefix journal records install or uninstall intent
 before changing the executable or receipt, and the next operation validates
 the journaled identity while holding the persistent prefix lock. Mismatched or

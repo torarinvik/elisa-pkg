@@ -2,6 +2,7 @@
 include "./errors.elisa"
 include "./libc.elisa"
 include "./linux_access_acl.elisa"
+include "./stat.elisa"
 
 module NativeTrustedAcl:
     public:
@@ -42,8 +43,9 @@ module NativeTrustedAcl:
         # opened inode so pathname replacement cannot change the policy being
         # checked. Any named user/group entry is rejected, even when read-only;
         # base ACL permissions must also remain non-writable outside the owner
-        # class. A default ACL can affect future children, so trusted
-        # directories carrying one fail closed.
+        # class. A default ACL can affect future children, so a trusted
+        # directory carrying one fails closed unless the caller cannot create
+        # children there at all (see `default_acl_unreachable`).
         static if ELISA_TARGET_OS_LINUX:
             def trusted_linux_acl_file_descriptor(file_descriptor: i64, is_directory: bool) -> bool can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
                 access_acl: mutable darray[u8] = []
@@ -54,9 +56,20 @@ module NativeTrustedAcl:
                     default_status: i64 =
                         default_acl: mutable darray[u8] = []
                         read_linux_acl_xattr(file_descriptor, "system.posix_acl_default", &default_acl)
-                    default_status == 0
+                    default_status == 0 or (default_status == 1 and default_acl_unreachable(file_descriptor))
                 else:
                     true
+
+            # A default ACL shapes only entries created later in its directory.
+            # A directory owned by root, with no group or other write bits and
+            # a safe access ACL, admits no new entries from a caller other
+            # than root, so its default ACL cannot reach anything that caller
+            # creates; every existing child on a trusted path is checked on its
+            # own descriptor. Ubuntu hosts may carry one on `/home`.
+            def default_acl_unreachable(file_descriptor: i64) -> bool can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+                stat: mutable darray[u8] = []
+                stat <- stat.resize(status_buffer_bytes)
+                native_geteuid() != 0 and native_fstat(file_descriptor, ((&stat[0]).cast[mutable void&] can Unsafe.PointerCast)) == 0 and NativeStat::owner(stat) == 0.u64() and NativeStat::shared_write_bits(stat) == 0.u64()
 
             # Return 0 for an absent/unsupported POSIX ACL attribute, 1 for a
             # bounded value, and -1 for every other read or format failure.
