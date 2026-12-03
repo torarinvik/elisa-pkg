@@ -68,6 +68,7 @@ C_INT_RETURN_SYMBOLS = {
     "native_clock_gettime",
     "native_nanosleep",
     "native_setrlimit",
+    "native_isatty",
 }
 C_SSIZE_T_RETURN_SYMBOLS = {"native_fgetxattr", "native_read", "native_write"}
 ADDITIONAL_SCALAR_RETURNS = {

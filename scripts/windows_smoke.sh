@@ -31,7 +31,6 @@ check() {
 
 check "init a program" "$BIN" init app --bin
 check "init a library" "$BIN" init lib --lib
-sed -i 's/"name": "app"/"name": "lib"/' lib/elisapkg.json
 cat > lib/src/main.elisa <<'ELISA'
 module Lib:
     public:

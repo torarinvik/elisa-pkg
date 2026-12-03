@@ -14,7 +14,7 @@ mkdir -m 700 -p "$REGISTRY_GRAPH_ROOT" "$REGISTRY_GRAPH_CASE/trust"
 cp "$REGISTRY_EXPIRY_PRIVATE" "$REGISTRY_GRAPH_PRIVATE"
 cp "$REGISTRY_EXPIRY_KEY" "$REGISTRY_GRAPH_KEY"
 chmod 600 "$REGISTRY_GRAPH_PRIVATE" "$REGISTRY_GRAPH_KEY"
-"$BIN" init "$REGISTRY_GRAPH_SOURCE" >/dev/null
+"$BIN" init "$REGISTRY_GRAPH_SOURCE" --name app >/dev/null
 (
   cd "$REGISTRY_GRAPH_SOURCE"
   "$BIN" resolve >/dev/null
@@ -94,7 +94,7 @@ for package, versions in (("foo", ("1.0.0", "2.0.0")), ("bar", ("1.0.0",))):
     ).encode("ascii")
     write_signed(root / package / "index", index)
 PY
-"$BIN" init "$REGISTRY_GRAPH_APP" >/dev/null
+"$BIN" init "$REGISTRY_GRAPH_APP" --name app >/dev/null
 python3 - "$REGISTRY_GRAPH_APP/elisapkg.json" <<'PY'
 from pathlib import Path
 import json, sys
@@ -120,6 +120,67 @@ selected = {record["name"]: record["version"] for record in lock["packages"]}
 if selected != {"bar": "1.0.0", "foo": "1.0.0"}:
     raise SystemExit(f"initial dependency graph was not locked: {selected!r}")
 PY
+# `outdated` reports the newer foo release without touching the lock.
+(
+  cd "$REGISTRY_GRAPH_APP"
+  export ELISAPKG_REGISTRY_DIR="$REGISTRY_GRAPH_ROOT"
+  export ELISAPKG_REGISTRY_TRUST_ROOT="$REGISTRY_GRAPH_KEY"
+  export ELISAPKG_TRUST_STATE="$REGISTRY_GRAPH_STATE"
+  lock_before="$(cat elisapkg.lock)"
+  test "$("$BIN" outdated)" = "foo 1.0.0 -> 2.0.0"
+  test "$("$BIN" outdated --json)" = '{"schema-version":1,"outdated":[{"name":"foo","locked":"1.0.0","latest":"2.0.0"}]}'
+  test "$(cat elisapkg.lock)" = "$lock_before"
+  # `tree` names each source and marks what the root does not declare.
+  "$BIN" tree > "$REGISTRY_GRAPH_CASE/tree.out"
+  test "$(head -n 1 "$REGISTRY_GRAPH_CASE/tree.out")" = "app 0.1.0"
+  grep -E '^(\|--|`--) foo 1\.0\.0 \(registry\)$' "$REGISTRY_GRAPH_CASE/tree.out" >/dev/null
+  grep -E '^(\|--|`--) bar 1\.0\.0 \(registry, indirect\)$' "$REGISTRY_GRAPH_CASE/tree.out" >/dev/null
+)
+# `add NAME` takes the newest stable release; `--version` alone needs no
+# `--registry primary`.
+"$BIN" init "$REGISTRY_GRAPH_CASE/add-app" --name add-app >/dev/null
+(
+  cd "$REGISTRY_GRAPH_CASE/add-app"
+  export ELISAPKG_REGISTRY_DIR="$REGISTRY_GRAPH_ROOT"
+  export ELISAPKG_REGISTRY_TRUST_ROOT="$REGISTRY_GRAPH_KEY"
+  # Its own trust state, so recording foo 2.0.0 does not affect the app above.
+  export ELISAPKG_TRUST_STATE="$REGISTRY_GRAPH_CASE/trust/add-app-state"
+  test "$("$BIN" add foo)" = "added registry dependency foo with requirement ^2.0.0"
+  test "$("$BIN" add bar --version '^1.0.0')" = "added registry dependency bar with requirement ^1.0.0"
+  python3 - <<'PY'
+from pathlib import Path
+import json
+
+dependencies = json.loads(Path("elisapkg.json").read_text())["dependencies"]
+assert dependencies == {"foo": {"registry": "primary", "version": "^2.0.0"}, "bar": {"registry": "primary", "version": "^1.0.0"}}, dependencies
+selected = {record["name"]: record["version"] for record in json.loads(Path("elisapkg.lock").read_text())["packages"]}
+assert selected == {"bar": "1.0.0", "foo": "2.0.0"}, selected
+PY
+  # `remove` takes several names and changes nothing when one is missing.
+  manifest_before="$(cat elisapkg.json)"
+  if "$BIN" remove foo missing >/dev/null 2>&1; then
+    echo "remove accepted an undeclared dependency" >&2
+    exit 1
+  fi
+  test "$(cat elisapkg.json)" = "$manifest_before"
+  test "$("$BIN" remove foo bar)" = "$(printf 'removed dependency foo\nremoved dependency bar')"
+  python3 - <<'PY'
+from pathlib import Path
+import json
+
+assert json.loads(Path("elisapkg.json").read_text())["dependencies"] == {}
+assert json.loads(Path("elisapkg.lock").read_text())["packages"] == []
+PY
+)
+# `info NAME` needs no project and lists the signed versions, newest first.
+(
+  cd "$REGISTRY_GRAPH_CASE"
+  export ELISAPKG_REGISTRY_DIR="$REGISTRY_GRAPH_ROOT"
+  export ELISAPKG_REGISTRY_TRUST_ROOT="$REGISTRY_GRAPH_KEY"
+  export ELISAPKG_TRUST_STATE="$REGISTRY_GRAPH_CASE/trust/add-app-state"
+  test "$("$BIN" info foo)" = "$(printf 'foo\nlatest: 2.0.0\nversions:\n  2.0.0\n  1.0.0')"
+  test "$("$BIN" info foo --json)" = '{"schema-version":1,"name":"foo","latest":"2.0.0","versions":[{"version":"2.0.0","yanked":false},{"version":"1.0.0","yanked":false}]}'
+)
 (
   cd "$REGISTRY_GRAPH_APP"
   export ELISAPKG_REGISTRY_DIR="$REGISTRY_GRAPH_ROOT"
@@ -251,7 +312,7 @@ if selected != {"foo": "2.1.0"}:
     raise SystemExit(f"explicit update did not move to an unyanked release: {selected!r}")
 PY
 REGISTRY_YANKED_APP="$REGISTRY_GRAPH_CASE/fresh-exact-yanked"
-"$BIN" init "$REGISTRY_YANKED_APP" >/dev/null
+"$BIN" init "$REGISTRY_YANKED_APP" --name app >/dev/null
 python3 - "$REGISTRY_YANKED_APP/elisapkg.json" <<'PY'
 from pathlib import Path
 import json, sys

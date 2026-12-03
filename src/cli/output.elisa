@@ -1,27 +1,48 @@
-# Command output policy and help text.
+# Command output policy: quiet mode, and the colors of message labels.
+include "../platform.elisa"
 include "../project/files.elisa"
 include "../text/bytes.elisa"
 
 module CliOutput:
     private:
         global mutable suppress_stdout: bool = false
+        # Whether the `error:`, `warning:` and `note:` labels on standard
+        # error are colored.
+        global mutable color_labels: bool = false
+        const escape: u8 = 27
 
     public:
         def configure(quiet: bool, json: bool) -> void can[Global.Write]:
             can Global.Write:
                 suppress_stdout <- quiet and not json
 
+        # Color the message labels as `--color WHEN` asks, before any `--`.
+        # `auto`, the default, colors them only when standard error is a
+        # terminal, `NO_COLOR` is unset or empty, and `TERM` is not `dumb`.
+        def configure_color(argument_count: i64, slots: cstr&&) -> void can[Global.Write, Unsafe.PointerCast]:
+            can Global.Write:
+                mode: cstr = while index < argument_count |index: i64 = 2, chosen: cstr = "auto"| -> chosen:
+                    break chosen if Platform::c_string_equal(slots[index].cast[cstr], "--")
+                    chosen <- slots[index + 1].cast[cstr] if Platform::c_string_equal(slots[index].cast[cstr], "--color") and index + 1 < argument_count
+                    index <- index + 1
+                color_labels <- Platform::c_string_equal(mode, "always") or (Platform::c_string_equal(mode, "auto") and Platform::is_terminal(2) and not set_and_not_empty("NO_COLOR") and not environment_equals("TERM", "dumb"))
+
         def write_bytes(file_descriptor: i64, value: darray[u8]&) -> void can[Global.Read, Console.Write, Unsafe.PointerCast]:
             can Global.Read:
                 return if file_descriptor == 1 and suppress_stdout
                 _ = ProjectFiles::write_file_descriptor_all(file_descriptor, value)
+
+        def write_byte(file_descriptor: i64, value: u8) -> void can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global.Read:
+                single: darray[u8] = [value]
+                write_bytes(file_descriptor, single)
 
         def write_text(file_descriptor: i64, value: cstr) -> void can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             can Global.Read:
                 return if file_descriptor == 1 and suppress_stdout
                 buffer: mutable darray[u8] = []
                 ByteText::append_text(&buffer, value)
-                write_bytes(file_descriptor, &buffer)
+                write_bytes(file_descriptor, colored_label(buffer) if file_descriptor == 2 and color_labels else buffer)
 
         def write_error(value: cstr) -> void can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             can Global.Read:
@@ -30,13 +51,6 @@ module CliOutput:
         def write_ok(value: cstr) -> void can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             can Global.Read:
                 write_text(1, value)
-
-        def usage() -> void can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
-            can Global.Read:
-                write_ok("elisapkg — Elisa Packaging System\n\nUsage: elisapkg <command> [options]\n\nCommands:\n  init [PATH] [--bin|--lib]    create a package\n  check-manifest              validate elisapkg.json\n  add NAME --path PATH        add a verified local path dependency\n  add NAME --version RANGE --registry primary\n                              add a signed registry dependency\n  remove NAME                 remove a declared dependency\n  update [NAME]               recompute the dependency lock\n  resolve [--locked|--offline]\n                              validate and write elisapkg.lock\n  tree                        show the resolved package graph\n  metadata --json             print normalized package metadata\n  doctor                      report toolchain and trust capabilities\n  toolchain link NAME PATH    register a local Elisa compiler checkout\n  toolchain list|default [NAME]|unlink NAME\n                              list, select, or remove toolchains\n  agent install [VERSION]     install a released Elisa agent core\n  agent link PATH|unlink      use a local agent checkout, or forget the runtime\n  agent ARGS                  run the Elisa agent's own command\n  build [--bin NAME|--lib NAME|--test NAME]\n                              compile a selected target\n                              --profile debug|release\n  run [--bin NAME] [--profile debug|release] -- ARGS\n                              build and run a binary target\n  test [--test NAME]          build and run a selected test target\n  clean                       remove known local build/package outputs\n  fetch [--locked|--offline]  verify sources selected by elisapkg.lock\n  fetch PACKAGE VERSION       verify a signed local registry release at an exact stable version\n  cache verify                inspect cached verification records\n  cache gc --dry-run          preview unreachable cache entries\n  package [--list]            create or preview the deterministic archive\n  install --local [--bin NAME] install the selected binary target into the user prefix\n  uninstall --local NAME      remove a receipt-owned local binary\n\nModes: --locked  --offline  --frozen  --json  --verbose  --quiet  --color auto|always|never\n")
-                write_ok("  why NAME                    show the root edge for a locked package\n")
-                write_ok("  publish --dry-run           validate a release without writing or uploading\n")
-                write_ok("remote publish/install/uninstall are trust-gated; use install --local for a receipt-backed local binary\n")
 
         def forward_descriptor(file_descriptor: i64, target: i64) -> bool can[Global.Read, Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Console.Write]:
             can Global.Read:
@@ -67,3 +81,38 @@ module CliOutput:
                 buffer.resize(amount.usize())
                 write_bytes(target, buffer) if amount > 0
                 amount
+
+    private:
+        # `text` with a leading `error:`, `warning:` or `note:` label in bold
+        # red, yellow or cyan, and otherwise unchanged.
+        def colored_label(text: darray[u8]&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            if ByteText::starts_with_text(text, "error:"):
+                painted(text, "[1;31m", 5.usize())
+            elif ByteText::starts_with_text(text, "warning:"):
+                painted(text, "[1;33m", 7.usize())
+            elif ByteText::starts_with_text(text, "note:"):
+                painted(text, "[1;36m", 4.usize())
+            else:
+                text.clone()
+
+        # `text` with its first `length` bytes between the escape sequence
+        # ESC `style` and the one that resets the style.
+        def painted(text: darray[u8]&, style: cstr, length: usize) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            requires length < text.count
+            closing: darray[u8] = [escape]
+            label: darray[u8] =
+                opening: darray[u8] = [escape]
+                ByteText::with_range(ByteText::with_text(opening, style), text, 0.usize(), length)
+            ByteText::with_range(ByteText::with_text(ByteText::with_bytes(label, closing), "[0m"), text, length, text.count)
+
+        def set_and_not_empty(name: cstr) -> bool can[Unsafe.PointerCast]:
+            if Platform::environment_variable(name) is value:
+                value.cast[cstr][0].u8() != 0
+            else:
+                false
+
+        def environment_equals(name: cstr, expected: cstr) -> bool can[Unsafe.PointerCast]:
+            if Platform::environment_variable(name) is value:
+                Platform::c_string_equal(value.cast[cstr], expected)
+            else:
+                false

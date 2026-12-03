@@ -29,6 +29,7 @@ include "./build_toolchain_setup.elisa"
 include "./build_workspace.elisa"
 include "./compiler_process.elisa"
 include "./output.elisa"
+include "./messages/problems.elisa"
 include "./project_context.elisa"
 
 module BuildCommand:
@@ -54,7 +55,8 @@ module BuildCommand:
                     CliOutput::write_error(Sandbox::unavailable_message())
                     return CliStatus::build_failed
                 return CliStatus::usage if not Platform::c_string_equal(options.profile, "debug") and not Platform::c_string_equal(options.profile, "release")
-                return CliStatus::build_failed if not ProjectContext::load_package(start)
+                if not ProjectContext::load_package(start):
+                    return CliProblem::missing_manifest(CliStatus::build_failed) if not ProjectContext::manifest_exists() else CliProblem::invalid_manifest(CliStatus::build_failed)
                 target: mutable BuildTarget::Selection = BuildTarget::empty()
                 inputs: mutable BuildExecution::Inputs = BuildExecution::Inputs{lock: [], lock_digest: [], source_tree_digest: [], source_tree_bytes: 0.usize(), source_digest: [],
                                                 dependency_aggregate: [], dependency_aggregate_digest: [], compiler_dependency_aggregate: [],
@@ -69,11 +71,12 @@ module BuildCommand:
                     if inputs.source_tree_bytes > SourceFingerprint::maximum_snapshot_bytes or not LocalBuildPlan::read_ordered_includes(inputs.lock, start, BuildTarget::resolved_entry_name(target), SourceFingerprint::maximum_snapshot_bytes - inputs.source_tree_bytes, &inputs.dependency_aggregate, &inputs.has_local_build_dependencies, dependency_packages, dependency_order):
                         CliOutput::write_error("error: local dependency graph is invalid, unreadable, or exceeds the combined source-size limits; refusing to compile an incomplete graph\n")
                         return CliStatus::build_failed
-                    destination: mutable BuildExecution::Destination = BuildExecution::Destination{build_directory: [], artifact_label: [], artifact: [], artifact_c_string: [], receipt_path: []}
+                    destination: mutable BuildExecution::Destination = BuildExecution::Destination{build_directory: [], artifact_label: [], artifact: [], artifact_c_string: [], receipt_path: [], started_milliseconds: Platform::monotonic_milliseconds()}
                     toolchain: mutable BuildToolchainSetup::Setup = BuildToolchainSetup::empty()
                     access: mutable BuildExecution::SandboxAccess = BuildExecution::SandboxAccess{home_name: "", dependency_roots: []}
                     if CliStatus::failure(prepare_build(start, options, target, &inputs, &destination, &toolchain, &access)) is failed:
                         return failed
+                    report_plan(target, toolchain, options) if options.verbose
                     workspace: mutable BuildWorkspace::Workspace = BuildWorkspace::empty()
                     return CliStatus::build_failed if not BuildSources::prepare_root(destination.build_directory, start, inputs.source_tree_digest, target.entry, &workspace.snapshot_template, &workspace.snapshot_root, &workspace.snapshot_roots, &workspace.snapshot_total_bytes, &workspace.root_snapshot_entry)
                     if not BuildSnapshots::create_dependencies(&dependency_packages, dependency_order, workspace.snapshot_root, &workspace.snapshot_roots, &workspace.snapshot_total_bytes):
@@ -121,7 +124,9 @@ module BuildCommand:
                 if PackageSelection::publish_path_forbidden(target.entry):
                     CliOutput::write_error("error: selected target entry is not a safe package source path\n")
                     return CliStatus::build_failed
-                return CliStatus::build_failed if not BuildInputs::fingerprint_target(BuildTarget::entry_name(target), &inputs.source_digest)
+                if not BuildInputs::fingerprint_target(BuildTarget::entry_name(target), &inputs.source_digest):
+                    CliOutput::write_error("error: the target's entry file is unreadable or larger than the supported input size\n")
+                    return CliStatus::build_failed
                 destination.build_directory <- Build::output_directory(start, Platform::c_string_equal(options.profile, "release"))
                 destination.artifact_label <- ManifestTargets::artifact_leaf(target.name, target.is_library)
                 ProjectFiles::path_join_bytes_into(destination.build_directory, destination.artifact_label, &destination.artifact)
@@ -138,6 +143,30 @@ module BuildCommand:
                     CliOutput::write_error("error: HOME must name an existing directory to construct the build sandbox\n")
                     return CliStatus::build_failed
                 CliStatus::build_failed if not BuildPaths::sandbox_dependency_roots(inputs.lock, start, &access.dependency_roots) else CliStatus::success
+
+        # With --verbose: the target, profile, compiler files and sandbox.
+        def report_plan(target: BuildTarget::Selection&, toolchain: BuildToolchainSetup::Setup&, options: Model::CommandOptions) -> void can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global.Read:
+                CliOutput::write_error("note: target `")
+                CliOutput::write_bytes(2, target.name)
+                CliOutput::write_error("` (")
+                CliOutput::write_bytes(2, target.kind)
+                CliOutput::write_error(") from ")
+                CliOutput::write_bytes(2, target.entry)
+                CliOutput::write_error(", ")
+                CliOutput::write_error(options.profile)
+                CliOutput::write_error(" profile\n")
+                report_path("note: compiler ", toolchain.compiler)
+                report_path("note: stage1 ", toolchain.environment.stage1_binary)
+                report_path("note: runtime ", toolchain.environment.runtime_object)
+                report_path("note: ", Sandbox::doctor_line())
+
+        # One `--verbose` line: `label` and then `value`.
+        def report_path(label: cstr, value: cstr) -> void can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global.Read:
+                CliOutput::write_error(label)
+                CliOutput::write_error(value)
+                CliOutput::write_error("\n") if Platform::c_string_length(value) == 0.usize() or value[Platform::c_string_length(value) - 1.usize()].u8() != 10
 
         def build_receipt(target: BuildTarget::Selection&, inputs: BuildExecution::Inputs&, toolchain: BuildToolchainSetup::Setup&, options: Model::CommandOptions) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
             receipt: mutable darray[u8] = []
@@ -162,7 +191,7 @@ module BuildCommand:
                 if not BuildSnapshots::remove_all(BuildWorkspace::snapshot_container_name(workspace), workspace.snapshot_roots):
                     CliOutput::write_error("error: unable to remove the verified build source snapshots\n")
                     return CliStatus::build_failed
-                BuildExecution::report_built(destination, " (cached)\n", cached_digest, out_artifact_digest)
+                BuildExecution::report_built(destination, true, cached_digest, out_artifact_digest)
                 CliStatus::success
 
         def prepare_workspace(inputs: BuildExecution::Inputs&, destination: BuildExecution::Destination&, workspace: mutable BuildWorkspace::Workspace&) -> i64 can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:

@@ -127,7 +127,7 @@ if [[ -n "${ELISA_COMPILER_ROOT:-}" ]]; then
   TOOLCHAIN_BUILD_HOME="$TEST_TMP/toolchain-build-home"
   mkdir -m 700 "$TOOLCHAIN_BUILD_HOME"
   TOOLCHAIN_PROJECT="$TEST_TMP/toolchain-build-project"
-  "$BIN" init "$TOOLCHAIN_PROJECT" >/dev/null
+  "$BIN" init "$TOOLCHAIN_PROJECT" --name app >/dev/null
   (
     unset ELISAPKG_COMPILER ELISA_STAGE1_BIN ELISA_RUNTIME_OBJ
     export HOME="$TOOLCHAIN_BUILD_HOME"

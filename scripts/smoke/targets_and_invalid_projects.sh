@@ -6,7 +6,7 @@
 LIB_CASE="$TEST_TMP/library-target-$$"
 LIB_PREFIX="$LIB_CASE/prefix"
 mkdir -p "$LIB_CASE"
-"$BIN" init "$LIB_CASE" --lib >/dev/null
+"$BIN" init "$LIB_CASE" --lib --name app >/dev/null
 (
   cd "$LIB_CASE"
   "$BIN" build >/dev/null
@@ -40,7 +40,7 @@ mkdir -p "$LIB_CASE"
 # without allowing one target's output or run path to shadow another's.
 MULTI_CASE="$TEST_TMP/multi-target-$$"
 mkdir -p "$MULTI_CASE"
-"$BIN" init "$MULTI_CASE" >/dev/null
+"$BIN" init "$MULTI_CASE" --name app >/dev/null
 (
   cd "$MULTI_CASE"
   printf '%s\n' 'def main() -> i64:' '    return 0' > src/tool.elisa

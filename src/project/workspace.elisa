@@ -1,0 +1,81 @@
+# The workspace file, `elisapkg-workspace.json`: the member directories that
+# `--workspace` runs a command in. Each member is an ordinary package with its
+# own manifest and lockfile (D-018).
+include "../json.elisa"
+include "../package/manifest.elisa"
+include "../text/bytes.elisa"
+include "./files.elisa"
+
+module ProjectWorkspace:
+    public:
+        const file_name: cstr = "elisapkg-workspace.json"
+        const maximum_members: usize = 256.usize()
+
+        # Read the workspace file in the current directory into `members`, each
+        # member path followed by a NUL. False when the file is missing or
+        # invalid: not schema version 1, no members, too many, a member that is
+        # not a safe relative path, or one listed twice.
+        def read_members(members: mutable darray[u8]&) -> bool can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            raw: mutable darray[u8] = []
+            ProjectFiles::read_project_document(file_name, &raw) and Json::valid_document(raw) and schema_version_one(raw) and listed_members(raw, members)
+
+    private:
+        # Returned in place of a cursor for a malformed member; a real cursor
+        # is always past the opening bracket.
+        const malformed_member: usize = 0
+
+        def schema_version_one(raw: darray[u8]&) -> bool:
+            version: mutable u64 = 0
+            Json::object_unsigned_value(raw, Json::root_start(raw), Json::root_object_end(raw, Json::root_start(raw)), "schema-version", &version) and version == 1.u64()
+
+        # The strings of the root `members` array.
+        def listed_members(raw: darray[u8]&, members: mutable darray[u8]&) -> bool can[Memory.Allocate, Abort.Panic]:
+            start: usize = Json::root_value_offset(raw, "members")
+            finish: usize = Json::array_end(raw, start) if start < raw.count else 0.usize()
+            start < raw.count and raw[start] == 91 and finish > start and finish < raw.count and read_member_strings(raw, start, finish, members)
+
+        def read_member_strings(raw: darray[u8]&, start: usize, finish: usize, members: mutable darray[u8]&) -> bool can[Memory.Allocate, Abort.Panic]:
+            while cursor < finish |members, cursor: usize = Json::skip_whitespace(raw, start + 1.usize(), finish)|:
+                cursor <- next_member(raw, cursor, finish, members)
+                return false if cursor == malformed_member
+            members.count > 0.usize() and member_count(members) <= maximum_members
+
+        # Read the member string at `cursor` into `members`. Returns the cursor
+        # of the next member or `finish`, or `malformed_member`.
+        def next_member(raw: darray[u8]&, cursor: usize, finish: usize, members: mutable darray[u8]&) -> usize can[Memory.Allocate, Abort.Panic]:
+            close: usize = closing_quote(raw, cursor + 1.usize(), finish)
+            member: darray[u8] = ByteText::with_range([], raw, cursor + 1.usize(), close) if close < finish else []
+            if raw[cursor] != 34 or close >= finish or raw[close] != 34 or not Manifest::valid_dependency_path(member) or listed(members, member):
+                malformed_member
+            else:
+                with_member(members, member, after_separator(raw, Json::skip_whitespace(raw, close + 1.usize(), finish), finish))
+
+        # The first quote or backslash at or after `from`, or `finish`.
+        def closing_quote(raw: darray[u8]&, from: usize, finish: usize) -> usize:
+            for index in from..<finish |found: usize = finish| -> found:
+                found <- index if found == finish and (raw[index] == 34 or raw[index] == 92)
+
+        # After a member: the next member past a comma, or `finish` at the end.
+        def after_separator(raw: darray[u8]&, cursor: usize, finish: usize) -> usize:
+            if cursor >= finish:
+                finish
+            elif raw[cursor] != 44 or Json::skip_whitespace(raw, cursor + 1.usize(), finish) >= finish:
+                malformed_member
+            else:
+                Json::skip_whitespace(raw, cursor + 1.usize(), finish)
+
+        # Append `member` and its NUL, then pass `cursor` on.
+        def with_member(members: mutable darray[u8]&, member: darray[u8]&, cursor: usize) -> usize can[Memory.Allocate, Abort.Panic]:
+            ByteText::append_terminated(members, member) if cursor != malformed_member
+            cursor
+
+        def member_count(members: darray[u8]&) -> usize:
+            for index in 0..<members.count |total: usize = 0.usize()| -> total:
+                total <- total + 1.usize() if members[index] == 0
+
+        # Whether `members` already lists `member`.
+        def listed(members: darray[u8]&, member: darray[u8]&) -> bool:
+            for index in 0..<members.count |found: bool = false, start: usize = 0.usize()| -> found:
+                continue if members[index] != 0
+                found <- true if ByteText::range_equals(members, start, index, member)
+                start <- index + 1.usize()

@@ -1,0 +1,213 @@
+# `elisapkg tree`: the locked packages as a tree from the root package, each
+# with its source. A package's children are the locked packages its manifest,
+# or its cached signed release metadata, declares. A package whose parent is
+# unknown, such as one whose registry metadata is not cached yet, is shown
+# under the root and marked `indirect`. A package already shown with its
+# children is marked `(*)` instead of being expanded again.
+include "../../cache/registry.elisa"
+include "../../json.elisa"
+include "../../platform.elisa"
+include "../../project/lockfile.elisa"
+include "../../package/manifest.elisa"
+include "../../package/model.elisa"
+include "../../project/files.elisa"
+include "../../project/lock_validation.elisa"
+include "../../project/manifest.elisa"
+include "../../text/bytes.elisa"
+include "../output.elisa"
+include "../project_context.elisa"
+include "../status.elisa"
+include "../messages/problems.elisa"
+
+module TreeCommand:
+    public:
+        # Run `tree` in the project at `start`.
+        def run(start: darray[u8]&, options: Model::CommandOptions) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global.Read:
+                return CliProblem::missing_manifest(CliStatus::resolution_failed) if not ProjectContext::manifest_exists()
+                raw: mutable darray[u8] = []
+                package_name: mutable darray[u8] = []
+                package_version: mutable darray[u8] = []
+                lock: mutable darray[u8] = []
+                if not ProjectFiles::read_project_document("elisapkg.json", &raw) or not ProjectManifest::validate(raw, &package_name, &package_version):
+                    CliProblem::invalid_manifest(CliStatus::resolution_failed)
+                elif not ProjectFiles::c_string_file_exists("elisapkg.lock") or not ProjectFiles::read_project_document("elisapkg.lock", &lock) or not LockValidation::matches_manifest(raw, lock, package_name, package_version, start):
+                    CliOutput::write_error("error: elisapkg.lock is missing or does not match elisapkg.json; run `elisapkg resolve`\n")
+                    CliStatus::resolution_failed
+                elif options.json:
+                    CliStatus::success if write_json(locked_packages(lock)) else CliStatus::resolution_failed
+                else:
+                    CliStatus::success if write_tree(locked_packages(lock), raw) else CliStatus::resolution_failed
+
+    private:
+        # A package record of the lock. The root comes first and has no source.
+        struct LockedPackage:
+            name: darray[u8]
+            version: darray[u8]
+            # `path ../util`, `registry`, or empty for the root.
+            source: darray[u8]
+            # The manifest or cached release metadata that declares its
+            # dependencies, or empty when it is not available.
+            declarations: darray[u8]
+
+        # Every object of the lock with a name and a version, in lock order.
+        def locked_packages(lock: darray[u8]&) -> darray[LockedPackage] can[Memory.Allocate, Abort.Panic]:
+            for index in 0..<lock.count |records: mutable darray[LockedPackage] = []| -> records:
+                continue if lock[index] != 123
+                if record_at(lock, index) is record:
+                    records <- records.push(record)
+
+        # The package the object at `start` names, or null.
+        def record_at(lock: darray[u8]&, start: usize) -> LockedPackage? can[Memory.Allocate, Abort.Panic]:
+            record_end: usize = Json::object_end(lock, start)
+            package_name: mutable darray[u8] = []
+            package_version: mutable darray[u8] = []
+            found: bool = record_end > start and Json::object_string_value(lock, start, record_end, "name", &package_name) and Json::object_string_value(lock, start, record_end, "version", &package_version)
+            LockedPackage{name: package_name, version: package_version, source: source_text(lock, start, record_end), declarations: declarations_of(lock, start, record_end)} if found else null
+
+        # A local package's manifest, or a registry release's cached metadata.
+        def declarations_of(lock: darray[u8]&, record_start: usize, record_end: usize) -> darray[u8] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            source_start: mutable usize = 0.usize()
+            source_end: mutable usize = 0.usize()
+            path: mutable darray[u8] = []
+            digest: mutable darray[u8] = []
+            document: mutable darray[u8] = []
+            signature: mutable darray[u8] = []
+            if not Json::object_value_span(lock, record_start, record_end, "source", &source_start, &source_end):
+                []
+            elif Json::object_string_equals_text(lock, source_start, source_end, "type", "path") and Json::object_string_value(lock, source_start, source_end, "path", &path):
+                document if Platform::read_bounded_file(ProjectFiles::path_join(path, "elisapkg.json"), ProjectFiles::project_document_limit, &document) else []
+            elif Lockfile::read_sha256_field(lock, record_start, record_end, "metadata-digest", &digest) and RegistryCache::read_metadata(digest, &document, &signature):
+                document
+            else:
+                []
+
+        # Where a record comes from, read from its `source` object.
+        def source_text(lock: darray[u8]&, record_start: usize, record_end: usize) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            source_start: mutable usize = 0.usize()
+            source_end: mutable usize = 0.usize()
+            kind: mutable darray[u8] = []
+            path: mutable darray[u8] = []
+            if not Json::object_value_span(lock, record_start, record_end, "source", &source_start, &source_end) or not Json::object_string_value(lock, source_start, source_end, "type", &kind):
+                []
+            elif ByteText::equal_text(kind, "path") and Json::object_string_value(lock, source_start, source_end, "path", &path):
+                ByteText::with_bytes(ByteText::with_text([], "path "), path)
+            else:
+                kind
+
+        # The root, then its children, each followed by its own.
+        def write_tree(records: darray[LockedPackage]&, manifest: darray[u8]&) -> bool can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global.Read:
+                if records.count == 0.usize():
+                    false
+                else:
+                    CliOutput::write_bytes(1, records[0].name)
+                    CliOutput::write_ok(" ")
+                    CliOutput::write_bytes(1, records[0].version)
+                    CliOutput::write_ok("\n")
+                    _ = write_children(Graph{records: records, manifest: manifest, reached: reachable(records, manifest)}, 0.usize(), [], unexpanded(records.count))
+                    true
+
+        # The lock's packages with what is needed to find each one's children.
+        struct Graph:
+            records: darray[LockedPackage]&
+            manifest: darray[u8]&
+            # Whether each package can be reached from the root by known edges.
+            reached: darray[bool]
+
+        # Whether `parent` declares `child`. The root declares through the
+        # project manifest.
+        def declares_child(records: darray[LockedPackage]&, manifest: darray[u8]&, parent: usize, child: usize) -> bool can[Memory.Allocate, Abort.Panic]:
+            child != parent and child != 0.usize() and (declares(manifest, records[child].name) if parent == 0.usize() else records[parent].declarations.count > 0.usize() and declares(records[parent].declarations, records[child].name))
+
+        # Whether `document`, a manifest or release metadata, declares `name`.
+        def declares(document: darray[u8]&, name: darray[u8]&) -> bool can[Memory.Allocate, Abort.Panic]:
+            dependency_start: mutable usize = 0.usize()
+            dependency_end: mutable usize = 0.usize()
+            Manifest::find_dependency_span(document, name, &dependency_start, &dependency_end)
+
+        # A child of `parent` in the drawn tree: a declared one, or, under the
+        # root, one no known edge reaches.
+        def is_child(graph: Graph&, parent: usize, child: usize) -> bool can[Memory.Allocate, Abort.Panic]:
+            declares_child(graph.records, graph.manifest, parent, child) or (parent == 0.usize() and child != 0.usize() and not graph.reached[child])
+
+        # The last child of `parent`, or 0 when it has none.
+        def last_child(graph: Graph&, parent: usize) -> usize can[Memory.Allocate, Abort.Panic]:
+            for child in 1..<graph.records.count |last: usize = 0.usize()| -> last:
+                last <- child if is_child(graph, parent, child)
+
+        # Which packages the root reaches through declared edges.
+        def reachable(records: darray[LockedPackage]&, manifest: darray[u8]&) -> darray[bool] can[Memory.Allocate, Abort.Panic]:
+            while changed |reached: mutable darray[bool] = root_only(records.count), changed: bool = true| -> reached:
+                next: darray[bool] = reached_once_more(records, manifest, reached)
+                changed <- count_reached(next) > count_reached(reached)
+                reached <- next
+
+        def root_only(count: usize) -> darray[bool] can[Memory.Allocate, Abort.Panic]:
+            for index in 0..<count |reached: mutable darray[bool] = []| -> reached:
+                reached <- reached.push(index == 0.usize())
+
+        # `reached` and every package a reached package declares.
+        def reached_once_more(records: darray[LockedPackage]&, manifest: darray[u8]&, reached: darray[bool]&) -> darray[bool] can[Memory.Allocate, Abort.Panic]:
+            for child in 0..<records.count |next: mutable darray[bool] = []| -> next:
+                next <- next.push(reached[child] or has_reached_parent(records, manifest, reached, child))
+
+        def has_reached_parent(records: darray[LockedPackage]&, manifest: darray[u8]&, reached: darray[bool]&, child: usize) -> bool can[Memory.Allocate, Abort.Panic]:
+            for parent in 0..<records.count |found: bool = false| -> found:
+                found <- true if not found and reached[parent] and declares_child(records, manifest, parent, child)
+
+        def count_reached(reached: darray[bool]&) -> usize:
+            for index in 0..<reached.count |total: usize = 0.usize()| -> total:
+                total <- total + 1.usize() if reached[index]
+
+        def unexpanded(count: usize) -> darray[bool] can[Memory.Allocate, Abort.Panic]:
+            for index in 0..<count |expanded: mutable darray[bool] = []| -> expanded:
+                expanded <- expanded.push(index == 0.usize())
+
+        # Draw the children of `parent` below `prefix`. Returns which packages
+        # have now been expanded.
+        def write_children(graph: Graph&, parent: usize, prefix: darray[u8], expanded: mutable darray[bool]) -> darray[bool] can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global.Read:
+                for child in 1..<graph.records.count |expanded, last: usize = last_child(graph, parent)| -> expanded:
+                    continue if not is_child(graph, parent, child)
+                    expanded <- write_node(graph, child, Branch{prefix: prefix, last: child == last, indirect: parent == 0.usize() and not declares_child(graph.records, graph.manifest, 0.usize(), child)}, expanded)
+
+        # Where a node is drawn: the text before its branch, whether it is its
+        # parent's last child, and whether it hangs under the root only
+        # because no known edge reaches it.
+        struct Branch:
+            prefix: darray[u8]
+            last: bool
+            indirect: bool
+
+        def write_node(graph: Graph&, index: usize, branch: Branch, expanded: mutable darray[bool]) -> darray[bool] can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global.Read:
+                repeated: bool = expanded[index] and last_child(graph, index) > 0.usize()
+                CliOutput::write_bytes(1, branch.prefix)
+                CliOutput::write_ok("`-- " if branch.last else "|-- ")
+                CliOutput::write_bytes(1, graph.records[index].name)
+                CliOutput::write_ok(" ")
+                CliOutput::write_bytes(1, graph.records[index].version)
+                CliOutput::write_ok(" (")
+                CliOutput::write_bytes(1, graph.records[index].source)
+                CliOutput::write_ok(", indirect)" if branch.indirect else ")")
+                CliOutput::write_ok(" (*)\n" if repeated else "\n")
+                expanded[index] <- true
+                expanded if repeated else write_children(graph, index, ByteText::with_text(ByteText::with_bytes([], branch.prefix), "    " if branch.last else "|   "), expanded)
+
+        # Every locked package, the root first, as name and version objects.
+        def write_json(records: darray[LockedPackage]&) -> bool can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global.Read:
+                if records.count == 0.usize():
+                    false
+                else:
+                    CliOutput::write_ok("{\"schema-version\":1,\"packages\":[")
+                    for index in 0..<records.count:
+                        CliOutput::write_ok("," if index > 0.usize() else "")
+                        CliOutput::write_ok("{\"name\":\"")
+                        CliOutput::write_bytes(1, records[index].name)
+                        CliOutput::write_ok("\",\"version\":\"")
+                        CliOutput::write_bytes(1, records[index].version)
+                        CliOutput::write_ok("\"}")
+                    CliOutput::write_ok("]}\n")
+                    true

@@ -174,29 +174,29 @@ The examples below call `"$ELISAPKG"`. After a bundle install, set
 Pick an unused directory name. Run these commands from a directory where you want to create the project.
 
 ```sh
-"$ELISAPKG" init hello-elisa
-cd hello-elisa
+"$ELISAPKG" init hello
+cd hello
 "$ELISAPKG" check-manifest
 "$ELISAPKG" resolve
 "$ELISAPKG" resolve --frozen
 "$ELISAPKG" tree
 ```
 
-- `src/main.elisa` is the starter program. It exits successfully without printing anything.
+- `src/main.elisa` is the starter program. `"$ELISAPKG" run` builds it and prints `Hello, world!`.
 - `elisapkg.json` is the **manifest**. It describes the package, targets, and dependencies you want.
 - `elisapkg.lock` is the **lockfile**. It records the resolved inputs. Commit it alongside the manifest. After an intentional input change, run `resolve` and review the lockfile diff.
-- `.elisapkg/` holds generated state and artifacts. Add it to your project's Git ignore rules.
+- `.elisapkg/` holds generated state and artifacts. `init` writes a `.gitignore` that excludes it, unless the directory already has one.
 
-The generated package and binary target are named `app`, even though the example directory is named `hello-elisa`. The manifest controls those names.
+The package and its binary target are named after the directory, `hello`; `init --name NAME` chooses another name, and `init --lib` creates a library. A name starts with a lowercase letter and has lowercase letters, digits and single hyphens.
 
 ### 2. Build and run
 
 ```sh
-"$ELISAPKG" build --bin app
-"$ELISAPKG" run --bin app --
+"$ELISAPKG" build --bin hello
+"$ELISAPKG" run --bin hello --
 ```
 
-The default build produces `.elisapkg/build/app`, or `app.exe` on Windows. Put program arguments after `--`. Run `elisapkg doctor` to see which build sandbox this host provides.
+The default build produces `.elisapkg/build/hello`, or `hello.exe` on Windows. Put program arguments after `--`. Run `elisapkg doctor` to see which build sandbox this host provides.
 
 ### 3. Preview and create a package archive
 
@@ -214,13 +214,31 @@ From the example project directory, use a dedicated prefix under your home direc
 
 ```sh
 export ELISAPKG_INSTALL_PREFIX="$HOME/.elisapkg-example"
-"$ELISAPKG" install --local --bin app
-"$ELISAPKG_INSTALL_PREFIX/bin/app"
-"$ELISAPKG" uninstall --local app
+"$ELISAPKG" install --local --bin hello
+"$ELISAPKG_INSTALL_PREFIX/bin/hello"
+"$ELISAPKG" uninstall --local hello
 unset ELISAPKG_INSTALL_PREFIX
 ```
 
 The install destination uses the manifest's package name. Without a custom prefix, the binary goes under `$HOME/.elisapkg/bin` in the [elisapkg home](docs/elisapkg-home.md). On Windows, `HOME` falls back to `USERPROFILE`. Use the full path to run it if that directory is missing from your `PATH`. Keep the same prefix for uninstall so it can find the receipt and check that the installed file still matches.
+
+### 5. Work on several packages at once
+
+A workspace groups packages that are developed together. Put an `elisapkg-workspace.json` next to them:
+
+```json
+{"schema-version": 1, "members": ["app", "util"]}
+```
+
+From that directory, add `--workspace` to a project command to run it in every member, in the listed order:
+
+```sh
+"$ELISAPKG" check-manifest --workspace
+"$ELISAPKG" build --workspace
+"$ELISAPKG" test --workspace
+```
+
+Each member is an ordinary package with its own `elisapkg.json` and `elisapkg.lock`. A note on standard error names each member before its output. The command stops at the first member that fails and exits with that member's status. `run`, `install`, `uninstall` and `publish` name one package, so they don't accept `--workspace`; `add`, `remove` and `update` edit one manifest, so run those in the member's directory.
 
 ## Verifying a CI build candidate
 
@@ -228,12 +246,15 @@ The macOS workflow can produce a downloadable build candidate with an attested e
 
 ## Command reference
 
-Run project commands from the project directory. Where supported, `--manifest-path PATH` selects a different project directory or its `elisapkg.json`. Use `elisapkg --help` for the full command list.
+Run project commands from the project directory. Where supported, `--manifest-path PATH` selects a different project directory or its `elisapkg.json`. Run `elisapkg --help` for the full command list, and `elisapkg help COMMAND` or `elisapkg COMMAND --help` for one command's usage and options. A misspelled command gets a suggestion, and every failure prints an `error:` line that says why. The `error:`, `warning:` and `note:` labels are colored when standard error is a terminal; `--color always|never` overrides that, and `NO_COLOR` turns colors off. `build --verbose` also reports the target, compiler files and sandbox it uses.
 
 | I want to… | Command | What it does |
 | --- | --- | --- |
+| Add a registry package | `add json-lite` | Adds the newest stable release that is not yanked as `^VERSION`. Give `--version RANGE` to choose the range yourself. |
 | Add a sibling library | `add my-lib --path ../my-lib` | Adds a local dependency whose manifest name is `my-lib`. Local dependency builds require exactly one library target per dependency. |
-| Review dependency selections | `tree` or `why my-lib` | Displays the locked graph or explains why a package is present. |
+| Review dependency selections | `tree` or `why my-lib` | Draws the locked packages as a tree, each under the packages that declare it, with its source; or explains why a package is present. Registry packages are nested once `fetch` has cached their metadata; until then they are listed under the root as `indirect`. |
+| See a package's releases | `info json-lite` | Lists the versions in its signed index, newest first, and marks yanked releases and prereleases. It needs no project. |
+| Find newer releases | `outdated` | Lists locked registry packages whose signed index has a newer stable release that is not yanked. It changes nothing; `update NAME` moves to it. |
 | Check a committed lockfile | `resolve --frozen` | Verifies the lockfile without rewriting it. |
 | Verify locked dependencies | `fetch --locked` | Checks local sources and verifies signed releases from the configured file-backed registry. Use `fetch --offline` to check cached registry releases. |
 | Inspect normalized metadata | `metadata --json` | Prints machine-readable package metadata. |
@@ -243,6 +264,7 @@ Run project commands from the project directory. Where supported, `--manifest-pa
 | Remove that installation | `uninstall --local app` | Removes the binary only if it matches its installation receipt. |
 | Use the Elisa agent | `agent install`, then `agent ARGS` | Installs a released Elisa agent core, or with `agent link PATH` uses a local checkout, and runs its `elisa-agent` command. See [the elisapkg home](docs/elisapkg-home.md#the-elisa-agent). |
 | Remove generated build outputs | `clean` | Removes known local build and package outputs. |
+| Complete commands in the shell | `completions bash` | Prints a completion script for bash, zsh or fish; `elisapkg help completions` says where each shell loads it from. |
 | Check release inputs | `publish --dry-run` | Validates release inputs and deterministic archive contents without uploading. |
 
 For scripts, elisapkg uses exit status `0` for success, `2` for usage errors,

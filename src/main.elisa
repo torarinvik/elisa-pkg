@@ -24,6 +24,9 @@ include "./build.elisa"
 include "./text/bytes.elisa"
 include "./cli/arguments.elisa"
 include "./cli/output.elisa"
+include "./cli/messages/help.elisa"
+include "./cli/messages/problems.elisa"
+include "./cli/messages/completions.elisa"
 include "./cli/build_command.elisa"
 include "./cli/maintenance.elisa"
 include "./cli/program.elisa"
@@ -32,8 +35,12 @@ include "./cli/resolution.elisa"
 include "./cli/project_context.elisa"
 include "./cli/local_install.elisa"
 include "./cli/commands/init_command.elisa"
+include "./cli/commands/add_command.elisa"
 include "./cli/commands/install_command.elisa"
 include "./cli/commands/package_command.elisa"
+include "./cli/commands/outdated_command.elisa"
+include "./cli/commands/info_command.elisa"
+include "./cli/commands/tree_command.elisa"
 include "./cli/commands/agent_command.elisa"
 include "./cli/commands/toolchain_command.elisa"
 include "./source/fingerprint.elisa"
@@ -41,6 +48,7 @@ include "./project/transaction.elisa"
 include "./project/lock_validation.elisa"
 include "./project/files.elisa"
 include "./project/manifest.elisa"
+include "./project/workspace.elisa"
 
 module Cli:
     private:
@@ -59,13 +67,16 @@ module Cli:
 
         def run_metadata(start: darray[u8]&, options: Model::CommandOptions) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             can Global.Read:
-                if not ProjectContext::manifest_exists():
-                    CliOutput::write_error("error: could not find elisapkg.json in the current directory\n")
-                    return CliStatus::usage
+                return CliProblem::missing_manifest(CliStatus::usage) if not ProjectContext::manifest_exists()
                 raw: mutable darray[u8] = []
                 name: mutable darray[u8] = []
                 version: mutable darray[u8] = []
-                CliStatus::usage if not ProjectFiles::read_project_document("elisapkg.json", &raw) or not ProjectManifest::validate(raw, &name, &version) or not options.json else report_metadata(name, version)
+                if not options.json:
+                    CliProblem::invalid_arguments("metadata", "`metadata` prints JSON only; pass --json")
+                elif not ProjectFiles::read_project_document("elisapkg.json", &raw) or not ProjectManifest::validate(raw, &name, &version):
+                    CliProblem::invalid_manifest(CliStatus::usage)
+                else:
+                    report_metadata(name, version)
 
         def report_metadata(name: darray[u8]&, version: darray[u8]&) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             can Global.Read:
@@ -91,9 +102,28 @@ module Cli:
         def run_test(argument_count: i64, slots: cstr&&, start: darray[u8]&, options: Model::CommandOptions) -> CliStatus::ExitStatus can[Global{Read,Write}, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             can Global{Read,Write}:
                 raw: mutable darray[u8] = []
+                name: mutable darray[u8] = []
+                version: mutable darray[u8] = []
                 # Reusing the normal build path keeps dependency, lock, and compiler-
                 # environment checks identical while multi-target planning is completed.
-                CliStatus::usage if not ProjectFiles::read_project_document("elisapkg.json", &raw) or not selects_test_target(raw, options) else build_and_run(argument_count, slots, start, options, "test")
+                if not ProjectFiles::read_project_document("elisapkg.json", &raw):
+                    CliProblem::missing_manifest(CliStatus::usage)
+                elif not ProjectManifest::validate(raw, &name, &version):
+                    CliProblem::invalid_manifest(CliStatus::usage)
+                elif not selects_test_target(raw, options):
+                    report_no_test_target(options)
+                else:
+                    build_and_run(argument_count, slots, start, options, "test")
+
+        # A project without test targets has nothing to run, as with `cargo
+        # test`; naming a test target that does not exist is an error.
+        def report_no_test_target(options: Model::CommandOptions) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global.Read:
+                if Platform::c_string_length(options.target_name) > 0.usize():
+                    CliProblem::invalid_arguments("test", "elisapkg.json has no test target with that name")
+                else:
+                    CliOutput::write_ok("no test targets in elisapkg.json; nothing to run\n")
+                    CliStatus::success
 
         # Whether the target `options` names is a test target.
         def selects_test_target(raw: darray[u8]&, options: Model::CommandOptions) -> bool can[Memory.Allocate, Abort.Panic]:
@@ -141,9 +171,11 @@ module Cli:
                 if Platform::c_string_equal(command, "resolve"):
                     return ResolutionCommand::resolve(start, options, false, true)
                 if Platform::c_string_equal(command, "tree"):
-                    return ResolutionCommand::tree(start, options)
+                    return TreeCommand::run(start, options)
                 if Platform::c_string_equal(command, "why"):
                     return ResolutionCommand::why(argument_count, slots, start, options)
+                if Platform::c_string_equal(command, "outdated"):
+                    return OutdatedCommand::run(start, options)
                 if Platform::c_string_equal(command, "metadata"):
                     return run_metadata(start, options)
                 if Platform::c_string_equal(command, "publish"):
@@ -165,21 +197,81 @@ module Cli:
                 CliOutput::write_error("error: unknown command; run `elisapkg --help`\n")
                 CliStatus::usage
 
-        # Help, version, init, agent, and toolchain run without a project. Returns
-        # their status, or null for every other command.
-        def run_project_free_command(argument_count: i64, slots: cstr&&, command: cstr, quiet: mutable bool&) -> i64? can[Global{Read,Write}, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
-            can Global{Read,Write}:
+        # Help and version, and an unknown command. Returns their status, or
+        # null for every known command.
+        def run_help_or_version(argument_count: i64, slots: cstr&&, command: cstr) -> i64? can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global.Read:
                 if Platform::c_string_equal(command, "--help") or Platform::c_string_equal(command, "-h"):
-                    CliOutput::usage()
+                    CliHelp::overview()
                     return CliStatus::success
-                if Platform::c_string_equal(command, "--version"):
+                if Platform::c_string_equal(command, "--version") or Platform::c_string_equal(command, "-V") or Platform::c_string_equal(command, "version"):
                     CliOutput::write_ok("elisapkg 0.1.0\n")
                     return CliStatus::success
+                if Platform::c_string_equal(command, "help"):
+                    return run_help(argument_count, slots)
+                if not CliHelp::known(command):
+                    return report_unknown_command(command)
+                # The agent's own command answers `agent --help`.
+                if not Platform::c_string_equal(command, "agent") and asks_for_help(argument_count, slots):
+                    _ = CliHelp::page(command)
+                    return CliStatus::success
+                if Platform::c_string_equal(command, "completions"):
+                    return CliStatus::success if argument_count == 3 and CliCompletions::write(slots[2].cast[cstr]) else CliProblem::invalid_arguments("completions", "`completions` takes one shell: bash, zsh or fish")
+                null
+
+        # `help` alone, or `help COMMAND`.
+        def run_help(argument_count: i64, slots: cstr&&) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global.Read:
+                if argument_count == 2:
+                    CliHelp::overview()
+                    CliStatus::success
+                elif argument_count > 3:
+                    CliProblem::invalid_arguments("help", "`help` takes at most one command")
+                elif CliHelp::page(slots[2].cast[cstr]):
+                    CliStatus::success
+                else:
+                    report_unknown_command(slots[2].cast[cstr])
+
+        # Whether `--help` or `-h` comes before any `--`.
+        def asks_for_help(argument_count: i64, slots: cstr&&) -> bool can[Unsafe.PointerCast]:
+            while index < argument_count |index: i64 = 2, asked: bool = false, finished: bool = false| -> asked:
+                asked <- |finished|
+                    argument: cstr = slots[index].cast[cstr]
+                    finished <- finished or Platform::c_string_equal(argument, "--")
+                    asked or (not finished and (Platform::c_string_equal(argument, "--help") or Platform::c_string_equal(argument, "-h")))
+                index <- index + 1
+
+        def report_unknown_command(command: cstr) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global.Read:
+                CliOutput::write_error("error: unknown command `")
+                CliOutput::write_error(command)
+                CliOutput::write_error("`\n")
+                if CliHelp::closest(command) is suggestion:
+                    CliOutput::write_error("\n  did you mean `")
+                    CliOutput::write_error(suggestion)
+                    CliOutput::write_error("`?\n")
+                CliOutput::write_error("\nRun `elisapkg help` to see every command.\n")
+                CliStatus::usage
+
+        # The output modes accept only `--quiet` and `--color auto|always|never`.
+        def report_invalid_color(command: cstr) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global.Read:
+                CliProblem::invalid_arguments(command, "--color takes one of auto, always or never, once")
+
+        def report_invalid_manifest_path() -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global.Read:
+                CliOutput::write_error("error: --manifest-path must name a project directory or its elisapkg.json, once\n")
+                CliStatus::usage
+
+        # Init, agent, and toolchain run without a project. Returns their
+        # status, or null for every other command.
+        def run_project_free_command(argument_count: i64, slots: cstr&&, command: cstr, quiet: mutable bool&) -> i64? can[Global{Read,Write}, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global{Read,Write}:
                 if Platform::c_string_equal(command, "init"):
                     initialize_slots: mutable darray[cstr] = []
                     initialize_argument_count: i64 = CliArguments::compact_output_modes(argument_count, slots, &initialize_slots, quiet)
                     CliOutput::configure(quiet, false)
-                    return CliStatus::usage if initialize_argument_count < 0
+                    return report_invalid_color(command) if initialize_argument_count < 0
                     return InitCommand::run(initialize_argument_count, (&initialize_slots[0]).cast[cstr&&] can Unsafe.PointerCast)
                 if Platform::c_string_equal(command, "agent"):
                     # Arguments after `agent` belong to the agent's own command
@@ -189,7 +281,7 @@ module Cli:
                     toolchain_slots: mutable darray[cstr] = []
                     toolchain_argument_count: i64 = CliArguments::compact_output_modes(argument_count, slots, &toolchain_slots, quiet)
                     CliOutput::configure(quiet, false)
-                    return CliStatus::usage if toolchain_argument_count < 0
+                    return report_invalid_color(command) if toolchain_argument_count < 0
                     return ToolchainCommand::run(toolchain_argument_count, (&toolchain_slots[0]).cast[cstr&&] can Unsafe.PointerCast)
                 null
 
@@ -198,14 +290,79 @@ module Cli:
                 slots: cstr&& = argument_vector.cast[cstr&&]
                 CliOutput::configure(false, false)
                 if argument_count <= 1:
-                    CliOutput::usage()
+                    CliHelp::overview()
                     return CliStatus::usage
                 command: cstr = slots[1].cast[cstr]
+                # The agent's own command reads its own `--color`.
+                CliOutput::configure_color(argument_count, slots) if not Platform::c_string_equal(command, "agent")
+                if run_help_or_version(argument_count, slots, command) is answered:
+                    return answered
                 quiet: mutable bool = false
                 if run_project_free_command(argument_count, slots, command, &quiet) is project_free_status:
                     return project_free_status
+                return run_in_workspace(argument_count, slots, command, &quiet) if workspace_requested(argument_count, slots)
                 manifest: mutable ManifestPathOption = ManifestPathOption{path: [], present: false}
-                CliStatus::usage if not read_manifest_path(argument_count, slots, &manifest.path, &manifest.present) else run_with_manifest_path(argument_count, slots, command, manifest, &quiet)
+                report_invalid_manifest_path() if not read_manifest_path(argument_count, slots, &manifest.path, &manifest.present) else run_with_manifest_path(argument_count, slots, command, manifest, &quiet)
+
+        # ---------- workspaces (D-018) ----------------------------------------------------------
+
+        # Whether `--workspace` comes before any `--`.
+        def workspace_requested(argument_count: i64, slots: cstr&&) -> bool can[Unsafe.PointerCast]:
+            for index in 2..<argument_count |found: bool = false, separated: bool = false| -> found:
+                separated <- true if Platform::c_string_equal(slots[index].cast[cstr], "--")
+                found <- true if not separated and Platform::c_string_equal(slots[index].cast[cstr], "--workspace")
+
+        # The project commands a workspace can run in each member. Running or
+        # installing a program and publishing name one package.
+        def workspace_supported(command: cstr) -> bool can[Global.Read]:
+            CliHelp::shared_options(command) == CliHelp::SharedOptions.Project and not (Platform::c_string_equal(command, "run") or Platform::c_string_equal(command, "install") or Platform::c_string_equal(command, "uninstall") or Platform::c_string_equal(command, "publish"))
+
+        # Run `command` in every member of the workspace in the current
+        # directory, in the listed order, stopping at the first failure.
+        def run_in_workspace(argument_count: i64, slots: cstr&&, command: cstr, quiet: mutable bool&) -> CliStatus::ExitStatus can[Global{Read,Write}, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global{Read,Write}:
+                root: mutable darray[u8] = []
+                members: mutable darray[u8] = []
+                if not workspace_supported(command):
+                    CliProblem::invalid_arguments(command, "`--workspace` runs only project commands that do not name one package")
+                elif has_manifest_path(argument_count, slots):
+                    CliProblem::invalid_arguments(command, "--workspace and --manifest-path cannot be given together")
+                elif not ProjectFiles::canonical_existing_c_string_path(".", &root) or not ProjectWorkspace::read_members(&members):
+                    CliOutput::write_error("error: elisapkg-workspace.json is missing or invalid; it needs \"schema-version\": 1 and a \"members\" list of distinct relative package directories\n")
+                    CliStatus::usage
+                else:
+                    run_members(without_workspace_flag(argument_count, slots), command, root, members, quiet)
+
+        def has_manifest_path(argument_count: i64, slots: cstr&&) -> bool can[Unsafe.PointerCast]:
+            for index in 2..<argument_count |found: bool = false| -> found:
+                found <- true if Platform::c_string_equal(slots[index].cast[cstr], "--manifest-path")
+
+        # The arguments without `--workspace` before any `--`.
+        def without_workspace_flag(argument_count: i64, slots: cstr&&) -> darray[cstr] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            for index in 0..<argument_count |kept: mutable darray[cstr] = [], separated: bool = false| -> kept:
+                separated <- true if index >= 2 and Platform::c_string_equal(slots[index].cast[cstr], "--")
+                kept <- kept.push(slots[index].cast[cstr]) if separated or index < 2 or not Platform::c_string_equal(slots[index].cast[cstr], "--workspace")
+
+        def run_members(arguments: darray[cstr], command: cstr, root: darray[u8]&, members: darray[u8]&, quiet: mutable bool&) -> CliStatus::ExitStatus can[Global{Read,Write}, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global{Read,Write}:
+                for index in 0..<members.count |quiet, status: i64 = CliStatus::success, start: usize = 0.usize()| -> status:
+                    continue if members[index] != 0
+                    status <- run_member(arguments, command, root, ByteText::with_range([], members, start, index), quiet) if status == CliStatus::success
+                    start <- index + 1.usize()
+
+        # Run `command` from the directory of `member` under the workspace
+        # `root`, as if it had been run there.
+        def run_member(arguments: darray[cstr]&, command: cstr, root: darray[u8]&, member: darray[u8], quiet: mutable bool&) -> CliStatus::ExitStatus can[Global{Read,Write}, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global{Read,Write}:
+                CliOutput::write_error("note: in workspace member ")
+                CliOutput::write_bytes(2, member)
+                CliOutput::write_error("\n")
+                manifest: ManifestPathOption = ManifestPathOption{path: [], present: false}
+                if not ProjectContext::change_to_manifest_path(ProjectFiles::path_join_bytes(root, member)):
+                    CliOutput::write_error("error: the workspace member is not a directory that can be opened\n")
+                    CliStatus::usage
+                else:
+                    run_with_manifest_path(arguments.count.i64(), ((&arguments[0]).cast[cstr&&] can Unsafe.PointerCast), command, manifest, quiet)
 
         # Remove `--manifest-path` and the output modes from the arguments when
         # needed, then run a dependency edit or any other project command.
@@ -217,13 +374,13 @@ module Cli:
                 compacted: mutable darray[cstr] = []
                 compacted_count: i64 = CliArguments::compact_manifest_arguments(argument_count, slots, &compacted, quiet)
                 CliOutput::configure(quiet, false)
-                return CliStatus::usage if compacted_count <= 0
+                return report_invalid_color(command) if compacted_count <= 0
                 compacted_slots: cstr&& = (&compacted[0]).cast[cstr&&] can Unsafe.PointerCast
                 run_dependency_edit(compacted_count, compacted_slots, command, manifest) if dependency_edit else run_parsed(compacted_count, compacted_slots, command, manifest, quiet)
 
         def run_dependency_edit(argument_count: i64, slots: cstr&&, command: cstr, manifest: ManifestPathOption&) -> CliStatus::ExitStatus can[Global{Read,Write}, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             can Global{Read,Write}:
-                CliStatus::usage if manifest.present and not ProjectContext::change_to_manifest_path(manifest.path) else ResolutionCommand::add(argument_count, slots) if Platform::c_string_equal(command, "add") else ResolutionCommand::remove(argument_count, slots) if Platform::c_string_equal(command, "remove") else ResolutionCommand::update(argument_count, slots)
+                report_unusable_manifest_path() if manifest.present and not ProjectContext::change_to_manifest_path(manifest.path) else AddCommand::run(argument_count, slots) if Platform::c_string_equal(command, "add") else ResolutionCommand::remove(argument_count, slots) if Platform::c_string_equal(command, "remove") else ResolutionCommand::update(argument_count, slots)
 
         # Read the common flags and remove the validated global options.
         def run_parsed(argument_count: i64, slots: cstr&&, command: cstr, manifest: ManifestPathOption&, quiet: mutable bool&) -> CliStatus::ExitStatus can[Global{Read,Write}, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
@@ -243,12 +400,25 @@ module Cli:
             can Global{Read,Write}:
                 flags_ok: bool = CliArguments::read_common_flags(argument_count, slots, command, options, quiet, publish_dry_run)
                 CliOutput::configure(quiet, options.json)
-                flags_ok or report_unknown_option()
+                flags_ok or report_rejected_argument(argument_count, slots, command)
 
-        def report_unknown_option() -> bool can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+        # Name the first argument `command` does not accept.
+        def report_rejected_argument(argument_count: i64, slots: cstr&&, command: cstr) -> bool can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             can Global.Read:
-                CliOutput::write_error("error: unknown option; run `elisapkg --help`\n")
+                region rejected_scope:
+                    rejected: i64 = CliArguments::first_rejected(argument_count, slots, command)
+                    if rejected < 0:
+                        _ = CliProblem::invalid_arguments(command, "invalid arguments")
+                    elif CliArguments::takes_value(slots[rejected].cast[cstr]):
+                        _ = CliProblem::invalid_arguments(command, "an option is repeated, not accepted here, or has a missing or invalid value")
+                    else:
+                        _ = CliProblem::unexpected_argument(command, slots[rejected].cast[cstr])
                 false
+
+        def report_unusable_manifest_path() -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global.Read:
+                CliOutput::write_error("error: --manifest-path names no project directory or elisapkg.json that can be opened\n")
+                CliStatus::usage
 
         def run_dispatch(argument_count: i64, slots: cstr&&, command: cstr, manifest: ManifestPathOption&, common_options: Model::CommandOptions, publish_dry_run: bool) -> CliStatus::ExitStatus can[Global{Read,Write}, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             can Global{Read,Write}:
@@ -257,8 +427,9 @@ module Cli:
                 # `.` means the process working directory and keeps path operations on a
                 # non-empty, well-defined byte buffer.
                 start: mutable darray[u8] = [46]
-                return CliStatus::usage if manifest.present and not ProjectContext::change_to_manifest_path(manifest.path)
+                return report_unusable_manifest_path() if manifest.present and not ProjectContext::change_to_manifest_path(manifest.path)
                 return run_doctor() if Platform::c_string_equal(command, "doctor")
+                return InfoCommand::run(argument_count, slots, options) if Platform::c_string_equal(command, "info")
                 if Platform::c_string_equal(command, "uninstall"):
                     return LocalInstallCommand::uninstall(argument_count, slots)
                 if Platform::c_string_equal(command, "fetch"):

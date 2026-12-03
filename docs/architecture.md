@@ -14,6 +14,7 @@ The current source units are:
 | `Archive` | Bounded archive writing, verification, embedded entry reads, and staged extraction | selected-path serialization and read orchestration | Embedded bytes become available only after the full archive is validated. Native extraction uses the same format rules. |
 | `UstarFields` | Normalized header encoding and validation, entry path checks, and payload boundaries | Octal parsing, checksum calculation, and zero-range checks | Writer and readers share the ustar format limits. |
 | `Manifest` | Manifest schema and entry-path policy | Key and path rules | Filesystem validation stays with callers that know the project root. |
+| `ProjectWorkspace` | Reads `elisapkg-workspace.json` into its member directories | Member-string parsing and duplicate detection | Members must be distinct safe relative paths, at most 256; the file must be schema version 1. `--workspace` in `main` runs a command once per member from that member's directory (D-018). |
 | `ManifestTargets` | Target selection and output names | Target field and suffix helpers | Cleanup plans output names before removing files and works after source files are removed. |
 | `PackageSelection` | Include and exclude matching and archive path policy | Matcher and shared work budget accounting | Selection remains bounded across the full package walk. |
 | `PackageReceipt`, `InstallRecords` | Local archive receipts and installation record codecs | Record format and field validation | An invalid install journal yields no parsed fields. |
@@ -28,6 +29,7 @@ The current source units are:
 | `SemVer` | Version precedence and initial range matching | Requirement parser helpers and grammar constants | Resolver code receives parsed bounds instead of interpreting range text itself. |
 | `Resolve` | Bounded in-memory candidate selection | Catalog cursors and duplicate tracking | Selection is pure and deterministic; providers must authenticate metadata before constructing a catalog. |
 | `Registry` | Local fixture metadata and archive resolution, plus locked read and atomic persistence of TUF checkpoint batches | Fixture trust-root configuration, protected state paths, bounded JSON field extraction, and path assembly | The provider verifies only the local detached-Ed25519 fixture; its checkpoint store is a persistence primitive and does not implement TUF authentication or a remote adapter. |
+| `NewestRelease` | The newest stable, unyanked release in a package's signed index | Line-by-line reading of the version list and its yanked flags | Reads the index without recording trust state, so it never changes rollback evidence. `outdated`, `add NAME` and `info NAME` use it. |
 | `CheckpointRecords` | On-disk scoped checkpoint record format and bounded merge | Row decoding, sorted role keys, and monotonic version and digest checks | The caller supplies authenticated checkpoints. The registry validates batch format and owns locking, clock checks, and persistence. |
 | `Solver` | Bounded backtracking over authenticated candidates | Candidate ordering, trails, and decision limits | It accepts metadata records only; source acquisition, signature checks, and filesystem effects remain outside the solver. |
 | `SolverBudget` | The deterministic work budget and charged byte comparisons shared by solver steps | Prefix comparison | Every solver comparison, constraint check, and parser call charges one budget, so a hostile graph cannot run unbounded. |
@@ -42,7 +44,8 @@ orchestration short and delegates each phase to a focused module:
 
 | Module | Responsibility |
 | --- | --- |
-| `CliArguments`, `CliOutput`, `CliStatus`, `ProjectContext` | Argument grammar, output policy and help text, exit statuses, and project discovery |
+| `CliArguments`, `CliOutput`, `CliStatus`, `ProjectContext` | Argument grammar, output policy (quiet mode and the colors of the `error:`, `warning:` and `note:` labels), exit statuses, and project discovery |
+| `CliHelp`, `CliProblem`, `CliCompletions` (`src/cli/messages/`) | The command overview, one help page per command and the nearest command to a misspelled one; the `error:` lines for invalid arguments, package names and manifests, followed by the command's usage; and the bash, zsh and fish completion scripts, built from the same command table |
 | `BuildCommand` | Orders a build: read the project, prepare inputs, reuse a cached artifact, or compile |
 | `BuildTarget` | Reads the manifest and selects the compiled target |
 | `BuildInputs`, `BuildSources` | Fingerprints the inputs bound to a build receipt and prepares the private source tree |
@@ -53,7 +56,7 @@ orchestration short and delegates each phase to a focused module:
 | `ResolutionCommand` | Resolves, edits, and presents dependency locks |
 | `LocalInstallCommand` | Publishes and removes verified local installations under a per-prefix lock |
 | `MaintenanceCommand`, `ProgramCommand` | Cleans outputs, verifies the package cache, and runs built programs |
-| `InitCommand`, `PackageCommand`, `InstallCommand`, `ToolchainCommand` (`src/cli/commands/`) | Creates a package scaffold, lists or writes the package archive and validates a publish dry run, installs the built binary target locally, and links, lists, selects, and unlinks toolchains |
+| `InitCommand`, `AddCommand`, `PackageCommand`, `InstallCommand`, `OutdatedCommand`, `InfoCommand`, `TreeCommand`, `ToolchainCommand` (`src/cli/commands/`) | Creates a package scaffold, parses `add` and adds a registry package at its newest release, lists or writes the package archive and validates a publish dry run, installs the built binary target locally, lists locked registry packages that have newer releases, shows the versions of a registry package, prints the locked package tree, and links, lists, selects, and unlinks toolchains |
 
 Command modules read the argument vector as an immutable `cstr&&`. Only the
 child-process argument vectors handed to `execvp` are writable.
