@@ -26,9 +26,12 @@ static if ELISA_TARGET_OS_WINDOWS:
             def access(flags: i64) -> u32:
                 return WindowsOpen::DIRECTORY_ACCESS if has(flags, DIRECTORY)
                 mode: i64 = flags & ACCESS_MODE
-                return WindowsOpen::WRITE_ACCESS | WindowsOpen::BASE_ACCESS if mode == WRITE_ONLY
-                return WindowsOpen::READ_ACCESS | WindowsOpen::WRITE_ACCESS if mode == READ_WRITE
-                WindowsOpen::READ_ACCESS
+                if mode == WRITE_ONLY:
+                    WindowsOpen::WRITE_ACCESS | WindowsOpen::BASE_ACCESS
+                elif mode == READ_WRITE:
+                    WindowsOpen::READ_ACCESS | WindowsOpen::WRITE_ACCESS
+                else:
+                    WindowsOpen::READ_ACCESS
 
             def disposition(flags: i64) -> u32:
                 return WindowsOpen::CREATE_NEW if has(flags, CREATE) and has(flags, EXCLUSIVE)
@@ -108,15 +111,14 @@ static if ELISA_TARGET_OS_WINDOWS:
     # Only F_DUPFD (0): the lowest free descriptor at or above `minimum`.
     def native_fcntl(file_descriptor: i64, command: i64, minimum: i64) -> i32 can[Memory.Allocate, Abort.Panic]:
         return WindowsErrors::fail(WindowsErrors::INVALID) if command != 0
-        below: mutable darray[i32] = []
-        found: i32 = while true |below, found: i32 = -1| -> found:
+        # The duplicates below `minimum` are closed once the one to return is found.
+        while true |below: mutable darray[i32] = [], found: i32 = -1| -> found:
             candidate: i32 = windows_duplicate_descriptor(file_descriptor.i32())
             if candidate < 0 or candidate.i64() >= minimum:
+                for descriptor in below:
+                    _ = windows_close_descriptor(descriptor)
                 break candidate
-            below.push(candidate)
-        for descriptor in below:
-            _ = windows_close_descriptor(descriptor)
-        found
+            below <- below.push(candidate)
 
     # Directory metadata is journaled by the file system, so a directory needs no
     # flush. Windows flushes only through a handle with write access, so a file open
@@ -128,16 +130,17 @@ static if ELISA_TARGET_OS_WINDOWS:
         return -1 if handle == 0.usize()
         return 0 if WindowsDescriptors::is_directory(handle)
         return 0 if windows_flush_file(handle) != 0
-        error_code: u32 = windows_last_error()
-        posix_error: i32 = WindowsErrors::from_win32(error_code)
-        return WindowsErrors::fail(posix_error) if posix_error != WindowsErrors::ACCESS_DENIED
-        itself: darray[u16] = [0]
-        writer: usize = WindowsOpen::open_relative(handle, itself, WindowsOpenRequest{access: WindowsOpen::WRITE_ACCESS | WindowsOpen::BASE_ACCESS, disposition: WindowsOpen::OPEN_EXISTING, options: 0})
-        return 0 if writer == 0.usize()
-        flushed: bool = windows_flush_file(writer) != 0
-        flush_error: u32 = windows_last_error()
-        _ = windows_close_handle(writer)
-        0 if flushed else WindowsErrors::fail(WindowsErrors::from_win32(flush_error))
+        posix_error: i32 = WindowsErrors::from_win32(windows_last_error())
+        if posix_error != WindowsErrors::ACCESS_DENIED:
+            WindowsErrors::fail(posix_error)
+        else:
+            writer: usize =
+                itself: darray[u16] = [0]
+                WindowsOpen::open_relative(handle, itself, WindowsOpenRequest{access: WindowsOpen::WRITE_ACCESS | WindowsOpen::BASE_ACCESS, disposition: WindowsOpen::OPEN_EXISTING, options: 0})
+            return 0 if writer == 0.usize()
+            flushed: bool = windows_flush_file(writer) != 0
+            flush_error: u32 = windows_last_error()
+            outcome_after_closing(writer, flushed, flush_error)
 
     # flock's exclusive and non-blocking operations as a byte-range lock at the end of
     # the offset range, where it cannot block reads or writes of the file's data.
@@ -155,25 +158,50 @@ static if ELISA_TARGET_OS_WINDOWS:
     def native_fchmod(file_descriptor: i64, mode: i64) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
         handle: usize = WindowsHandlePaths::handle_of(file_descriptor)
         return -1 if handle == 0.usize()
-        basic: mutable darray[u32] = [0 for _ in 0..<10]
-        return WindowsErrors::fail_with_last_error() if windows_file_information_by_class(handle, 0, (&basic[0]).cast[mutable void&], 40) == 0
-        read_only: bool = (mode & 146) == 0
-        attributes: u32 = (basic[8] | 1) if read_only else (basic[8] & 0xFFFFFFFE)
-        update: darray[u32] = [0, 0, 0, 0, 0, 0, 0, 0, attributes if attributes != 0 else 0x80, 0]
-        itself: darray[u16] = [0]
-        writer: usize = WindowsOpen::open_relative(handle, itself, WindowsOpenRequest{access: WindowsOpen::BASE_ACCESS | WindowsOpen::WRITE_ATTRIBUTES_ACCESS, disposition: WindowsOpen::OPEN_EXISTING, options: 0})
-        return -1 if writer == 0.usize()
-        updated: bool = windows_set_file_information(writer, 0, (&update[0]).cast[void&], 40) != 0
-        error_code: u32 = windows_last_error()
-        _ = windows_close_handle(writer)
-        0 if updated else WindowsErrors::fail(WindowsErrors::from_win32(error_code))
+        attributes: u32 =
+            basic: mutable darray[u32] = [0 for _ in 0..<10]
+            return WindowsErrors::fail_with_last_error() if windows_file_information_by_class(handle, 0, (&basic[0]).cast[mutable void&], 40) == 0
+            read_only: bool = (mode & 146) == 0
+            (basic[8] | 1) if read_only else (basic[8] & 0xFFFFFFFE)
+        set_attributes(handle, attributes)
 
     def native_fchdir(file_descriptor: i64) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
         handle: usize = WindowsHandlePaths::handle_of(file_descriptor)
         return -1 if handle == 0.usize()
         path: mutable darray[u16] = []
-        return WindowsErrors::fail_with_last_error() if not WindowsHandlePaths::final_path(handle, &path)
-        0 if windows_set_current_directory((&path[0]).cast[void&]) != 0 else WindowsErrors::fail_with_last_error()
+        if not WindowsHandlePaths::final_path(handle, &path):
+            WindowsErrors::fail_with_last_error()
+        else:
+            0 if windows_set_current_directory((&path[0]).cast[void&]) != 0 else WindowsErrors::fail_with_last_error()
+
+    # Set the basic attributes of the file open at `handle` through a second
+    # open of it with write-attributes access.
+    def set_attributes(handle: usize, attributes: u32) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+        writer: usize =
+            itself: darray[u16] = [0]
+            WindowsOpen::open_relative(handle, itself, WindowsOpenRequest{access: WindowsOpen::BASE_ACCESS | WindowsOpen::WRITE_ATTRIBUTES_ACCESS, disposition: WindowsOpen::OPEN_EXISTING, options: 0})
+        return -1 if writer == 0.usize()
+        updated: bool =
+            update: darray[u32] = [0, 0, 0, 0, 0, 0, 0, 0, attributes if attributes != 0 else 0x80, 0]
+            windows_set_file_information(writer, 0, (&update[0]).cast[void&], 40) != 0
+        error_code: u32 = windows_last_error()
+        outcome_after_closing(writer, updated, error_code)
+
+    # `result`, once `handle` is closed.
+    def result_after_closing(handle: usize, result: i32) -> i32:
+        _ = windows_close_handle(handle)
+        result
+
+    # `flag`, once `handle` is closed.
+    def flag_after_closing(handle: usize, flag: bool) -> bool:
+        _ = windows_close_handle(handle)
+        flag
+
+    # 0 when `succeeded`, or -1 with errno set from the Win32 `error_code`;
+    # either way once `handle` is closed.
+    def outcome_after_closing(handle: usize, succeeded: bool, error_code: u32) -> i32:
+        _ = windows_close_handle(handle)
+        0 if succeeded else WindowsErrors::fail(WindowsErrors::from_win32(error_code))
 
     def clamp_count(count: usize) -> u32:
         count.u32() if count < 0x40000000.usize() else 0x40000000
