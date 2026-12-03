@@ -12,7 +12,10 @@ module LocalBuildPlan:
         const maximum_packages: usize = 4096.usize()
         const maximum_edges: usize = 65536.usize()
 
-        def read_ordered_includes[@r](lock: darray[u8]&, start: darray[u8]&, root_entry: cstr, source_byte_budget: usize, aggregate: mutable darray[u8]&, has_dependencies: mutable bool&, packages: mutable darray[LocalBuildGraph::Package]& @r, order: mutable darray[usize]& @r) -> bool can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+        # Verify every locked package, then order the ones the target
+        # compiles: all of them for a test target, otherwise only those the
+        # root manifest's `dependencies` reach.
+        def read_ordered_includes[@r](lock: darray[u8]&, start: darray[u8]&, root_manifest: darray[u8]&, include_development: bool, root_entry: cstr, source_byte_budget: usize, aggregate: mutable darray[u8]&, has_dependencies: mutable bool&, packages: mutable darray[LocalBuildGraph::Package]& @r, order: mutable darray[usize]& @r) -> bool can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             aggregate.resize(0)
             has_dependencies <- false
             packages.resize(0)
@@ -23,7 +26,7 @@ module LocalBuildPlan:
             return false if packages_start >= lock.count or packages_end <= packages_start or lock[packages_start] != 91
             root_path: mutable darray[u8] = []
             return false if not ProjectFiles::canonical_existing_path(start, &root_path)
-            read_packages(lock, packages_start + 1.usize(), packages_end, root_path, source_byte_budget, packages) and published_includes(packages, order, root_entry, aggregate, has_dependencies)
+            read_packages(lock, packages_start + 1.usize(), packages_end, root_path, source_byte_budget, packages) and (include_development or selected_dependency_graph(root_manifest, packages)) and published_includes(packages, order, root_entry, aggregate, has_dependencies)
 
     private:
         # Running totals across the lock's packages.
@@ -40,8 +43,13 @@ module LocalBuildPlan:
         # The cursor returned for a lock record that does not verify.
         const malformed_record: usize = 0.usize()
 
+        # Include only the packages reachable from the root's `dependencies`.
+        def selected_dependency_graph(root_manifest: darray[u8]&, packages: mutable darray[LocalBuildGraph::Package]&) -> bool can[Memory.Allocate, Abort.Panic]:
+            root_names: mutable darray[u8] = []
+            Manifest::local_dependency_names(root_manifest, maximum_packages, &root_names) >= 0 and LocalBuildGraph::select_reachable(packages, root_names)
+
         def published_includes[@r](packages: mutable darray[LocalBuildGraph::Package]& @r, order: mutable darray[usize]& @r, root_entry: cstr, aggregate: mutable darray[u8]&, has_dependencies: mutable bool&) -> bool can[Memory.Allocate, Abort.Panic]:
-            return true if packages.count == 0.usize()
+            return true if LocalBuildGraph::included_count(packages) == 0.usize()
             has_dependencies <- true
             LocalBuildGraph::write_ordered_includes(packages, order, root_entry, aggregate)
 
@@ -67,7 +75,7 @@ module LocalBuildPlan:
             cursor if cursor >= packages_end else cursor + 1.usize() if lock[cursor] == 44 else malformed_record
 
         def read_package_record[@r](lock: darray[u8]&, record_start: usize, record_end: usize, root_path: darray[u8]&, source_byte_budget: usize, totals: mutable PlanTotals&, packages: mutable darray[LocalBuildGraph::Package]& @r) -> bool can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
-            package: mutable LocalBuildGraph::Package @r = LocalBuildGraph::Package{name: [], root: [], entry: [], relative_entry: [], source_digest: [], snapshot_entry: [], dependency_names: [], dependents: [], remaining_dependencies: 0}
+            package: mutable LocalBuildGraph::Package @r = LocalBuildGraph::Package{name: [], root: [], entry: [], relative_entry: [], source_digest: [], snapshot_entry: [], dependency_names: [], dependents: [], remaining_dependencies: 0, included: true}
             read_package_fields(lock, record_start, record_end, root_path, source_byte_budget, totals, packages, &package) and pushed_package(packages, package)
 
         def pushed_package[@r](packages: mutable darray[LocalBuildGraph::Package]& @r, package: LocalBuildGraph::Package @r) -> bool can[Memory.Allocate, Abort.Panic]:
@@ -131,7 +139,7 @@ module LocalBuildPlan:
         def has_only_local_dependencies(package_manifest: darray[u8]&) -> bool can[Memory.Allocate, Abort.Panic]:
             registry_roots: mutable darray[Solver::Constraint] = []
             has_local_dependency: mutable bool = false
-            RegistryRoots::collect(package_manifest, &registry_roots, &has_local_dependency) and registry_roots.count == 0.usize()
+            RegistryRoots::collect_dependencies(package_manifest, &registry_roots, &has_local_dependency) and registry_roots.count == 0.usize()
 
         # Read the name, version, and source span of a lock record whose
         # source is a local path.

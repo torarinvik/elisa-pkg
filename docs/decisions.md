@@ -475,3 +475,25 @@ with that member's exit status. Commands that name one package (`run`,
 A shared lock and workspace-wide resolution remain possible later; they would
 need a lock format that records several roots. Fixture:
 `scripts/cli/command_regression.py`.
+
+## D-019: dev-dependencies
+
+`dev-dependencies` declares packages that only the root package's test
+targets use, as in Cargo. They take part in resolution and appear in the same
+lockfile as normal dependencies, so one frozen lock covers every target and a
+test build verifies exactly the graph that `resolve` recorded. A package used
+as a dependency contributes only its `dependencies`; its dev-dependencies are
+never resolved. An alias may appear in only one of the two maps.
+
+Builds verify every locked package, then compile a subset. A `test` target
+compiles the whole graph. A `bin` or `lib` target compiles only the packages
+reachable from the root's `dependencies`, so a test-only library can never be
+linked into a shipped binary, even when its module names clash with the
+root's own code.
+
+Release archives must keep `dev-dependencies` empty, because signed release
+metadata lists only normal dependencies and there is no rule yet for
+stripping test-only entries from the archived manifest. `package` and
+`publish --dry-run` refuse such a manifest with an explicit error rather than
+producing an archive the registry would reject. Fixture:
+`scripts/dev_dependency_build_regression.py`.

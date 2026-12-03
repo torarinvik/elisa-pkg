@@ -33,7 +33,7 @@ def graph_records(dependencies: dict[str, str]) -> str:
             f"        packages.push(LocalBuildGraph::Package{{name: [{name}], "
             f"root: [], entry: [{entry}], relative_entry: [], source_digest: [], "
             f"snapshot_entry: [], dependency_names: [{edges}], dependents: [], "
-            f"remaining_dependencies: 0}})"
+            f"remaining_dependencies: 0, included: true}})"
         )
     return "\n".join(records)
 

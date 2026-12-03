@@ -17,6 +17,37 @@ module LocalBuildGraph:
             dependency_names: mutable darray[u8]
             dependents: mutable darray[usize]
             remaining_dependencies: mutable usize
+            # Whether the selected target compiles this package. Packages
+            # reached only through the root's dev-dependencies are locked and
+            # verified but left out of non-test builds.
+            included: mutable bool
+
+        # The number of packages the selected target compiles.
+        def included_count(packages: darray[Package]&) -> usize:
+            for package_index in 0..<packages.count |total: usize = 0.usize()| -> total:
+                total <- total + 1.usize() if packages[package_index].included
+
+        # Include only the packages reachable from `root_names`, a list of
+        # NUL-terminated package names. Every name must be a locked package.
+        def select_reachable(packages: mutable darray[Package]&, root_names: darray[u8]&) -> bool can[Memory.Allocate, Abort.Panic]:
+            for package_index in 0..<packages.count |packages|:
+                packages[package_index].included <- false
+            # `pending` is a breadth-first queue of included packages whose
+            # dependencies are not yet marked; `next` is its head.
+            pending: mutable darray[usize] =
+                none_pending: darray[usize] = []
+                if marked_names(packages, root_names, none_pending) is roots:
+                    roots
+                else:
+                    return false
+            while next < pending.count |packages, pending, next: usize = 0.usize()| -> true:
+                pending <-
+                    names: darray[u8] = packages[pending[next]].dependency_names.clone()
+                    if marked_names(packages, names, pending) is grown:
+                        grown
+                    else:
+                        return false
+                next <- next + 1.usize()
 
         def write_snapshot_includes(packages: darray[Package]&, order: darray[usize]&, root_entry: darray[u8]&, aggregate: mutable darray[u8]&) -> bool can[Memory.Allocate, Abort.Panic]:
             for order_index in 0..<order.count |packages, order, aggregate|:
@@ -28,11 +59,12 @@ module LocalBuildGraph:
             Build::append_include_path(root_entry, aggregate) and aggregate.count <= maximum_aggregate_bytes
 
         # Packages arrive sorted by name with empty reverse edges and counters.
-        # The pass consumes that graph state and emits prerequisites first.
+        # The pass consumes that graph state and emits the included packages,
+        # prerequisites first.
         def write_ordered_includes[@r](packages: mutable darray[Package]& @r, order: mutable darray[usize]& @r, root_entry: cstr, aggregate: mutable darray[u8]&) -> bool can[Memory.Allocate, Abort.Panic]:
             # Record each dependency edge in reverse and count each package's prerequisites.
             for package_index in 0..<packages.count |packages|:
-                while dependency_cursor < packages[package_index].dependency_names.count |packages, dependency_cursor: usize = 0.usize(), dependency_end: usize = 0.usize(), dependency_name: darray[u8] = []|:
+                while packages[package_index].included and dependency_cursor < packages[package_index].dependency_names.count |packages, dependency_cursor: usize = 0.usize(), dependency_end: usize = 0.usize(), dependency_name: darray[u8] = []|:
                     dependency_end <- while end < packages[package_index].dependency_names.count and packages[package_index].dependency_names[end] != 0 |end: usize = dependency_cursor| -> end:
                         end <- end + 1.usize()
                     dependency_name <- [packages[package_index].dependency_names[byte_index] for byte_index in dependency_cursor..<dependency_end]
@@ -44,8 +76,8 @@ module LocalBuildGraph:
             # Emit ready packages in name order; every package must be emitted once.
             ordered: bool =
                 ready: mutable darray[usize] = for package_index in 0..<packages.count |queue: darray[usize] = []| -> queue:
-                    queue <- enqueue_ready(queue, package_index) if packages[package_index].remaining_dependencies == 0.usize()
-                while ready.count > 0.usize() |packages, ready, order, aggregate| -> order.count == packages.count:
+                    queue <- enqueue_ready(queue, package_index) if packages[package_index].included and packages[package_index].remaining_dependencies == 0.usize()
+                while ready.count > 0.usize() |packages, ready, order, aggregate| -> order.count == included_count(packages):
                     selected: usize = remove_first_ready(&ready)
                     return false if:
                         not Build::append_include_path(packages[selected].entry, aggregate)
@@ -65,6 +97,22 @@ module LocalBuildGraph:
                 Build::append_include_path(root_entry_bytes, aggregate) and aggregate.count <= maximum_aggregate_bytes
 
     private:
+        # Include each named package not yet included and add it to `pending`.
+        # Returns null for a malformed name list or an unlocked name.
+        def marked_names(packages: mutable darray[Package]&, names: darray[u8]&, pending: mutable darray[usize]) -> darray[usize]? can[Memory.Allocate, Abort.Panic]:
+            while cursor < names.count |packages, pending, cursor: usize = 0.usize(), name_end: usize = 0.usize(), package_index: usize = 0.usize()| -> pending:
+                name_end <- while end < names.count and names[end] != 0 |end: usize = cursor| -> end:
+                    end <- end + 1.usize()
+                return null if name_end == cursor or name_end == names.count
+                package_index <-
+                    name: darray[u8] = [names[index] for index in cursor..<name_end]
+                    package_index_for_name(packages, name)
+                return null if package_index >= packages.count
+                cursor <- name_end + 1.usize()
+                if not packages[package_index].included:
+                    packages[package_index].included <- true
+                    pending <- pending.push(package_index)
+
         # Use a minimum-heap of indices so the earliest package by name still
         # wins every tie, including packages that just became ready.
         def enqueue_ready(ready: mutable darray[usize], package_index: usize) -> darray[usize] can[Memory.Allocate, Abort.Panic]:
