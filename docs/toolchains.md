@@ -77,9 +77,13 @@ elisapkg toolchain list
 Set `--prefix` to install under a different private directory. An existing
 installation is preserved. The installer compiles and runs a small Elisa
 program, then registers the compiler snapshot as the default toolchain
-for the installed launcher. The snapshot requires the LLVM build it was
-compiled with. Set `LLVM_CONFIG` if that LLVM is outside the default search
-path.
+for the installed launcher. The snapshot needs an LLVM of the release
+series it was compiled with, such as 23.1, and keeps working when the host
+updates that LLVM's patch release, clang or the system linker. Set
+`LLVM_CONFIG` if that LLVM is outside the default search path. Snapshots of
+compilers before Elisa-compiler 22d4ea2fe also require the exact clang,
+linker and LLVM files of the host that built them; set
+`ELISA_ALLOW_STALE_STAGE1=1` to use one of those on another host.
 
 Package builders can produce a native bundle and its SHA-256 from the
 compiler's installed Stage1 snapshot and a built `elisapkg` executable.
@@ -164,7 +168,7 @@ leave those directories out of their record, so they run under any
 
 The bundle stays in the work directory. Install it on other hosts of the same
 platform with `install` and the SHA-256 that `bootstrap` printed. Those hosts
-need the same LLVM version, but not Go or Z3.
+need an LLVM of the same release series, but not Go or Z3.
 
 ### Stage0 revision
 

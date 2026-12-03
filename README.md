@@ -27,9 +27,10 @@ either install a toolchain bundle or build elisapkg from a compiler checkout.
 
 **From a toolchain bundle.** A verified bundle supplies both `elisac-stage1`
 and `elisapkg`. Give the installer the archive, as a local path or HTTPS URL,
-and its SHA-256 from a trusted source. The compiler needs the LLVM version the
-bundle was built with; set `LLVM_CONFIG` if that LLVM is outside the default
-search path. The installer runs a small Elisa program before it registers the
+and its SHA-256 from a trusted source. The compiler needs an LLVM of the
+release series the bundle was built with, such as 23.1, and accepts any patch
+release of it; set `LLVM_CONFIG` if that LLVM is outside the default search
+path. The installer runs a small Elisa program before it registers the
 toolchain.
 
 ```sh
@@ -38,7 +39,8 @@ export PATH="$HOME/.elisa/bin:$PATH"
 elisapkg toolchain list
 ```
 
-No bundles are published yet. To make one on a host that has a compiler
+Each [release](https://github.com/torarinvik/elisa-pkg/releases) publishes
+bundles with their SHA-256 digests. To make one on a host that has a compiler
 snapshot and a built `elisapkg`, run `pack`; it prints the SHA-256 to
 distribute with the archive:
 
@@ -74,7 +76,8 @@ of Elisa-core; `--stage0-revision` names it explicitly. Sources come from
 GitHub unless `--compiler-source` and `--stage0-source` name other git
 repositories, such as local clones. A rerun reuses finished steps. The bundle
 it leaves in `~/.cache/elisa-bootstrap` installs on other hosts of the same
-platform with `install`; they need the same LLVM version, but not Go or Z3.
+platform with `install`; they need an LLVM of the same release series, but
+not Go or Z3.
 See [toolchains](docs/toolchains.md#building-a-bundle-from-source-on-linux)
 for each step and its options.
 
