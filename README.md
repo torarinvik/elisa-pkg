@@ -259,7 +259,7 @@ Run project commands from the project directory. Where supported, `--manifest-pa
 | Verify locked dependencies | `fetch --locked` | Checks local sources and verifies signed releases from the configured file-backed registry. Use `fetch --offline` to check cached registry releases. |
 | Inspect normalized metadata | `metadata --json` | Prints machine-readable package metadata. |
 | Build a release binary | `build --bin app --profile release` | Places the binary under `.elisapkg/build/release/`. |
-| Run a test target | `test --test app-tests` | Builds and runs a test target you have declared in the manifest. |
+| Run the tests | `test`, or `test --test app-tests` for one | Builds and runs every test target declared in the manifest, then prints `test result: ok. 2 passed; 0 failed`. A failing target does not stop the others, and the command exits with the first failure's status. |
 | Install a local binary | `install --local --bin app` | Installs under `$HOME/.elisapkg/bin` by default. The destination uses the package name. |
 | Remove that installation | `uninstall --local app` | Removes the binary only if it matches its installation receipt. |
 | Use the Elisa agent | `agent install`, then `agent ARGS` | Installs a released Elisa agent core, or with `agent link PATH` uses a local checkout, and runs its `elisa-agent` command. See [the elisapkg home](docs/elisapkg-home.md#the-elisa-agent). |
