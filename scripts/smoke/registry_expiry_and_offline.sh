@@ -100,7 +100,7 @@ binary, root, sources, key, openssl, package, version, expiry = sys.argv[1:]
 root = Path(root)
 project = Path(sources) / package / version
 project.parent.mkdir(parents=True, exist_ok=True)
-subprocess.run([binary, "init", str(project)], check=True, stdout=subprocess.DEVNULL)
+subprocess.run([binary, "init", str(project), "--name", "app"], check=True, stdout=subprocess.DEVNULL)
 manifest_path = project / "elisapkg.json"
 manifest = json.loads(manifest_path.read_text())
 manifest["package"].update(name=package, version=version)
@@ -138,7 +138,7 @@ write_registry_index unused 1 1.0.0
 write_registry_dependency() {
   local app="$1"
   local requirement="$2"
-  "$BIN" init "$app" >/dev/null
+  "$BIN" init "$app" --name app >/dev/null
   python3 - "$app/elisapkg.json" "$requirement" <<'PY'
 from pathlib import Path
 import json, sys

@@ -72,7 +72,7 @@ EOF
     fi
     return "$build_status"
   }
-  "$BIN" init . >/dev/null
+  "$BIN" init . --name app >/dev/null
   "$BIN" check-manifest --manifest-path "$CASE/elisapkg.json" >/dev/null
   printf '%s\n' '{}' > settings.json
   if "$BIN" check-manifest --manifest-path "$CASE/settings.json" >/dev/null 2>&1; then

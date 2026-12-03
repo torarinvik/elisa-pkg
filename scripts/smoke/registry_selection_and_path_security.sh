@@ -14,7 +14,7 @@ mkdir -m 700 -p "$REGISTRY_GRAPH_ROOT" "$REGISTRY_GRAPH_CASE/trust"
 cp "$REGISTRY_EXPIRY_PRIVATE" "$REGISTRY_GRAPH_PRIVATE"
 cp "$REGISTRY_EXPIRY_KEY" "$REGISTRY_GRAPH_KEY"
 chmod 600 "$REGISTRY_GRAPH_PRIVATE" "$REGISTRY_GRAPH_KEY"
-"$BIN" init "$REGISTRY_GRAPH_SOURCE" >/dev/null
+"$BIN" init "$REGISTRY_GRAPH_SOURCE" --name app >/dev/null
 (
   cd "$REGISTRY_GRAPH_SOURCE"
   "$BIN" resolve >/dev/null
@@ -94,7 +94,7 @@ for package, versions in (("foo", ("1.0.0", "2.0.0")), ("bar", ("1.0.0",))):
     ).encode("ascii")
     write_signed(root / package / "index", index)
 PY
-"$BIN" init "$REGISTRY_GRAPH_APP" >/dev/null
+"$BIN" init "$REGISTRY_GRAPH_APP" --name app >/dev/null
 python3 - "$REGISTRY_GRAPH_APP/elisapkg.json" <<'PY'
 from pathlib import Path
 import json, sys
@@ -251,7 +251,7 @@ if selected != {"foo": "2.1.0"}:
     raise SystemExit(f"explicit update did not move to an unyanked release: {selected!r}")
 PY
 REGISTRY_YANKED_APP="$REGISTRY_GRAPH_CASE/fresh-exact-yanked"
-"$BIN" init "$REGISTRY_YANKED_APP" >/dev/null
+"$BIN" init "$REGISTRY_YANKED_APP" --name app >/dev/null
 python3 - "$REGISTRY_YANKED_APP/elisapkg.json" <<'PY'
 from pathlib import Path
 import json, sys

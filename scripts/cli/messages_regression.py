@@ -1,0 +1,153 @@
+#!/usr/bin/env python3
+"""Check the help pages, that every failing command says why, and colors.
+
+Each command has a help page that `elisapkg help COMMAND` and
+`elisapkg COMMAND --help` print alike. An unknown command names itself and
+suggests the nearest one. Every invocation in FAILURES must exit with the
+expected status and write an `error:` line to standard error: a command never
+fails silently. The `error:` label is colored only when standard error is a
+terminal or `--color always` asks, and never under `NO_COLOR`.
+"""
+import os
+import pty
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+BIN = ROOT / 'build/elisapkg'
+COMMANDS = ['init', 'check-manifest', 'add', 'remove', 'update', 'resolve', 'tree', 'why',
+            'metadata', 'build', 'run', 'test', 'clean', 'fetch', 'cache', 'package', 'publish',
+            'install', 'uninstall', 'toolchain', 'agent', 'doctor', 'completions', 'help']
+
+# (arguments, expected exit status), run in a fresh project named `app`.
+FAILURES = [
+    (['buidl'], 2), (['--wat'], 2), (['help', 'nothing'], 2), (['help', 'add', 'more'], 2),
+    (['add'], 2), (['add', 'foo'], 2), (['add', 'foo', '--path'], 2),
+    (['add', 'Foo', '--path', '../x'], 2), (['add', 'foo', '--path', '/absolute'], 2),
+    (['add', 'foo', '--version', 'nope', '--registry', 'primary'], 2),
+    (['add', 'foo', '--version', '1.0.0', '--registry', 'other'], 2),
+    (['add', 'foo', '--path', '../missing'], 3), (['add', 'app', '--path', '.'], 3),
+    (['remove'], 2), (['remove', 'a', 'b'], 2), (['remove', 'INVALID'], 2), (['remove', 'foo'], 3),
+    (['update', 'a', 'b'], 2), (['update', 'INVALID'], 2), (['update', 'app'], 2),
+    (['update', 'foo'], 3),
+    (['why'], 2), (['why', 'INVALID'], 2), (['why', 'foo'], 3), (['why', 'app'], 3),
+    (['metadata'], 2), (['check-manifest', 'extra'], 2), (['resolve', 'extra'], 2),
+    (['resolve', '--list'], 2), (['tree', '--bin', 'app'], 2),
+    (['build', 'extra'], 2), (['build', '--bin'], 2), (['build', '--profile'], 2),
+    (['build', '--profile', 'fast'], 2), (['build', '--bin', 'a', '--bin', 'b'], 2),
+    (['build', '--version'], 2), (['build', '--color', 'purple'], 2), (['build', '--', 'x'], 2),
+    (['run', '--lib', 'app'], 2), (['run', '--bin', 'missing'], 6),
+    (['test'], 2), (['test', '--test', 'missing'], 2),
+    (['clean', 'extra'], 2), (['doctor', 'extra'], 2),
+    (['fetch', 'a', 'b', 'c'], 2), (['fetch', 'foo'], 2), (['fetch', 'INVALID', '1.0.0'], 2),
+    (['cache'], 2), (['cache', 'bogus'], 2), (['cache', 'gc'], 7),
+    (['package', '--nope'], 2), (['package', 'extra'], 2),
+    (['publish', 'extra'], 2),
+    (['install'], 2), (['install', '--local', '--local'], 2), (['install', '--bin', 'app'], 2),
+    (['uninstall'], 2), (['uninstall', 'app'], 2), (['uninstall', '--local'], 2),
+    (['uninstall', '--local', 'INVALID'], 2),
+    (['init', '--wat'], 2), (['init', 'a', 'b'], 2), (['init', '--bin', '--lib'], 2),
+    (['init', '--color', 'purple'], 2), (['init', '.'], 2),
+    (['toolchain'], 2), (['toolchain', 'bogus'], 2), (['toolchain', 'link', 'Bad', '.'], 2),
+    (['toolchain', 'link', 'dev', '/no/such/checkout'], 2),
+    (['completions'], 2), (['completions', 'tcsh'], 2), (['completions', 'bash', 'zsh'], 2),
+    (['--manifest-path'], 2), (['tree', '--manifest-path', '/no/such/project'], 2),
+    (['add', 'foo', '--path', '../x', '--manifest-path', '/no/such/project'], 2),
+]
+
+
+def elisapkg(arguments, cwd, home):
+    return subprocess.run([str(BIN), *arguments], cwd=cwd, capture_output=True, text=True,
+                          timeout=120, check=False,
+                          env={'PATH': '/usr/bin:/bin', 'HOME': str(home),
+                               'ELISAPKG_HOME': str(home / '.elisapkg')})
+
+
+def check_help(work, home):
+    overview = elisapkg(['--help'], work, home)
+    assert overview.returncode == 0 and overview.stderr == '', overview
+    listed = [line.split()[0] for line in overview.stdout.splitlines()
+              if line.startswith('  ') and not line.startswith('   ')
+              and not line.lstrip().startswith('-')]
+    assert listed == COMMANDS, listed
+    assert elisapkg(['help'], work, home).stdout == overview.stdout
+    for command in COMMANDS:
+        page = elisapkg(['help', command], work, home)
+        assert page.returncode == 0 and 'Usage: elisapkg ' + command in page.stdout, page
+        if command not in ('agent', 'help'):
+            for flag in ('--help', '-h'):
+                asked = elisapkg([command, flag], work, home)
+                assert (asked.returncode, asked.stdout) == (0, page.stdout), (command, asked)
+    for spelled, meant in (('buidl', 'build'), ('instal', 'install'), ('tset', 'test')):
+        result = elisapkg([spelled], work, home)
+        assert f'unknown command `{spelled}`' in result.stderr, result
+        assert f'did you mean `{meant}`?' in result.stderr, result
+    assert 'did you mean' not in elisapkg(['frobnicate'], work, home).stderr
+    rejected = elisapkg(['build', '--nope'], work / 'app', home)
+    assert 'unexpected argument `--nope` for `elisapkg build`' in rejected.stderr, rejected
+    assert 'Usage: elisapkg build' in rejected.stderr, rejected
+    for flag in ('--version', '-V', 'version'):
+        assert elisapkg([flag], work, home).stdout.startswith('elisapkg '), flag
+
+
+def check_failures(work, home):
+    silent = []
+    for arguments, expected in FAILURES:
+        result = elisapkg(arguments, work / 'app', home)
+        if result.returncode != expected or 'error:' not in result.stderr:
+            silent.append(f'elisapkg {" ".join(arguments)}: exit {result.returncode}, '
+                          f'expected {expected}; stderr {result.stderr.strip()[:200]!r}')
+    outside = elisapkg(['build'], work, home)
+    if outside.returncode == 0 or 'could not find elisapkg.json' not in outside.stderr:
+        silent.append(f'elisapkg build outside a project: {outside}')
+    assert not silent, 'commands that failed without the expected reason:\n' + '\n'.join(silent)
+
+
+def check_colors(work, home):
+    red_error = '\x1b[1;31merror\x1b[0m: unknown command'
+    assert red_error in elisapkg(['nothing', '--color', 'always'], work, home).stderr
+    assert '\x1b' not in elisapkg(['nothing'], work, home).stderr
+    assert '\x1b' not in elisapkg(['nothing', '--color', 'never'], work, home).stderr
+
+    def on_terminal(extra_environment):
+        environment = {'PATH': '/usr/bin:/bin', 'HOME': str(home), 'TERM': 'xterm',
+                       'ELISAPKG_HOME': str(home / '.elisapkg'), **extra_environment}
+        process_identifier, descriptor = pty.fork()
+        if process_identifier == 0:
+            os.chdir(work)
+            os.execve(str(BIN), [str(BIN), 'nothing'], environment)
+        output = b''
+        while True:
+            try:
+                chunk = os.read(descriptor, 4096)
+            except OSError:
+                break
+            if not chunk:
+                break
+            output += chunk
+        os.waitpid(process_identifier, 0)
+        return output.decode()
+
+    assert red_error in on_terminal({}), on_terminal({})
+    assert '\x1b' not in on_terminal({'NO_COLOR': '1'})
+    assert '\x1b' not in on_terminal({'TERM': 'dumb'})
+
+
+def main():
+    with tempfile.TemporaryDirectory(prefix='cli-messages-', dir=ROOT / 'build') as directory:
+        work = Path(directory).resolve()
+        home = work / 'home'
+        home.mkdir(mode=0o700)
+        created = elisapkg(['init', 'app'], work, home)
+        assert created.returncode == 0, created
+        check_help(work, home)
+        check_failures(work, home)
+        check_colors(work, home)
+    print('CLI messages regression passed')
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

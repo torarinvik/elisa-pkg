@@ -30,7 +30,7 @@ def main() -> int:
     build.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="elisapkg-transaction-", dir=build) as raw:
         project = Path(raw)
-        run("init", str(project), cwd=ROOT, expected=0)
+        run("init", str(project), "--name", "app", cwd=ROOT, expected=0)
         run("resolve", cwd=project, expected=0)
 
         state = project / ".elisapkg"

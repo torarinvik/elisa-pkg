@@ -6,7 +6,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 BIN = ROOT / 'build/elisapkg'
 
 
@@ -16,7 +16,7 @@ def run(args, **kwargs):
 
 with tempfile.TemporaryDirectory(prefix='cli-review-', dir=ROOT / 'build') as directory:
     work = Path(directory)
-    run([BIN, 'init', work / 'project'], stdout=subprocess.DEVNULL)
+    run([BIN, 'init', work / 'project', '--name', 'app'], stdout=subprocess.DEVNULL)
     project = work / 'project'
     conflict_init = subprocess.run([BIN, 'init', work / 'conflict', '--lib', '--bin'], capture_output=True, timeout=120, check=False)
     assert conflict_init.returncode == 2, conflict_init
@@ -45,7 +45,7 @@ with tempfile.TemporaryDirectory(prefix='cli-review-', dir=ROOT / 'build') as di
         result = subprocess.run([BIN, *command], cwd=project, capture_output=True, timeout=120, check=False)
         assert result.returncode == 2, (command, result)
     blocked_project = work / 'blocked'
-    run([BIN, 'init', blocked_project], stdout=subprocess.DEVNULL)
+    run([BIN, 'init', blocked_project, '--name', 'app'], stdout=subprocess.DEVNULL)
     state = blocked_project / '.elisapkg'
     state.mkdir(exist_ok=True)
     guard = state / 'transaction.guard'
@@ -87,7 +87,7 @@ with tempfile.TemporaryDirectory(prefix='cli-review-', dir=ROOT / 'build') as di
     assert guard.read_bytes() == b'not a transaction directory'
     duplicate_manifest_path = subprocess.run([BIN, 'check-manifest', '--manifest-path', project / 'elisapkg.json', '--manifest-path', project / 'elisapkg.json'], capture_output=True, timeout=120, check=False)
     assert duplicate_manifest_path.returncode == 2, duplicate_manifest_path
-    run([BIN, 'init', work / '--quiet'], stdout=subprocess.DEVNULL)
+    run([BIN, 'init', work / '--quiet', '--name', 'app'], stdout=subprocess.DEVNULL)
     result = subprocess.run([BIN, 'check-manifest', '--manifest-path', '--quiet'], cwd=work,
                             capture_output=True, timeout=120, check=False)
     assert result.returncode == 2, result
@@ -152,7 +152,7 @@ with tempfile.TemporaryDirectory(prefix='cli-review-', dir=ROOT / 'build') as di
     assert not (project / '.elisapkg/transaction.guard').exists()
 
     library = work / 'library'
-    run([BIN, 'init', library, '--lib'], stdout=subprocess.DEVNULL)
+    run([BIN, 'init', library, '--lib', '--name', 'app'], stdout=subprocess.DEVNULL)
     install_environment = dict(
         os.environ, ELISAPKG_INSTALL_PREFIX=str(work / 'install-prefix'))
     quiet_library_install = subprocess.run(
@@ -179,7 +179,7 @@ with tempfile.TemporaryDirectory(prefix='cli-review-', dir=ROOT / 'build') as di
         '"targets":[{"name":"nested-util","kind":"lib","entry":"src/main.elisa"}],'
         '"dependencies":{}}\n')
     parent = work / 'parent'
-    run([BIN, 'init', parent], stdout=subprocess.DEVNULL)
+    run([BIN, 'init', parent, '--name', 'app'], stdout=subprocess.DEVNULL)
     manifest = parent / 'elisapkg.json'
     manifest.write_text(
         '{"schema-version":1,"package":{"name":"parent","version":"0.1.0"},'
@@ -196,8 +196,8 @@ with tempfile.TemporaryDirectory(prefix='cli-review-', dir=ROOT / 'build') as di
 
     collision_root = work / 'collision-root'
     collision_dep = work / 'collision-dep'
-    run([BIN, 'init', collision_root], stdout=subprocess.DEVNULL)
-    run([BIN, 'init', collision_dep], stdout=subprocess.DEVNULL)
+    run([BIN, 'init', collision_root, '--name', 'app'], stdout=subprocess.DEVNULL)
+    run([BIN, 'init', collision_dep, '--name', 'app'], stdout=subprocess.DEVNULL)
     collision_manifest = collision_root / 'elisapkg.json'
     collision_manifest.write_text(
         '{"schema-version":1,"package":{"name":"collision-root","version":"0.1.0"},'
@@ -255,5 +255,27 @@ with tempfile.TemporaryDirectory(prefix='cli-review-', dir=ROOT / 'build') as di
                             capture_output=True, timeout=120, check=False)
     assert result.returncode == 6, result
     assert artifact.read_bytes() == b'previous working output'
+
+    # `init` names the package and its target after the directory, or --name.
+    named = subprocess.run([BIN, 'init', work / 'hello-world'], capture_output=True, text=True,
+                           timeout=120, check=True)
+    assert named.stdout == f"created binary package `hello-world` in {work / 'hello-world'}\n", named
+    named_manifest = json.loads((work / 'hello-world/elisapkg.json').read_text())
+    assert named_manifest['package']['name'] == 'hello-world', named_manifest
+    assert named_manifest['targets'] == [{'name': 'hello-world', 'kind': 'bin',
+                                          'entry': 'src/main.elisa'}], named_manifest
+    (work / 'here').mkdir()
+    run([BIN, 'init', '--lib'], cwd=work / 'here', stdout=subprocess.DEVNULL)
+    here_manifest = json.loads((work / 'here/elisapkg.json').read_text())
+    assert here_manifest['package']['name'] == 'here', here_manifest
+    assert here_manifest['targets'][0]['kind'] == 'lib', here_manifest
+    run([BIN, 'init', work / 'Mixed_Case', '--name', 'chosen'], stdout=subprocess.DEVNULL)
+    assert json.loads((work / 'Mixed_Case/elisapkg.json').read_text())['package']['name'] == 'chosen'
+    for arguments in ([work / 'Bad_Name'], [work / 'other', '--name', 'Bad'],
+                      [work / 'other', '--name'], [work / 'other', '--name', 'a', '--name', 'b']):
+        refused = subprocess.run([BIN, 'init', *arguments], capture_output=True, text=True,
+                                 timeout=120, check=False)
+        assert refused.returncode == 2 and 'error:' in refused.stderr, (arguments, refused)
+    assert not (work / 'Bad_Name').exists() and not (work / 'other').exists()
 
 print('CLI regressions passed')

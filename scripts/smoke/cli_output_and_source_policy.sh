@@ -1,13 +1,13 @@
 # Sourced by scripts/test.sh after the shared smoke setup.
 
 # Global output modes are strict: quiet suppresses human success text without
-# hiding JSON results, and color values are validated even though the current
-# renderer intentionally emits no ANSI escapes.
+# hiding JSON results, and color values are validated. Label colors are checked
+# in scripts/cli/messages_regression.py.
 QUIET_FIXTURE="$TEST_TMP/quiet-fixture-$$"
 mkdir "$QUIET_FIXTURE"
-"$BIN" init "$QUIET_FIXTURE" >/dev/null
+"$BIN" init "$QUIET_FIXTURE" --name app >/dev/null
 INIT_MODE_FIXTURE="$TEST_TMP/init-output-modes-$$"
-init_quiet_output="$("$BIN" init "$INIT_MODE_FIXTURE" --quiet 2>/dev/null)"
+init_quiet_output="$("$BIN" init "$INIT_MODE_FIXTURE" --quiet --name app 2>/dev/null)"
 test -z "$init_quiet_output"
 if "$BIN" init "$TEST_TMP/init-color-invalid-$$" --color invalid >/dev/null 2>&1; then
   echo 'init accepted an invalid color mode' >&2
@@ -39,7 +39,7 @@ test "$json_quiet" = '{"schema-version":1,"valid":true,"manifest":"elisapkg.json
 # a credential-store directory must still fingerprint its own source files.
 ANCESTOR_FIXTURE="$TEST_TMP/.config/gcloud/ordinary-package"
 mkdir -p "$TEST_TMP/.config/gcloud"
-"$BIN" init "$ANCESTOR_FIXTURE" >/dev/null
+"$BIN" init "$ANCESTOR_FIXTURE" --name app >/dev/null
 (
   cd "$ANCESTOR_FIXTURE"
   "$BIN" resolve >/dev/null
@@ -58,7 +58,7 @@ mkdir -p "$TEST_TMP/.config/gcloud"
 # If the package root itself is a credential-store directory, its children
 # have ordinary relative names. Resolution must reject that root explicitly.
 for CREDENTIAL_ROOT in "$TEST_TMP/.docker" "$TEST_TMP/.config" "$TEST_TMP/.config/gh"; do
-  "$BIN" init "$CREDENTIAL_ROOT" >/dev/null
+  "$BIN" init "$CREDENTIAL_ROOT" --name app >/dev/null
   if (cd "$CREDENTIAL_ROOT" && "$BIN" resolve >/dev/null 2>&1); then
     echo "resolution accepted a package rooted in a credential store: $CREDENTIAL_ROOT" >&2
     exit 1

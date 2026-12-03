@@ -1,57 +1,99 @@
 # `elisapkg init`: create a package scaffold without overwriting anything.
 include "../../package/manifest_edits.elisa"
+include "../../package/package_identity.elisa"
 include "../../platform.elisa"
 include "../../project/files.elisa"
 include "../../text/bytes.elisa"
 include "../output.elisa"
 include "../status.elisa"
+include "../messages/problems.elisa"
 
 module InitCommand:
     public:
-        # Run `init [--lib|--bin] [PATH]`.
+        # Run `init [PATH] [--bin|--lib] [--name NAME]`.
         def run(argument_count: i64, slots: cstr&&) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             can Global.Read:
-                root: mutable darray[u8] = [46]
-                target_kind: mutable cstr = "bin"
-                if read_arguments(argument_count, slots, &root, &target_kind) is early_status:
+                request: mutable Request = Request{root: [46], library: false, name: []}
+                if read_arguments(argument_count, slots, &request) is early_status:
                     return early_status
-                CliStatus::usage if root.count == 0.usize() or root.count > 4096.usize() else scaffold(root, Platform::c_string_equal(target_kind, "lib"))
+                return CliProblem::invalid_arguments("init", "PATH must be at most 4096 bytes") if request.root.count > 4096.usize()
+                request.name <- directory_name(request.root) if request.name.count == 0.usize()
+                return unusable_name(request.name) if not PackageIdentity::valid_name(request.name)
+                scaffold(request)
 
     private:
+        # What `init` creates: where, which target kind, and the package name,
+        # or an empty name until it is taken from the directory.
+        struct Request:
+            root: mutable darray[u8]
+            library: mutable bool
+            name: mutable darray[u8]
+
         # Parse the `init` arguments. Returns the status to exit with for
-        # invalid arguments or `--help`, or null to continue.
-        def read_arguments(argument_count: i64, slots: cstr&&, root: mutable darray[u8]&, target_kind: mutable cstr&) -> i64? can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+        # invalid arguments, or null to continue.
+        def read_arguments(argument_count: i64, slots: cstr&&, request: mutable Request&) -> i64? can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             can Global.Read:
-                while index < argument_count |index: i64 = 2, target_kind_seen: bool = false, path_seen: bool = false|:
+                while index < argument_count |index: i64 = 2, kind_seen: bool = false, path_seen: bool = false, name_seen: bool = false|:
                     argument: cstr = slots[index].cast[cstr]
                     index <- index + 1
-                    if Platform::c_string_equal(argument, "--lib"):
-                        return CliStatus::usage if target_kind_seen and not Platform::c_string_equal(target_kind, "lib")
-                        target_kind <- "lib"
-                        target_kind_seen <- true
-                    elif Platform::c_string_equal(argument, "--bin"):
-                        return CliStatus::usage if target_kind_seen and not Platform::c_string_equal(target_kind, "bin")
-                        target_kind <- "bin"
-                        target_kind_seen <- true
-                    elif Platform::c_string_equal(argument, "--help"):
-                        CliOutput::usage()
-                        return CliStatus::success
-                    elif Platform::c_string_length(argument) == 0.usize() or argument[0].u8() == 45 or path_seen:
-                        return CliStatus::usage
+                    if Platform::c_string_equal(argument, "--lib") or Platform::c_string_equal(argument, "--bin"):
+                        return conflicting_kinds() if kind_seen and request.library != Platform::c_string_equal(argument, "--lib")
+                        request.library <- Platform::c_string_equal(argument, "--lib")
+                        kind_seen <- true
+                    elif Platform::c_string_equal(argument, "--name"):
+                        return CliProblem::invalid_arguments("init", "--name takes one package name") if name_seen or index >= argument_count
+                        ByteText::append_bounded_text(&request.name, slots[index].cast[cstr])
+                        index <- index + 1
+                        name_seen <- true
+                    elif Platform::c_string_length(argument) == 0.usize() or path_seen:
+                        return CliProblem::invalid_arguments("init", "`init` takes at most one non-empty PATH")
+                    elif argument[0].u8() == 45:
+                        return CliProblem::unexpected_argument("init", argument)
                     else:
-                        root.resize(0)
-                        ByteText::append_bounded_text(root, argument)
+                        request.root.resize(0)
+                        ByteText::append_bounded_text(&request.root, argument)
                         path_seen <- true
                 null
 
-        def scaffold(root: darray[u8]&, library: bool) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+        # The last component of `root`: of its real path when it exists, so
+        # that `.` names the current directory, else of the path as given.
+        def directory_name(root: darray[u8]&) -> darray[u8] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            full: darray[u8] =
+                resolved: mutable darray[u8] = []
+                resolved <- resolved.resize(4096.usize())
+                root_c: darray[u8] = ProjectFiles::with_null_terminator(root)
+                if Platform::resolve_real_path(((&root_c[0]).cast[cstr] can Unsafe.PointerCast), &resolved) is resolved_path:
+                    ByteText::with_bounded_text([], resolved_path)
+                else:
+                    root.clone()
+            last_component(full)
+
+        # The bytes after the last `/` of `path`, ignoring trailing slashes.
+        def last_component(path: darray[u8]&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            finish: usize = for index in 0..<path.count |end: usize = path.count| -> end:
+                end <- path.count - index - 1.usize() if path[path.count - index - 1.usize()] == 47 and end == path.count - index
+            start: usize = for index in 0..<finish |begin: usize = 0.usize()| -> begin:
+                begin <- index + 1.usize() if path[index] == 47
+            [path[index] for index in start..<finish]
+
+        def unusable_name(name: darray[u8]&) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             can Global.Read:
-                manifest_path: darray[u8] = ProjectFiles::path_join(root, "elisapkg.json")
-                if manifest_root_occupied(root, manifest_path):
+                _ = CliProblem::invalid_package_name(name)
+                CliOutput::write_error("note: the package is named after its directory unless --name NAME gives another name\n")
+                CliStatus::usage
+
+        def conflicting_kinds() -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global.Read:
+                CliProblem::invalid_arguments("init", "--bin and --lib cannot be given together")
+
+        def scaffold(request: Request&) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global.Read:
+                manifest_path: darray[u8] = ProjectFiles::path_join(request.root, "elisapkg.json")
+                if manifest_root_occupied(request.root, manifest_path):
                     CliOutput::write_error(occupied_message)
                     CliStatus::usage
                 else:
-                    create_scaffold(root, manifest_path, library)
+                    create_scaffold(request, manifest_path)
 
         # A path counts as occupied when it exists or cannot be checked safely.
         const occupied_message: cstr = "error: the destination already holds a package (elisapkg.json, manifest.json or src/main.elisa), or a directory above it is writable by other users\n"
@@ -64,26 +106,26 @@ module InitCommand:
 
         # Refuse an existing source file before creating any scaffold
         # directories, so a failed init leaves the destination untouched.
-        def create_scaffold(root: darray[u8]&, manifest_path: darray[u8]&, library: bool) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+        def create_scaffold(request: Request&, manifest_path: darray[u8]&) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             can Global.Read:
-                source: darray[u8] = ProjectFiles::path_join(root, "src")
-                state: darray[u8] = ProjectFiles::path_join(root, ".elisapkg")
+                source: darray[u8] = ProjectFiles::path_join(request.root, "src")
+                state: darray[u8] = ProjectFiles::path_join(request.root, ".elisapkg")
                 entry_path: darray[u8] = ProjectFiles::path_join(source, "main.elisa")
                 if ProjectFiles::path_occupied(entry_path):
                     CliOutput::write_error(occupied_message)
                     CliStatus::usage
-                elif not ProjectFiles::make_directory(root) or not ProjectFiles::make_directory(source) or not ProjectFiles::make_directory(state):
+                elif not ProjectFiles::make_directory(request.root) or not ProjectFiles::make_directory(source) or not ProjectFiles::make_directory(state):
                     CliOutput::write_error("error: could not create the package directories; check that the destination's parent exists and only you can write to it\n")
                     CliStatus::source_failed
                 else:
-                    publish_scaffold(manifest_path, entry_path, library)
+                    publish_scaffold(request, manifest_path, entry_path)
 
         # The manifest is published exclusively first. It is kept when the
         # entry file fails: removing it by pathname could delete a file that
         # another actor installed after the first publication.
-        def publish_scaffold(manifest_path: darray[u8]&, entry_path: darray[u8]&, library: bool) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+        def publish_scaffold(request: Request&, manifest_path: darray[u8]&, entry_path: darray[u8]&) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             can Global.Read:
-                manifest: darray[u8] = ManifestEdits::initial_document(library)
+                manifest: darray[u8] = ManifestEdits::initial_document(request.library, request.name)
                 entry: darray[u8] = ByteText::with_text([], "def main() -> i64:\n    return 0\n")
                 if ProjectFiles::path_occupied(entry_path):
                     CliOutput::write_error(occupied_message)
@@ -92,9 +134,13 @@ module InitCommand:
                     CliOutput::write_error("error: could not write elisapkg.json and src/main.elisa\n")
                     CliStatus::source_failed
                 else:
-                    report_created()
+                    report_created(request)
 
-        def report_created() -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+        def report_created(request: Request&) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             can Global.Read:
-                CliOutput::write_ok("created package\n")
+                CliOutput::write_ok("created library package `" if request.library else "created binary package `")
+                CliOutput::write_bytes(1, request.name)
+                CliOutput::write_ok("` in ")
+                CliOutput::write_bytes(1, request.root)
+                CliOutput::write_ok("\n")
                 CliStatus::success
