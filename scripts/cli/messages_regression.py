@@ -43,7 +43,7 @@ FAILURES = [
     (['build', '--profile', 'fast'], 2), (['build', '--bin', 'a', '--bin', 'b'], 2),
     (['build', '--version'], 2), (['build', '--color', 'purple'], 2), (['build', '--', 'x'], 2),
     (['run', '--lib', 'app'], 2), (['run', '--bin', 'missing'], 6),
-    (['test'], 2), (['test', '--test', 'missing'], 2),
+    (['test', '--test', 'missing'], 2),
     (['clean', 'extra'], 2), (['doctor', 'extra'], 2),
     (['fetch', 'a', 'b', 'c'], 2), (['fetch', 'foo'], 2), (['fetch', 'INVALID', '1.0.0'], 2),
     (['cache'], 2), (['cache', 'bogus'], 2), (['cache', 'gc'], 7),

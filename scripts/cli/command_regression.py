@@ -94,8 +94,8 @@ with tempfile.TemporaryDirectory(prefix='cli-review-', dir=ROOT / 'build') as di
     run([BIN, 'check-manifest', '--manifest-path', './--quiet'], cwd=work, stdout=subprocess.DEVNULL)
     result = subprocess.run([BIN, 'update', 'missing'], cwd=project, capture_output=True, timeout=120, check=False)
     assert result.returncode == 3, result
-    result = subprocess.run([BIN, 'test'], cwd=project, capture_output=True, timeout=120, check=False)
-    assert result.returncode == 2, result
+    result = subprocess.run([BIN, 'test'], cwd=project, capture_output=True, text=True, timeout=120, check=False)
+    assert result.returncode == 0 and result.stdout == 'no test targets in elisapkg.json; nothing to run\n', result
     lock = project / 'elisapkg.lock'
     before = lock.stat()
     run([BIN, 'resolve', '--frozen'], cwd=project, stdout=subprocess.DEVNULL)
