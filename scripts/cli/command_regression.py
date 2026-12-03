@@ -283,4 +283,23 @@ with tempfile.TemporaryDirectory(prefix='cli-review-', dir=ROOT / 'build') as di
         assert refused.returncode == 2 and 'error:' in refused.stderr, (arguments, refused)
     assert not (work / 'Bad_Name').exists() and not (work / 'other').exists()
 
+    # `tree` nests local packages under the packages that declare them, and
+    # marks a package already expanded with `(*)`.
+    graph = work / 'graph'
+    graph.mkdir()
+    for name in ('a', 'b', 'c'):
+        run([BIN, 'init', graph / name, '--lib'], stdout=subprocess.DEVNULL)
+    run([BIN, 'init', graph / 'app'], stdout=subprocess.DEVNULL)
+    run([BIN, 'add', 'c', '--path', '../c'], cwd=graph / 'a', stdout=subprocess.DEVNULL)
+    run([BIN, 'add', 'a', '--path', '../a'], cwd=graph / 'b', stdout=subprocess.DEVNULL)
+    run([BIN, 'add', 'a', '--path', '../a'], cwd=graph / 'app', stdout=subprocess.DEVNULL)
+    run([BIN, 'add', 'b', '--path', '../b'], cwd=graph / 'app', stdout=subprocess.DEVNULL)
+    tree = subprocess.run([BIN, 'tree'], cwd=graph / 'app', capture_output=True, text=True,
+                          timeout=120, check=True)
+    assert tree.stdout == ('app 0.1.0\n'
+                           '|-- a 0.1.0 (path ../a)\n'
+                           '|   `-- c 0.1.0 (path ../c)\n'
+                           '`-- b 0.1.0 (path ../b)\n'
+                           '    `-- a 0.1.0 (path ../a) (*)\n'), tree.stdout
+
 print('CLI regressions passed')
