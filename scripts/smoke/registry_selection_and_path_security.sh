@@ -130,6 +130,11 @@ PY
   test "$("$BIN" outdated)" = "foo 1.0.0 -> 2.0.0"
   test "$("$BIN" outdated --json)" = '{"schema-version":1,"outdated":[{"name":"foo","locked":"1.0.0","latest":"2.0.0"}]}'
   test "$(cat elisapkg.lock)" = "$lock_before"
+  # `tree` names each source and marks what the root does not declare.
+  "$BIN" tree > "$REGISTRY_GRAPH_CASE/tree.out"
+  test "$(head -n 1 "$REGISTRY_GRAPH_CASE/tree.out")" = "app 0.1.0"
+  grep -E '^(\|--|`--) foo 1\.0\.0 \(registry\)$' "$REGISTRY_GRAPH_CASE/tree.out" >/dev/null
+  grep -E '^(\|--|`--) bar 1\.0\.0 \(registry, indirect\)$' "$REGISTRY_GRAPH_CASE/tree.out" >/dev/null
 )
 # `add NAME` takes the newest stable release; `--version` alone needs no
 # `--registry primary`.
