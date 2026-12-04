@@ -274,6 +274,23 @@ def check_clean_removes_extracted_releases(fixture: Fixture, application: Path) 
         raise SystemExit("the build after clean did not extract the release again")
 
 
+def check_install(fixture: Fixture, application: Path) -> None:
+    """`install` builds from the verified releases and the installed program runs."""
+    prefix = fixture.work / "install-prefix"
+    prefix.mkdir(mode=0o700)
+    environment = dict(fixture.environment, ELISAPKG_INSTALL_PREFIX=str(prefix))
+    installed = subprocess.run(
+        [str(BIN), "install", "--local", "--frozen"], cwd=application, env=environment, text=True,
+        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=300, check=False,
+    )
+    require(installed, 0, "install with registry dependencies")
+    program = prefix / "bin" / "registry-app"
+    ran = subprocess.run([str(program)], text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                         timeout=60, check=False)
+    require(ran, 0, "run the installed program")
+    require_text(ran, GREETING_TEXT, "run the installed program")
+
+
 def check_tampered_archive(fixture: Fixture, application: Path) -> None:
     """A cached archive whose bytes changed fails closed before compilation."""
     digest = archive_digest(application, "greeting")
@@ -329,6 +346,7 @@ def main() -> int:
             return 0
         check_extracted_tree_is_not_trusted(fixture, application)
         check_clean_removes_extracted_releases(fixture, application)
+        check_install(fixture, application)
         check_tampered_archive(fixture, application)
         check_mixed_graph(fixture, application)
     print("registry dependency build regression passed")
