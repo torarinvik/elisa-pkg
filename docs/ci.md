@@ -94,8 +94,10 @@ developer machine: a cold Stage0 Go build takes about two minutes there, and a
 cold Stage1 seed takes four or five resumed attempts. The job therefore allows
 Stage0 10 minutes and Stage1 30 minutes. The pinned core's `make build` limits
 its Go build to five seconds through an overridable timeout hook. CI sets that
-hook to `scripts/stage0_rebuild_hook.py`, which runs the build directly so the
-supervisor's limit applies. The hook refuses to run outside the supervisor.
+hook to `scripts/stage0_rebuild_hook.py`, which runs the build as its child so
+the supervisor's limit applies. A cold build asks that parent for a longer
+limit with SIGUSR1; the hook lets the request pass, since the supervisor's
+limit governs. The hook refuses to run outside the supervisor.
 Stage1 likewise skips its wrapper's own five-second limit under the supervisor.
 Stage1 gets a new empty SMT proof cache, and the job disables the retained
 analysis server, so every seed starts cold. Measure rebuild speed locally,
@@ -141,3 +143,42 @@ executable and treats every strict never-leak finding as an error. Use
 `scripts/build.sh --strict` to produce `build/elisapkg-strict` with the same
 diagnostics reported as warnings. The source tree checks clean under
 `-Wnever-leak=strict`; keep new code warning-free.
+
+## Windows
+
+`.github/workflows/windows-ci.yml` runs elisapkg on Windows x86-64. It
+follows the compiler's `docs/development/windows.md`: Stage1 compiles itself
+for Windows on another machine, and Windows links the result.
+
+1. An Ubuntu job builds Stage0 and seeds Stage1 from source, as the macOS job
+   does. It then cross-compiles the compiler, its runtime and elisapkg itself
+   for `x86_64-w64-windows-gnu`, and uploads the compiler and runtime objects.
+2. A `windows-latest` job installs MSYS2's CLANG64 clang, lld, LLVM and Z3,
+   links the compiler in a checkout of the same compiler commit with
+   `scripts/link_windows_stage1.sh`, and checks that it builds and runs a
+   program. It then builds elisapkg and runs `scripts/windows_smoke.sh`.
+   A compiler linked on Windows has no seed record, so this job sets
+   `ELISA_ALLOW_STALE_STAGE1=1`.
+
+Windows support arrived in the compiler after the macOS workflow's pin, so
+this workflow pins its own revisions:
+
+| Input | Pinned identity |
+| --- | --- |
+| Elisa compiler | `afbe9e0dcd0c2999d82842eea5da3793a8e3215e` |
+| Elisa core / stage0 | `9433d7118f3899f515fbcd883b662c51b3ab56dd` |
+| `msys2/setup-msys2` | `3c51bf698df1e37b2261f53cb67797b97761185c` (v2.34.0) |
+| `actions/upload-artifact` | `cf430e030ddbb5b0abf93d22962f4752f3646cd9` (v7.0.2) |
+| `actions/download-artifact` | `9000827ccba6bdab643e8b6fd33ac0654aef8333` (v8.0.2) |
+
+MSYS2's packages are the current ones at run time, like Go. The full
+`scripts/test.sh` suite depends on POSIX permission bits and does not run on
+Windows; the smoke test covers project files, path dependencies, source
+snapshots, the low-integrity build sandbox and running the built program.
+
+**Status:** the cross-compile step fails at the pinned compiler. Stage1 at
+`afbe9e0` rejects parts of the compiler's own source (region-escape errors in
+`src/backend` and `lmut` errors in `src/driver/msl`), and the earlier
+revision `1bd33dd` still has the backend errors. The Stage0 build and Stage1
+seed succeed. The job will pass once the compiler compiles itself again and
+the pin moves to that revision.
