@@ -267,7 +267,7 @@ Run project commands from the project directory. Where supported, `--manifest-pa
 | Install a local binary | `install --local --bin app` | Installs under `$HOME/.elisapkg/bin` by default. The destination uses the package name. |
 | Remove that installation | `uninstall --local app` | Removes the binary only if it matches its installation receipt. |
 | Use the Elisa agent | `agent install`, then `agent ARGS` | Installs a released Elisa agent core, or with `agent link PATH` uses a local checkout, and runs its `elisa-agent` command. See [the elisapkg home](docs/elisapkg-home.md#the-elisa-agent). |
-| Remove generated build outputs | `clean` | Removes known local build and package outputs. |
+| Remove generated build outputs | `clean` | Removes known local build and package outputs and extracted registry releases; the verified download cache is kept. |
 | Complete commands in the shell | `completions bash` | Prints a completion script for bash, zsh or fish; `elisapkg help completions` says where each shell loads it from. |
 | Check release inputs | `publish --dry-run` | Validates release inputs and deterministic archive contents without uploading. |
 

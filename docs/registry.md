@@ -61,6 +61,8 @@ private snapshot that must match the fresh fingerprint before the sandboxed
 compiler reads it. Because offline verification checks expiry, a build fails
 once the cached metadata expires, until `fetch` refreshes it. A manifest that
 mixes local and registry dependencies is rejected, as resolution rejects it.
+`elisapkg clean` removes the extracted releases and any leftover staging
+directories, keeping the verified cache, so the next build extracts them again.
 
 The directory must be an absolute, symlink-free path. Its layout is:
 

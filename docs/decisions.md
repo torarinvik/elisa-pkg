@@ -525,7 +525,9 @@ tree is published at `.elisapkg/sources/<archive-digest>/` by rename. A tree
 already at that path is kept only when its fingerprint equals the fresh one;
 otherwise it is removed and replaced. Extracting every time keeps the design
 free of a second trusted record, and the content-addressed path keeps the
-dependency aggregate, and so the receipt, stable between builds. The release
+dependency aggregate, and so the receipt, stable between builds. `clean` removes
+the extracted trees and leftover staging directories, and only those: other
+entries keep `.elisapkg/sources/` in place. The release
 manifest is read from the verified archive, must validate at the extracted
 root, must name the locked package and version, must have exactly one `lib`
 target, and may name only registry dependencies.

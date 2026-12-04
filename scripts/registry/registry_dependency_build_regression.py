@@ -257,6 +257,23 @@ def check_extracted_tree_is_not_trusted(fixture: Fixture, application: Path) -> 
         raise SystemExit("the edited extraction was not replaced from the verified archive")
 
 
+def check_clean_removes_extracted_releases(fixture: Fixture, application: Path) -> None:
+    """`clean` removes extracted releases and the next build extracts them again."""
+    sources = application / ".elisapkg" / "sources"
+    unrelated = sources / "kept-by-clean"
+    unrelated.write_text("not elisapkg's\n", encoding="utf-8")
+    cleaned = cli(fixture, application, "clean")
+    require(cleaned, 0, "clean with extracted registry releases")
+    if sorted(entry.name for entry in sources.iterdir()) != ["kept-by-clean"]:
+        raise SystemExit("clean left extracted releases or removed an unrelated file")
+    unrelated.unlink()
+    rebuilt = cli(fixture, application, "run", "--frozen")
+    require(rebuilt, 0, "run after clean")
+    require_text(rebuilt, GREETING_TEXT, "run after clean")
+    if not (sources / archive_digest(application, "greeting")).is_dir():
+        raise SystemExit("the build after clean did not extract the release again")
+
+
 def check_tampered_archive(fixture: Fixture, application: Path) -> None:
     """A cached archive whose bytes changed fails closed before compilation."""
     digest = archive_digest(application, "greeting")
@@ -311,6 +328,7 @@ def main() -> int:
         if not check_offline_build_and_run(fixture, application):
             return 0
         check_extracted_tree_is_not_trusted(fixture, application)
+        check_clean_removes_extracted_releases(fixture, application)
         check_tampered_archive(fixture, application)
         check_mixed_graph(fixture, application)
     print("registry dependency build regression passed")
