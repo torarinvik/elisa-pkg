@@ -1,4 +1,5 @@
-# `elisapkg init`: create a package scaffold without overwriting anything.
+# `elisapkg init` and `elisapkg new`: create a package scaffold without
+# overwriting anything. `new` creates its directory, which must not exist.
 include "../../package/manifest_edits.elisa"
 include "../../package/package_identity.elisa"
 include "../../platform.elisa"
@@ -10,13 +11,17 @@ include "../messages/problems.elisa"
 
 module InitCommand:
     public:
-        # Run `init [PATH] [--bin|--lib] [--name NAME]`.
-        def run(argument_count: i64, slots: cstr&&) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+        # Run `init [PATH] [--bin|--lib] [--name NAME]` or `new PATH ...`;
+        # `command` is the one that was given.
+        def run(command: cstr, argument_count: i64, slots: cstr&&) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             can Global.Read:
-                request: mutable Request = Request{root: [46], library: false, name: []}
-                if read_arguments(argument_count, slots, &request) is early_status:
+                request: mutable Request = Request{root: [46], library: false, name: [], path_given: false}
+                if read_arguments(command, argument_count, slots, &request) is early_status:
                     return early_status
-                return CliProblem::invalid_arguments("init", "PATH must be at most 4096 bytes") if request.root.count > 4096.usize()
+                return CliProblem::invalid_arguments(command, "PATH must be at most 4096 bytes") if request.root.count > 4096.usize()
+                if Platform::c_string_equal(command, "new"):
+                    return CliProblem::invalid_arguments(command, "`new` needs the PATH of the directory to create") if not request.path_given
+                    return destination_exists(request.root) if ProjectFiles::path_occupied(request.root)
                 request.name <- directory_name(request.root) if request.name.count == 0.usize()
                 return unusable_name(request.name) if not PackageIdentity::valid_name(request.name)
                 scaffold(request)
@@ -28,31 +33,34 @@ module InitCommand:
             root: mutable darray[u8]
             library: mutable bool
             name: mutable darray[u8]
+            # Whether PATH was given rather than taken to be `.`.
+            path_given: mutable bool
 
         # Parse the `init` arguments. Returns the status to exit with for
         # invalid arguments, or null to continue.
-        def read_arguments(argument_count: i64, slots: cstr&&, request: mutable Request&) -> i64? can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+        def read_arguments(command: cstr, argument_count: i64, slots: cstr&&, request: mutable Request&) -> i64? can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             can Global.Read:
                 while index < argument_count |index: i64 = 2, kind_seen: bool = false, path_seen: bool = false, name_seen: bool = false|:
                     argument: cstr = slots[index].cast[cstr]
                     index <- index + 1
                     if Platform::c_string_equal(argument, "--lib") or Platform::c_string_equal(argument, "--bin"):
-                        return conflicting_kinds() if kind_seen and request.library != Platform::c_string_equal(argument, "--lib")
+                        return conflicting_kinds(command) if kind_seen and request.library != Platform::c_string_equal(argument, "--lib")
                         request.library <- Platform::c_string_equal(argument, "--lib")
                         kind_seen <- true
                     elif Platform::c_string_equal(argument, "--name"):
-                        return CliProblem::invalid_arguments("init", "--name takes one package name") if name_seen or index >= argument_count
+                        return CliProblem::invalid_arguments(command, "--name takes one package name") if name_seen or index >= argument_count
                         ByteText::append_bounded_text(&request.name, slots[index].cast[cstr])
                         index <- index + 1
                         name_seen <- true
                     elif Platform::c_string_length(argument) == 0.usize() or path_seen:
-                        return CliProblem::invalid_arguments("init", "`init` takes at most one non-empty PATH")
+                        return CliProblem::invalid_arguments(command, "takes at most one non-empty PATH")
                     elif argument[0].u8() == 45:
-                        return CliProblem::unexpected_argument("init", argument)
+                        return CliProblem::unexpected_argument(command, argument)
                     else:
                         request.root.resize(0)
                         ByteText::append_bounded_text(&request.root, argument)
                         path_seen <- true
+                        request.path_given <- true
                 null
 
         # The last component of `root`: of its real path when it exists, so
@@ -82,9 +90,17 @@ module InitCommand:
                 CliOutput::write_error("note: the package is named after its directory unless --name NAME gives another name\n")
                 CliStatus::usage
 
-        def conflicting_kinds() -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+        def conflicting_kinds(command: cstr) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             can Global.Read:
-                CliProblem::invalid_arguments("init", "--bin and --lib cannot be given together")
+                CliProblem::invalid_arguments(command, "--bin and --lib cannot be given together")
+
+        def destination_exists(path: darray[u8]&) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global.Read:
+                CliOutput::write_error("error: destination `")
+                CliOutput::write_bytes(2, path)
+                CliOutput::write_error("` already exists\n")
+                CliOutput::write_error("note: use `elisapkg init PATH` to create a package in an existing directory\n")
+                CliStatus::usage
 
         def scaffold(request: Request&) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             can Global.Read:

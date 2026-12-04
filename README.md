@@ -174,7 +174,7 @@ The examples below call `"$ELISAPKG"`. After a bundle install, set
 Pick an unused directory name. Run these commands from a directory where you want to create the project.
 
 ```sh
-"$ELISAPKG" init hello
+"$ELISAPKG" new hello
 cd hello
 "$ELISAPKG" check-manifest
 "$ELISAPKG" resolve
@@ -185,9 +185,9 @@ cd hello
 - `src/main.elisa` is the starter program. `"$ELISAPKG" run` builds it and prints `Hello, world!`.
 - `elisapkg.json` is the **manifest**. It describes the package, targets, and dependencies you want.
 - `elisapkg.lock` is the **lockfile**. It records the resolved inputs. Commit it alongside the manifest. After an intentional input change, run `resolve` and review the lockfile diff.
-- `.elisapkg/` holds generated state and artifacts. `init` writes a `.gitignore` that excludes it, unless the directory already has one.
+- `.elisapkg/` holds generated state and artifacts. `new` and `init` write a `.gitignore` that excludes it, unless the directory already has one.
 
-The package and its binary target are named after the directory, `hello`; `init --name NAME` chooses another name, and `init --lib` creates a library. A name starts with a lowercase letter and has lowercase letters, digits and single hyphens.
+`new` creates the directory, and `init` creates a package in a directory that already exists, the current one by default. The package and its binary target are named after the directory, `hello`; `--name NAME` chooses another name, and `--lib` creates a library. A name starts with a lowercase letter and has lowercase letters, digits and single hyphens.
 
 ### 2. Build and run
 
@@ -262,7 +262,7 @@ Run project commands from the project directory. Where supported, `--manifest-pa
 | Inspect normalized metadata | `metadata --json` | Prints machine-readable package metadata. |
 | Build everything | `build`, or `build --all-targets` to include tests | Builds every `bin` and `lib` target in manifest order, stopping at the first failure. Name one target with `--bin`, `--lib` or `--test`. |
 | Check a target without building it | `check` | Type-checks and verifies the default target, or the one `--bin`, `--lib` or `--test` names, in the build sandbox. It writes no artifact. |
-| Build a release binary | `build --bin app --profile release` | Places the binary under `.elisapkg/build/release/`. |
+| Build a release binary | `build --bin app --release` | Places the binary under `.elisapkg/build/release/`. |
 | Run the tests | `test`, or `test --test app-tests` for one | Builds and runs every test target declared in the manifest, then prints `test result: ok. 2 passed; 0 failed`. A failing target does not stop the others, and the command exits with the first failure's status. |
 | Install a local binary | `install --local --bin app` | Installs under `$HOME/.elisapkg/bin` by default. The destination uses the package name. |
 | Remove that installation | `uninstall --local app` | Removes the binary only if it matches its installation receipt. |

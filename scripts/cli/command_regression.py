@@ -267,6 +267,15 @@ with tempfile.TemporaryDirectory(prefix='cli-review-', dir=ROOT / 'build') as di
     # A binary greets, and build outputs are kept out of version control.
     assert 'puts("Hello, world!")' in (work / 'hello-world/src/main.elisa').read_text()
     assert (work / 'hello-world/.gitignore').read_text() == '/.elisapkg/\n'
+    # `new` creates its directory, like `init`, and refuses one that exists.
+    created = subprocess.run([BIN, 'new', work / 'fresh', '--lib'], capture_output=True, text=True,
+                             timeout=120, check=True)
+    assert created.stdout == f"created library package `fresh` in {work / 'fresh'}\n", created
+    assert json.loads((work / 'fresh/elisapkg.json').read_text())['targets'][0]['kind'] == 'lib'
+    for arguments in (['new'], ['new', work / 'fresh'], ['new', work / 'hello-world']):
+        refused = subprocess.run([BIN, *arguments], capture_output=True, text=True, timeout=120, check=False)
+        assert refused.returncode == 2 and refused.stderr.startswith('error: '), refused
+    assert 'already exists' in refused.stderr and 'elisapkg init PATH' in refused.stderr, refused
     (work / 'here').mkdir()
     (work / 'here/.gitignore').write_text('kept\n')
     run([BIN, 'init', '--lib'], cwd=work / 'here', stdout=subprocess.DEVNULL)

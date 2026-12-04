@@ -235,6 +235,18 @@ PY
   else
     test "$?" -eq 2
   fi
+  # `--release` is `--profile release`, reported at the release path.
+  release_build="$("$BIN" build --release)"
+  test "$release_build" = "built .elisapkg/build/release/app (cached)"
+  for conflicting in "--release --profile debug" "--release --release"; do
+    # shellcheck disable=SC2086
+    if "$BIN" build $conflicting >/dev/null 2>&1; then
+      echo "build accepted $conflicting" >&2
+      exit 1
+    else
+      test "$?" -eq 2
+    fi
+  done
   if "$BIN" update app >/dev/null 2>&1; then
     echo "targeted update accepted the root package" >&2
     exit 1
