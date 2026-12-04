@@ -12,7 +12,8 @@ publishing or signing credentials.
 runner, also with `ELISAPKG_REQUIRE_SANDBOX_TESTS=1`, so the Landlock and
 seccomp build sandbox, the POSIX ACL trust checks and the Linux FFI layouts are
 exercised on every pull request. It follows the macOS job's steps with the same
-compiler and core revisions. LLVM comes from apt.llvm.org after the toolchain
+compiler and core revisions. LLVM 23, the major those revisions build
+against (`ELISA_LLVM_MAJOR`), comes from apt.llvm.org after the toolchain
 installer checks the archive key's fingerprint, and Z3 from its release archive
 checked against a pinned SHA-256 digest. The pinned core's `make build` keeps
 only a few environment variables, so cgo uses `gcc` and `g++`; the job points
