@@ -1,0 +1,138 @@
+# `elisapkg test`: build and run test targets. `--test NAME` runs one test
+# target. Without it every test target runs in manifest order, even after a
+# failure, and a summary names the targets that failed, as `cargo test
+# --no-fail-fast` does.
+include "../../package/model.elisa"
+include "../../package/targets.elisa"
+include "../../platform.elisa"
+include "../../project/files.elisa"
+include "../../project/manifest.elisa"
+include "../../text/bytes.elisa"
+include "../build_command.elisa"
+include "../output.elisa"
+include "../program.elisa"
+include "../status.elisa"
+include "../messages/problems.elisa"
+
+module TestCommand:
+    public:
+        # Run `test [--test NAME] [-- ARGS...]` in the project at `start`.
+        def run(argument_count: i64, slots: cstr&&, start: darray[u8]&, options: Model::CommandOptions) -> CliStatus::ExitStatus can[Global{Read,Write}, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global{Read,Write}:
+                raw: mutable darray[u8] = []
+                name: mutable darray[u8] = []
+                version: mutable darray[u8] = []
+                if not ProjectFiles::read_project_document("elisapkg.json", &raw):
+                    CliProblem::missing_manifest(CliStatus::usage)
+                elif not ProjectManifest::validate(raw, &name, &version):
+                    CliProblem::invalid_manifest(CliStatus::usage)
+                elif Platform::c_string_length(options.target_name) > 0.usize():
+                    run_named(argument_count, slots, start, options, raw)
+                else:
+                    run_every(argument_count, slots, start, options, raw)
+
+    private:
+        # The outcome of running several test targets: how many passed, the
+        # names of those that failed (each followed by a NUL byte), and the
+        # status of the first failure.
+        struct Summary:
+            passed: u64
+            failed: u64
+            failed_names: darray[u8]
+            first_failure: i64
+
+        # Run the test target `options` names; naming a target that is not a
+        # test target is an error.
+        def run_named(argument_count: i64, slots: cstr&&, start: darray[u8]&, options: Model::CommandOptions, raw: darray[u8]&) -> CliStatus::ExitStatus can[Global{Read,Write}, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global{Read,Write}:
+                selected_name: mutable darray[u8] = []
+                selected_kind: mutable darray[u8] = []
+                selected_entry: mutable darray[u8] = []
+                if not ManifestTargets::select_target(raw, options.target_name, "test", &selected_name, &selected_kind, &selected_entry) or not ByteText::equal_text(selected_kind, "test"):
+                    CliProblem::invalid_arguments("test", "elisapkg.json has no test target with that name")
+                else:
+                    build_and_run(argument_count, slots, start, options)
+
+        # Run every test target. A project without test targets has nothing to
+        # run, which is not an error.
+        def run_every(argument_count: i64, slots: cstr&&, start: darray[u8]&, options: Model::CommandOptions, raw: darray[u8]&) -> CliStatus::ExitStatus can[Global{Read,Write}, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global{Read,Write}:
+                if ManifestTargets::test_target_names(raw) is names:
+                    if names.count == 0.usize():
+                        CliOutput::write_ok("no test targets in elisapkg.json; nothing to run\n")
+                        CliStatus::success
+                    else:
+                        reported(run_each(argument_count, slots, start, options, names))
+                else:
+                    CliProblem::invalid_manifest(CliStatus::usage)
+
+        # Run each NUL-terminated name in `names` and tally the results.
+        def run_each(argument_count: i64, slots: cstr&&, start: darray[u8]&, options: Model::CommandOptions, names: darray[u8]&) -> Summary can[Global{Read,Write}, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global{Read,Write}:
+                while cursor < names.count |cursor: usize = 0.usize(), name_end: usize = 0.usize(), summary: Summary = Summary{passed: 0.u64(), failed: 0.u64(), failed_names: [], first_failure: CliStatus::success}| -> summary:
+                    name_end <- while end < names.count and names[end] != 0 |end: usize = cursor| -> end:
+                        end <- end + 1.usize()
+                    summary <-
+                        terminated_name: darray[u8] = [names[index] for index in cursor..<(name_end + 1.usize())]
+                        with_result(summary, terminated_name, run_target(argument_count, slots, start, options, terminated_name))
+                    cursor <- name_end + 1.usize()
+
+        # Build and run the test target `terminated_name`, announcing it on
+        # standard error first.
+        def run_target(argument_count: i64, slots: cstr&&, start: darray[u8]&, options: Model::CommandOptions, terminated_name: darray[u8]&) -> i64 can[Global{Read,Write}, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            requires terminated_name.count > 1
+            can Global{Read,Write}:
+                announce(terminated_name)
+                target_name: cstr = (&terminated_name[0]).cast[cstr] can Unsafe.PointerCast
+                build_and_run(argument_count, slots, start, Model::CommandOptions{locked: options.locked, offline: options.offline, frozen: options.frozen, json: options.json, verbose: options.verbose, profile: options.profile, target_name: target_name, target_kind: "test", update_name: options.update_name})
+
+        # Say on standard error which test target runs next.
+        def announce(terminated_name: darray[u8]&) -> void can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global.Read:
+                CliOutput::write_error("note: running test target ")
+                # The name with its NUL byte turned into a line break.
+                name_line: darray[u8] = [terminated_name[index] if index + 1.usize() < terminated_name.count else 10.u8() for index in 0..<terminated_name.count]
+                CliOutput::write_bytes(2, name_line)
+
+        # `summary` with the result of one test target.
+        def with_result(summary: Summary, terminated_name: darray[u8]&, status: i64) -> Summary can[Memory.Allocate, Abort.Panic]:
+            if status == CliStatus::success:
+                Summary{passed: summary.passed + 1.u64(), failed: summary.failed, failed_names: summary.failed_names, first_failure: summary.first_failure}
+            else:
+                Summary{passed: summary.passed, failed: summary.failed + 1.u64(), failed_names: ByteText::with_bytes(summary.failed_names, terminated_name), first_failure: status if summary.first_failure == CliStatus::success else summary.first_failure}
+
+        # Print the summary line and return the first failure's status, or
+        # success when every test target passed.
+        def reported(summary: Summary) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global.Read:
+                write_summary_line(summary)
+                report_failed_names(summary.failed_names)
+                summary.first_failure
+
+        # `test result: ok. 2 passed; 0 failed`, or `FAILED.` when one failed.
+        def write_summary_line(summary: Summary&) -> void can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global.Read:
+                line: darray[u8] =
+                    passed: darray[u8] =
+                        verdict: darray[u8] = ByteText::with_text([], "test result: ok. " if summary.failed == 0.u64() else "test result: FAILED. ")
+                        ByteText::with_text(ByteText::with_decimal(verdict, summary.passed), " passed; ")
+                    ByteText::with_text(ByteText::with_decimal(passed, summary.failed), " failed\n")
+                CliOutput::write_bytes(1, line)
+
+        # List the failed targets on standard error, one per line.
+        def report_failed_names(failed_names: darray[u8]&) -> void can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global.Read:
+                while cursor < failed_names.count |cursor: usize = 0.usize(), name_end: usize = 0.usize(), failed_name: darray[u8] = []|:
+                    name_end <- while end < failed_names.count and failed_names[end] != 0 |end: usize = cursor| -> end:
+                        end <- end + 1.usize()
+                    failed_name <- [failed_names[index] for index in cursor..<name_end]
+                    CliOutput::write_error("error: test target ")
+                    CliOutput::write_bytes(2, failed_name)
+                    CliOutput::write_error(" failed\n")
+                    cursor <- name_end + 1.usize()
+
+        # Build the project's selected target, then run it.
+        def build_and_run(argument_count: i64, slots: cstr&&, start: darray[u8]&, options: Model::CommandOptions) -> CliStatus::ExitStatus can[Global{Read,Write}, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global{Read,Write}:
+                build_status: i64 = BuildCommand::run(start, options)
+                build_status if build_status != CliStatus::success else ProgramCommand::run(argument_count, slots, options, "test")

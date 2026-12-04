@@ -2,7 +2,7 @@
 
 **elisapkg** manages Elisa projects. Use it to create a project, declare dependencies, record the exact inputs in a lockfile, and build or package the result. The package manager itself is written in Elisa.
 
-**Project status:** Local projects and local path dependencies are supported. Projects build on Apple Silicon macOS inside a Seatbelt sandbox, and on Linux x86-64 and arm64 inside a Landlock and seccomp sandbox. On Windows x86-64 and arm64, projects build natively from an MSYS2 clang shell, with the compiler at low integrity inside a job object; see [compatibility](docs/compatibility.md#windows). The registry implementation is a signed, file-backed fixture for development. Network downloads, remote installation, and publication are disabled.
+**Project status:** Local projects and local path dependencies are supported, and registry dependencies build once `fetch` has verified them. Projects build on Apple Silicon macOS inside a Seatbelt sandbox, and on Linux x86-64 and arm64 inside a Landlock and seccomp sandbox. On Windows x86-64 and arm64, projects build natively from an MSYS2 clang shell, with the compiler at low integrity inside a job object; see [compatibility](docs/compatibility.md#windows). The registry implementation is a signed, file-backed fixture for development. Network downloads, remote installation, and publication are disabled.
 
 ## Install
 
@@ -174,7 +174,7 @@ The examples below call `"$ELISAPKG"`. After a bundle install, set
 Pick an unused directory name. Run these commands from a directory where you want to create the project.
 
 ```sh
-"$ELISAPKG" init hello
+"$ELISAPKG" new hello
 cd hello
 "$ELISAPKG" check-manifest
 "$ELISAPKG" resolve
@@ -185,9 +185,9 @@ cd hello
 - `src/main.elisa` is the starter program. `"$ELISAPKG" run` builds it and prints `Hello, world!`.
 - `elisapkg.json` is the **manifest**. It describes the package, targets, and dependencies you want.
 - `elisapkg.lock` is the **lockfile**. It records the resolved inputs. Commit it alongside the manifest. After an intentional input change, run `resolve` and review the lockfile diff.
-- `.elisapkg/` holds generated state and artifacts. `init` writes a `.gitignore` that excludes it, unless the directory already has one.
+- `.elisapkg/` holds generated state and artifacts. `new` and `init` write a `.gitignore` that excludes it, unless the directory already has one.
 
-The package and its binary target are named after the directory, `hello`; `init --name NAME` chooses another name, and `init --lib` creates a library. A name starts with a lowercase letter and has lowercase letters, digits and single hyphens.
+`new` creates the directory, and `init` creates a package in a directory that already exists, the current one by default. The package and its binary target are named after the directory, `hello`; `--name NAME` chooses another name, and `--lib` creates a library. A name starts with a lowercase letter and has lowercase letters, digits and single hyphens.
 
 ### 2. Build and run
 
@@ -252,18 +252,22 @@ Run project commands from the project directory. Where supported, `--manifest-pa
 | --- | --- | --- |
 | Add a registry package | `add json-lite` | Adds the newest stable release that is not yanked as `^VERSION`. Give `--version RANGE` to choose the range yourself. |
 | Add a sibling library | `add my-lib --path ../my-lib` | Adds a local dependency whose manifest name is `my-lib`. Local dependency builds require exactly one library target per dependency. |
-| Review dependency selections | `tree` or `why my-lib` | Draws the locked packages as a tree, each under the packages that declare it, with its source; or explains why a package is present. Registry packages are nested once `fetch` has cached their metadata; until then they are listed under the root as `indirect`. |
+| Use a library only in tests | `add my-probe --path ../my-probe --dev` | Adds it to `dev-dependencies`, locks it with the other dependencies, compiles it into `test` targets, and leaves it out of `bin` and `lib` builds. A package with dev-dependencies cannot be packaged yet. |
+| Review dependency selections | `tree` or `why my-lib` | Draws the locked packages as a tree, each under the packages that declare it, with its source; or explains why a package is present. Registry packages are nested once `fetch` has cached their metadata; until then they are listed under the root as `indirect`. Dev-dependencies are marked `dev`. |
+| Find a registry package | `search json` | Lists the registry packages whose names contain `json`, each with its newest stable release, as `name = "1.2.0"`. A name is listed only when its signed index verifies; a note counts the ones left out. It needs no project. |
 | See a package's releases | `info json-lite` | Lists the versions in its signed index, newest first, and marks yanked releases and prereleases. It needs no project. |
 | Find newer releases | `outdated` | Lists locked registry packages whose signed index has a newer stable release that is not yanked. It changes nothing; `update NAME` moves to it. |
 | Check a committed lockfile | `resolve --frozen` | Verifies the lockfile without rewriting it. |
-| Verify locked dependencies | `fetch --locked` | Checks local sources and verifies signed releases from the configured file-backed registry. Use `fetch --offline` to check cached registry releases. |
+| Verify locked dependencies | `fetch --locked` | Checks local sources and verifies signed releases from the configured file-backed registry. Use `fetch --offline` to check cached registry releases. Builds use only fetched releases and never contact the registry. |
 | Inspect normalized metadata | `metadata --json` | Prints machine-readable package metadata. |
-| Build a release binary | `build --bin app --profile release` | Places the binary under `.elisapkg/build/release/`. |
-| Run a test target | `test --test app-tests` | Builds and runs a test target you have declared in the manifest. |
+| Build everything | `build`, or `build --all-targets` to include tests | Builds every `bin` and `lib` target in manifest order, stopping at the first failure. Name one target with `--bin`, `--lib` or `--test`. |
+| Check a target without building it | `check` | Type-checks and verifies the default target, or the one `--bin`, `--lib` or `--test` names, in the build sandbox. It writes no artifact. |
+| Build a release binary | `build --bin app --release` | Places the binary under `.elisapkg/build/release/`. |
+| Run the tests | `test`, or `test --test app-tests` for one | Builds and runs every test target declared in the manifest, then prints `test result: ok. 2 passed; 0 failed`. A failing target does not stop the others, and the command exits with the first failure's status. |
 | Install a local binary | `install --local --bin app` | Installs under `$HOME/.elisapkg/bin` by default. The destination uses the package name. |
 | Remove that installation | `uninstall --local app` | Removes the binary only if it matches its installation receipt. |
 | Use the Elisa agent | `agent install`, then `agent ARGS` | Installs a released Elisa agent core, or with `agent link PATH` uses a local checkout, and runs its `elisa-agent` command. See [the elisapkg home](docs/elisapkg-home.md#the-elisa-agent). |
-| Remove generated build outputs | `clean` | Removes known local build and package outputs. |
+| Remove generated build outputs | `clean` | Removes known local build and package outputs and extracted registry releases; the verified download cache is kept. |
 | Complete commands in the shell | `completions bash` | Prints a completion script for bash, zsh or fish; `elisapkg help completions` says where each shell loads it from. |
 | Check release inputs | `publish --dry-run` | Validates release inputs and deterministic archive contents without uploading. |
 
@@ -291,7 +295,7 @@ Local resolution records dependencies in a deterministic lockfile with SHA-256 i
 
 The build sandbox restricts compiler file access and denies network access. **`run` and `test` execute package code with your user account's permissions.** Only run code you trust. The [security model](docs/security.md) describes the sandbox's limits.
 
-The local registry fixture verifies detached Ed25519 signatures, expiry, cached evidence, and persisted rollback state. It can resolve and cache fixture packages, but those dependencies cannot be built. The production TUF profile is documented separately and is not implemented. See [the registry guide](docs/registry.md), [threat model](docs/threat-model.md), and [security reporting policy](SECURITY.md).
+The local registry fixture verifies detached Ed25519 signatures, expiry, cached evidence, and persisted rollback state. It can resolve and cache fixture packages, and `build`, `run`, `test` and `check` compile them once `fetch` has verified them: a build re-verifies the cache offline, never contacts the registry, and extracts each release from its verified archive bytes. The production TUF profile is documented separately and is not implemented. See [the registry guide](docs/registry.md), [threat model](docs/threat-model.md), and [security reporting policy](SECURITY.md).
 
 ## Documentation and development
 
@@ -300,6 +304,7 @@ The local registry fixture verifies detached Ed25519 signatures, expiry, cached 
 | [Manifest](docs/manifest.md) and [lockfile](docs/lockfile.md) | JSON schemas, targets, dependencies, and lockfile formats |
 | [Architecture](docs/architecture.md) and [decisions](docs/decisions.md) | Elisa modules, public interfaces, and the private POSIX FFI boundary |
 | [Compiler compatibility](docs/compatibility.md) | Bootstrap paths, host support, and toolchain constraints |
+| [Coming from Cargo or pip](docs/coming-from-cargo-and-pip.md) | The Cargo and pip commands you know, mapped to elisapkg, and what is not available yet |
 | [Toolchains](docs/toolchains.md) | Linking compiler checkouts, how builds select a compiler, and planned toolchain installs |
 | [The elisapkg home](docs/elisapkg-home.md) | What elisapkg keeps in `~/.elisapkg`, its overrides, and moving from older releases |
 | [CI and regression checks](docs/ci.md) | Development checks and host requirements |

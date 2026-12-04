@@ -213,13 +213,13 @@ with tempfile.TemporaryDirectory(prefix='cli-review-', dir=ROOT / 'build') as di
     manifest = project / 'elisapkg.json'
     valid = manifest.read_text()
     unsupported_registry = valid.replace('"dependencies": {}', '"dependencies":{"remote":{"registry":"default","version":"^1.0.0"}}')
-    unsupported_dev = valid.replace('"dev-dependencies": {}', '"dev-dependencies":{"tools":{"path":"../tools"}}')
+    overlapping_dev = valid.replace('"dependencies": {}', '"dependencies":{"tools":{"path":"../tools"}}').replace('"dev-dependencies": {}', '"dev-dependencies":{"tools":{"path":"../tools"}}')
     misplaced_identity = valid.replace('"targets":', '"name":"shadow","targets":')
     misplaced_package_field = valid.replace('"version": "0.1.0"', '"version": "0.1.0", "entry":"src/main.elisa"', 1)
     misplaced_target_field = valid.replace('"kind": "bin"', '"kind": "bin", "license":"MIT"', 1)
     missing_target_entry = valid.replace(', "entry": "src/main.elisa"', '', 1)
     missing_target_kind = valid.replace(', "kind": "bin"', '', 1)
-    for invalid in [valid.replace('"schema-version": 1,', '"schema-version": 1'), valid + '{}', unsupported_registry, unsupported_dev, misplaced_identity, misplaced_package_field, misplaced_target_field, missing_target_entry, missing_target_kind]:
+    for invalid in [valid.replace('"schema-version": 1,', '"schema-version": 1'), valid + '{}', unsupported_registry, overlapping_dev, misplaced_identity, misplaced_package_field, misplaced_target_field, missing_target_entry, missing_target_kind]:
         manifest.write_text(invalid)
         result = subprocess.run([BIN, 'check-manifest'], cwd=project, capture_output=True, timeout=120, check=False)
         assert result.returncode != 0
@@ -267,6 +267,15 @@ with tempfile.TemporaryDirectory(prefix='cli-review-', dir=ROOT / 'build') as di
     # A binary greets, and build outputs are kept out of version control.
     assert 'puts("Hello, world!")' in (work / 'hello-world/src/main.elisa').read_text()
     assert (work / 'hello-world/.gitignore').read_text() == '/.elisapkg/\n'
+    # `new` creates its directory, like `init`, and refuses one that exists.
+    created = subprocess.run([BIN, 'new', work / 'fresh', '--lib'], capture_output=True, text=True,
+                             timeout=120, check=True)
+    assert created.stdout == f"created library package `fresh` in {work / 'fresh'}\n", created
+    assert json.loads((work / 'fresh/elisapkg.json').read_text())['targets'][0]['kind'] == 'lib'
+    for arguments in (['new'], ['new', work / 'fresh'], ['new', work / 'hello-world']):
+        refused = subprocess.run([BIN, *arguments], capture_output=True, text=True, timeout=120, check=False)
+        assert refused.returncode == 2 and refused.stderr.startswith('error: '), refused
+    assert 'already exists' in refused.stderr and 'elisapkg init PATH' in refused.stderr, refused
     (work / 'here').mkdir()
     (work / 'here/.gitignore').write_text('kept\n')
     run([BIN, 'init', '--lib'], cwd=work / 'here', stdout=subprocess.DEVNULL)

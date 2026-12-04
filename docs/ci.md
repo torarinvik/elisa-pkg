@@ -8,8 +8,22 @@ silently skipping those checks. The test job has read-only repository
 permissions, checks out without persistent credentials, and has no package
 publishing or signing credentials.
 
+`.github/workflows/linux-ci.yml` runs the same suite on an Ubuntu 24.04 x64
+runner, also with `ELISAPKG_REQUIRE_SANDBOX_TESTS=1`, so the Landlock and
+seccomp build sandbox, the POSIX ACL trust checks and the Linux FFI layouts are
+exercised on every pull request. It follows the macOS job's steps with the same
+compiler and core revisions. LLVM 23, the major those revisions build
+against (`ELISA_LLVM_MAJOR`), comes from apt.llvm.org after the toolchain
+installer checks the archive key's fingerprint, and Z3 from its release archive
+checked against a pinned SHA-256 digest. The pinned core's `make build` keeps
+only a few environment variables, so cgo uses `gcc` and `g++`; the job points
+those names at LLVM's clang, as they already are on macOS. The installer's
+`bootstrap` is not used here because it needs a newer core (see
+[toolchains](toolchains.md#building-a-bundle-from-source-on-linux)).
+
 Repository rules must require the `Seeded toolchain and required sandbox
-tests` check before merging to `main`, restrict who can update `main`, and
+tests` and `Linux seeded toolchain and required sandbox tests` checks before
+merging to `main`, restrict who can update `main`, and
 limit bypasses. The workflow cannot inspect or enforce those settings. Until
 the rules are enabled in repository settings, this job reports failures but
 does not prevent a merge. The attestation job runs after a successful test job
@@ -94,8 +108,10 @@ developer machine: a cold Stage0 Go build takes about two minutes there, and a
 cold Stage1 seed takes four or five resumed attempts. The job therefore allows
 Stage0 10 minutes and Stage1 30 minutes. The pinned core's `make build` limits
 its Go build to five seconds through an overridable timeout hook. CI sets that
-hook to `scripts/stage0_rebuild_hook.py`, which runs the build directly so the
-supervisor's limit applies. The hook refuses to run outside the supervisor.
+hook to `scripts/stage0_rebuild_hook.py`, which runs the build as its child so
+the supervisor's limit applies. A cold build asks that parent for a longer
+limit with SIGUSR1; the hook lets the request pass, since the supervisor's
+limit governs. The hook refuses to run outside the supervisor.
 Stage1 likewise skips its wrapper's own five-second limit under the supervisor.
 Stage1 gets a new empty SMT proof cache, and the job disables the retained
 analysis server, so every seed starts cold. Measure rebuild speed locally,

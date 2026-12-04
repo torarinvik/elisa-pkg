@@ -54,6 +54,12 @@ def check_stage0_hook() -> None:
     bounded = run_wrapper("--limit-seconds", "0.2", "--", sys.executable, str(STAGE0_HOOK), "5", "--", "/bin/sleep", "10")
     if bounded.returncode != 124:
         raise AssertionError("Stage0 hook escaped the supervisor's deadline")
+    # A cold Stage0 build asks its parent for a longer limit with SIGUSR1, and the shell around the hook must survive it.
+    asking = "kill -USR1 $PPID; exit 7"
+    survived = run_wrapper("--", "/bin/sh", "-c", '"$@"; exit $?', "make", sys.executable, str(STAGE0_HOOK), "5", "--",
+                           "/bin/sh", "-c", asking)
+    if survived.returncode != 7:
+        raise AssertionError(f"a cold build's request for a longer limit stopped the build: {survived.returncode}")
 
 
 def check_cancellation(signum: signal.Signals, marker: Path) -> None:

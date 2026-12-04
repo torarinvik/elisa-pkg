@@ -22,11 +22,12 @@ include "./messages/problems.elisa"
 
 module ResolutionCommand:
     public:
-        # Declare `alias_text` with a local path or a registry requirement,
-        # then resolve. Nothing changes when the resolution fails.
-        def add_dependency(alias_text: cstr, value_text: cstr, local_form: bool) -> CliStatus::ExitStatus can[Global{Read,Write}, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+        # Declare `alias_text` with a local path or a registry requirement, as
+        # a dependency or, when `development` is set, a dev-dependency; then
+        # resolve. Nothing changes when the resolution fails.
+        def add_dependency(alias_text: cstr, value_text: cstr, local_form: bool, development: bool) -> CliStatus::ExitStatus can[Global{Read,Write}, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             can Global{Read,Write}:
-                edit: mutable DependencyEdit = DependencyEdit{alias: [], dependency_path: [], requirement: []}
+                edit: mutable DependencyEdit = DependencyEdit{alias: [], dependency_path: [], requirement: [], development: development}
                 status: i64 = read_dependency_edit(alias_text, value_text, local_form, &edit)
                 status if status != CliStatus::success else CliProblem::missing_manifest(CliStatus::usage) if not ProjectContext::manifest_exists() else CliStatus::security_failed if not ProjectTransaction::recover() else finish_addition(edit, local_form)
 
@@ -90,6 +91,8 @@ module ResolutionCommand:
             alias: mutable darray[u8]
             dependency_path: mutable darray[u8]
             requirement: mutable darray[u8]
+            # Whether the entry goes under `dev-dependencies`.
+            development: bool
 
         def empty_manifest_document() -> ManifestDocument:
             ManifestDocument{raw: [], name: [], version: []}
@@ -178,7 +181,7 @@ module ResolutionCommand:
         def finish_addition(edit: DependencyEdit&, local_form: bool) -> CliStatus::ExitStatus can[Global{Read,Write}, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             can Global{Read,Write}:
                 status: i64 = committed_edit(resolve_addition(edit, local_form), "error: dependency edit failed and the original manifest could not be restored\n")
-                status if status != CliStatus::success else report_added(local_form, edit.alias, edit.dependency_path, edit.requirement)
+                status if status != CliStatus::success else report_added(edit, local_form)
 
         # Check the new dependency against the root manifest, publish the
         # edited manifest, and resolve.
@@ -187,7 +190,11 @@ module ResolutionCommand:
                 root: mutable darray[u8] = [46]
                 raw: mutable darray[u8] = []
                 root_name: mutable darray[u8] = []
-                CliProblem::invalid_manifest(CliStatus::usage) if not read_root_manifest(&root, &raw, &root_name) else report_mismatched_dependency(local_form) if not addition_identity_valid(edit, local_form, root_name) else publish_and_resolve(root, raw, ManifestEdits::append_path(raw, edit.alias, edit.dependency_path) if local_form else ManifestEdits::append_registry(raw, edit.alias, edit.requirement), "error: could not add the dependency; check for a duplicate name or a manifest limit\n")
+                CliProblem::invalid_manifest(CliStatus::usage) if not read_root_manifest(&root, &raw, &root_name) else report_mismatched_dependency(local_form) if not addition_identity_valid(edit, local_form, root_name) else publish_and_resolve(root, raw, ManifestEdits::append_path(raw, dependency_key(edit), edit.alias, edit.dependency_path) if local_form else ManifestEdits::append_registry(raw, dependency_key(edit), edit.alias, edit.requirement), "error: could not add the dependency; check for a duplicate name or a manifest limit\n")
+
+        # The manifest object the edit adds to.
+        def dependency_key(edit: DependencyEdit&) -> cstr:
+            "dev-dependencies" if edit.development else "dependencies"
 
         def report_mismatched_dependency(local_form: bool) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             can Global.Read:
@@ -205,18 +212,18 @@ module ResolutionCommand:
             ProjectManifest::load_at(edit.dependency_path, &dependency_name, &dependency_version) and ByteText::equal(edit.alias, dependency_name)
 
         # Print what `add` changed. Returns success for the command to exit with.
-        def report_added(local_form: bool, alias: darray[u8]&, dependency_path: darray[u8]&, requirement: darray[u8]&) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+        def report_added(edit: DependencyEdit&, local_form: bool) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             can Global.Read:
                 CliOutput::write_ok("added ")
                 CliOutput::write_ok("local " if local_form else "registry ")
-                CliOutput::write_ok("dependency ")
-                CliOutput::write_bytes(1, alias)
+                CliOutput::write_ok("dev-dependency " if edit.development else "dependency ")
+                CliOutput::write_bytes(1, edit.alias)
                 if local_form:
                     CliOutput::write_ok(" from ")
-                    CliOutput::write_bytes(1, dependency_path)
+                    CliOutput::write_bytes(1, edit.dependency_path)
                 else:
                     CliOutput::write_ok(" with requirement ")
-                    CliOutput::write_bytes(1, requirement)
+                    CliOutput::write_bytes(1, edit.requirement)
                 CliOutput::write_ok("\n")
                 CliStatus::success
 
@@ -235,7 +242,7 @@ module ResolutionCommand:
                 elif ByteText::equal(wanted, root_name) or not declares_dependency(raw, wanted) or not Lockfile::contains_package(lock, wanted):
                     not_a_dependency(wanted)
                 else:
-                    report_root_edge(root_name, wanted, options.json)
+                    report_root_edge(root_name, wanted, options.json, Manifest::declares_development_dependency(raw, wanted))
 
         def not_a_dependency(wanted: darray[u8]&) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             can Global.Read:
@@ -247,9 +254,10 @@ module ResolutionCommand:
         def declares_dependency(raw: darray[u8]&, wanted: darray[u8]&) -> bool can[Memory.Allocate, Abort.Panic]:
             dependency_start: mutable usize = 0.usize()
             dependency_end: mutable usize = 0.usize()
-            Manifest::find_dependency_span(raw, wanted, &dependency_start, &dependency_end)
+            Manifest::find_dependency_span(raw, wanted, &dependency_start, &dependency_end) or Manifest::declares_development_dependency(raw, wanted)
 
-        def report_root_edge(root_name: darray[u8]&, wanted: darray[u8]&, json: bool) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+        # The root's edge to `wanted`, marked `(dev)` for a dev-dependency.
+        def report_root_edge(root_name: darray[u8]&, wanted: darray[u8]&, json: bool, development: bool) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             can Global.Read:
                 if json:
                     CliOutput::write_ok("{\"schema-version\":1,\"root\":\"")
@@ -261,7 +269,7 @@ module ResolutionCommand:
                 CliOutput::write_bytes(1, root_name)
                 CliOutput::write_ok(" -> ")
                 CliOutput::write_bytes(1, wanted)
-                CliOutput::write_ok("\n")
+                CliOutput::write_ok(" (dev)\n" if development else "\n")
                 CliStatus::success
 
         # ---------- resolve -------------------------------------------------------------------

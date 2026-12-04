@@ -1,0 +1,122 @@
+# Reconstruct the build graph of a registry lock from its verified cached archives.
+include "../archive.elisa"
+include "../cache.elisa"
+include "../json.elisa"
+include "../package/package_identity.elisa"
+include "../resolution/local_build_graph.elisa"
+include "../resolution/registry_roots.elisa"
+include "../resolution/solver.elisa"
+include "../source/registry_sources.elisa"
+include "./build_paths.elisa"
+include "./local_build_plan.elisa"
+include "./lockfile.elisa"
+include "./manifest.elisa"
+
+module RegistryBuildPlan:
+    public:
+        # Extract every release the registry lock selects, then order the ones
+        # the target compiles exactly as a local plan does: all of them for a
+        # test target, otherwise only those the root manifest's
+        # `dependencies` reach. The caller has already verified the lock's
+        # cached evidence offline. Each archive is read from the cache again
+        # and used only when those bytes hash to the locked digest, so no
+        # cached path is trusted on its own.
+        def read_ordered_includes[@r](lock: darray[u8]&, root_manifest: darray[u8]&, include_development: bool, root_entry: cstr, source_byte_budget: usize, aggregate: mutable darray[u8]&, has_dependencies: mutable bool&, packages: mutable darray[LocalBuildGraph::Package]& @r, order: mutable darray[usize]& @r) -> bool can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            aggregate.resize(0)
+            has_dependencies <- false
+            packages.resize(0)
+            order.resize(0)
+            record_starts: mutable darray[usize] = []
+            return false if not:
+                Lockfile::version_is(lock, Lockfile::registry_version)
+                read_record_starts(lock, &record_starts)
+            read_packages(lock, record_starts, source_byte_budget, packages) and (include_development or selected_dependency_graph(root_manifest, packages)) and LocalBuildPlan::published_includes(packages, order, root_entry, aggregate, has_dependencies)
+
+    private:
+        # The archive a lock record selects.
+        struct LockedArchive:
+            version: mutable darray[u8]
+            digest: mutable darray[u8]
+            size: mutable u64
+
+        def read_record_starts(lock: darray[u8]&, record_starts: mutable darray[usize]&) -> bool can[Memory.Allocate, Abort.Panic]:
+            packages_start: usize = Json::root_value_offset(lock, "packages")
+            packages_end: usize = Json::array_end(lock, packages_start)
+            packages_start < lock.count and packages_end > packages_start and Lockfile::registry_record_starts(lock, packages_start, packages_end, record_starts) and record_starts.count <= LocalBuildPlan::maximum_packages
+
+        # Records arrive in strictly increasing name order, as the lock
+        # validation already required.
+        def read_packages[@r](lock: darray[u8]&, record_starts: darray[usize]&, source_byte_budget: usize, packages: mutable darray[LocalBuildGraph::Package]& @r) -> bool can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            for record_index in 0..<record_starts.count |packages, totals: LocalBuildPlan::PlanTotals = LocalBuildPlan::PlanTotals{graph_edges: 0.usize(), source_bytes: 0.usize()}| -> true:
+                return false if not read_package_record(lock, record_starts[record_index], source_byte_budget, &totals, packages)
+
+        def read_package_record[@r](lock: darray[u8]&, record_start: usize, source_byte_budget: usize, totals: mutable LocalBuildPlan::PlanTotals&, packages: mutable darray[LocalBuildGraph::Package]& @r) -> bool can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            package: mutable LocalBuildGraph::Package @r = LocalBuildGraph::Package{name: [], root: [], entry: [], relative_entry: [], source_digest: [], snapshot_entry: [], dependency_names: [], dependents: [], remaining_dependencies: 0, included: true}
+            read_package_fields(lock, record_start, source_byte_budget, totals, &package) and pushed_package(packages, package)
+
+        # The package's buffers live in the caller's region, so it is pushed here
+        # rather than in a nested scope.
+        def pushed_package[@r](packages: mutable darray[LocalBuildGraph::Package]& @r, package: LocalBuildGraph::Package @r) -> bool can[Memory.Allocate, Abort.Panic]:
+            packages.push(package)
+            true
+
+        # Read the record's archive from the cache, extract it, and check that
+        # its manifest names the locked release and a unique library target.
+        def read_package_fields(lock: darray[u8]&, record_start: usize, source_byte_budget: usize, totals: mutable LocalBuildPlan::PlanTotals&, package: mutable LocalBuildGraph::Package&) -> bool can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            locked: mutable LockedArchive = LockedArchive{version: [], digest: [], size: 0}
+            archive: mutable darray[u8] = []
+            manifest: mutable darray[u8] = []
+            return false if not:
+                read_locked_archive(lock, record_start, &package.name, &locked)
+                Cache::read_verified_blob(locked.digest, locked.size.usize(), &archive) and archive.count.u64() == locked.size
+                Archive::read_ustar_entry(archive, ByteText::with_text([], "elisapkg.json"), &manifest)
+            extracted_sources(archive, locked.digest, source_byte_budget, totals, package) and manifest_names_release(manifest, package.root, package.name, locked.version) and read_dependency_names(manifest, totals, package) and BuildPaths::resolve_library_entry(manifest, package.root, &package.entry, &package.relative_entry)
+
+        def read_locked_archive(lock: darray[u8]&, record_start: usize, name: mutable darray[u8]&, out: mutable LockedArchive&) -> bool can[Memory.Allocate, Abort.Panic]:
+            record_end: usize = Json::object_end(lock, record_start)
+            return false if record_end <= record_start or record_end >= lock.count
+            Json::object_string_value(lock, record_start, record_end, "name", name) and PackageIdentity::valid_name(name) and Json::object_string_value(lock, record_start, record_end, "version", &out.version) and Lockfile::read_sha256_field(lock, record_start, record_end, "archive-digest", &out.digest) and Json::object_unsigned_value(lock, record_start, record_end, "archive-size", &out.size) and out.size <= Archive::maximum_archive_bytes.u64()
+
+        # Extract the archive within the remaining source byte budget.
+        def extracted_sources(archive: darray[u8]&, archive_digest: darray[u8]&, source_byte_budget: usize, totals: mutable LocalBuildPlan::PlanTotals&, package: mutable LocalBuildGraph::Package&) -> bool can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            return false if totals.source_bytes > source_byte_budget
+            totals.source_bytes <- |package, totals|
+                package_source_bytes: mutable usize = 0.usize()
+                return false if not RegistrySources::extract(archive, archive_digest, source_byte_budget - totals.source_bytes, &package.root, &package.source_digest, &package_source_bytes)
+                totals.source_bytes + package_source_bytes
+            true
+
+        # The archive's manifest is valid at the extracted root and names the
+        # locked package and version.
+        def manifest_names_release(manifest: darray[u8]&, root: darray[u8]&, package_name: darray[u8]&, package_version: darray[u8]&) -> bool can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            actual_name: mutable darray[u8] = []
+            actual_version: mutable darray[u8] = []
+            ProjectManifest::validate_at(manifest, root, &actual_name, &actual_version) and ByteText::equal(actual_name, package_name) and ByteText::equal(actual_version, package_version)
+
+        # A registry release depends only on other registry releases, which
+        # the lock's signed graph already pins.
+        def read_dependency_names(manifest: darray[u8]&, totals: mutable LocalBuildPlan::PlanTotals&, package: mutable LocalBuildGraph::Package&) -> bool can[Memory.Allocate, Abort.Panic]:
+            totals.graph_edges <- |package, totals|
+                dependencies: mutable darray[Solver::Constraint] = []
+                region has_local_dependency_scope:
+                    has_local_dependency: mutable bool = false
+                    return false if not:
+                        RegistryRoots::collect_dependencies(manifest, &dependencies, &has_local_dependency)
+                        not has_local_dependency
+                        dependencies.count <= LocalBuildPlan::edge_limit(totals.graph_edges)
+                ByteText::append(&package.dependency_names, constraint_names(dependencies))
+                totals.graph_edges + dependencies.count
+            true
+
+        # Include only the releases reachable from the root's `dependencies`.
+        def selected_dependency_graph(root_manifest: darray[u8]&, packages: mutable darray[LocalBuildGraph::Package]&) -> bool can[Memory.Allocate, Abort.Panic]:
+            roots: mutable darray[Solver::Constraint] = []
+            region has_local_dependency_scope:
+                has_local_dependency: mutable bool = false
+                return false if not RegistryRoots::collect_dependencies(root_manifest, &roots, &has_local_dependency) or has_local_dependency
+            LocalBuildGraph::select_reachable(packages, constraint_names(roots))
+
+        # Each constraint's package name followed by a NUL.
+        def constraint_names(constraints: darray[Solver::Constraint]&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            for index in 0..<constraints.count |names: mutable darray[u8] = []| -> names:
+                ByteText::append_terminated(&names, constraints[index].package)

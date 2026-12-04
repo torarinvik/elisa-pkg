@@ -1,0 +1,69 @@
+# `elisapkg build`: compile targets. `--bin`, `--lib` or `--test NAME`
+# builds one target. Without one, every `bin` and `lib` target is built in
+# manifest order, as `cargo build` does, and `--all-targets` adds the `test`
+# targets. The first target that fails stops the build.
+include "../../package/model.elisa"
+include "../../package/targets.elisa"
+include "../../platform.elisa"
+include "../../project/files.elisa"
+include "../../project/manifest.elisa"
+include "../build_command.elisa"
+include "../status.elisa"
+include "../messages/problems.elisa"
+
+module BuildTargetsCommand:
+    public:
+        # Run `build [--bin NAME | --lib NAME | --test NAME | --all-targets]`.
+        def run(argument_count: i64, slots: cstr&&, start: darray[u8]&, options: Model::CommandOptions) -> CliStatus::ExitStatus can[Global{Read,Write}, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global{Read,Write}:
+                all_targets: bool = has_all_targets_flag(argument_count, slots)
+                names_one: bool = Platform::c_string_length(options.target_kind) > 0.usize()
+                if all_targets and names_one:
+                    CliProblem::invalid_arguments("build", "--all-targets cannot be combined with --bin, --lib or --test")
+                elif names_one:
+                    BuildCommand::run(start, options)
+                else:
+                    build_every(start, options, all_targets)
+
+    private:
+        # Whether `--all-targets` appears before any `--`.
+        def has_all_targets_flag(argument_count: i64, slots: cstr&&) -> bool can[Unsafe.PointerCast]:
+            while index < argument_count |index: i64 = 2, found: bool = false| -> found:
+                break found if Platform::c_string_equal(slots[index].cast[cstr], "--")
+                found <- true if Platform::c_string_equal(slots[index].cast[cstr], "--all-targets")
+                index <- index + 1
+
+        # Build each listed target. A manifest with nothing to list, such as
+        # one with only test targets, builds its default target as before.
+        def build_every(start: darray[u8]&, options: Model::CommandOptions, include_tests: bool) -> CliStatus::ExitStatus can[Global{Read,Write}, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global{Read,Write}:
+                raw: mutable darray[u8] = []
+                name: mutable darray[u8] = []
+                version: mutable darray[u8] = []
+                if not ProjectFiles::read_project_document("elisapkg.json", &raw):
+                    CliProblem::missing_manifest(CliStatus::build_failed)
+                elif not ProjectManifest::validate(raw, &name, &version):
+                    CliProblem::invalid_manifest(CliStatus::build_failed)
+                elif ManifestTargets::buildable_target_names(raw, include_tests) is names:
+                    BuildCommand::run(start, options) if names.count == 0.usize() else build_each(start, options, names)
+                else:
+                    CliProblem::invalid_manifest(CliStatus::build_failed)
+
+        # Build each NUL-terminated name in `names`, stopping at a failure.
+        def build_each(start: darray[u8]&, options: Model::CommandOptions, names: darray[u8]&) -> CliStatus::ExitStatus can[Global{Read,Write}, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global{Read,Write}:
+                while cursor < names.count |cursor: usize = 0.usize(), name_end: usize = 0.usize(), status: i64 = CliStatus::success| -> status:
+                    name_end <- while end < names.count and names[end] != 0 |end: usize = cursor| -> end:
+                        end <- end + 1.usize()
+                    status <-
+                        terminated_name: darray[u8] = [names[index] for index in cursor..<(name_end + 1.usize())]
+                        build_named(start, options, terminated_name)
+                    break status if status != CliStatus::success
+                    cursor <- name_end + 1.usize()
+
+        # Build the target `terminated_name`, whatever its kind.
+        def build_named(start: darray[u8]&, options: Model::CommandOptions, terminated_name: darray[u8]&) -> CliStatus::ExitStatus can[Global{Read,Write}, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            requires terminated_name.count > 1
+            can Global{Read,Write}:
+                target_name: cstr = (&terminated_name[0]).cast[cstr] can Unsafe.PointerCast
+                BuildCommand::run(start, Model::CommandOptions{locked: options.locked, offline: options.offline, frozen: options.frozen, json: options.json, verbose: options.verbose, profile: options.profile, target_name: target_name, target_kind: "", update_name: options.update_name})

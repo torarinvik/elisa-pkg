@@ -13,6 +13,8 @@ include "../project/build_receipt.elisa"
 include "../project/build_toolchain.elisa"
 include "../project/files.elisa"
 include "../project/local_build_plan.elisa"
+include "../project/lockfile.elisa"
+include "../project/registry_build_plan.elisa"
 include "../project/lock_validation.elisa"
 include "../project/manifest.elisa"
 include "../resolution/local_build_graph.elisa"
@@ -39,17 +41,24 @@ module BuildCommand:
                 artifact_digest: mutable darray[u8] = []
                 run_with_digest(start, options, &artifact_digest)
 
+        # `elisapkg check`: verify and check the selected target in the build
+        # sandbox, as a build does, without generating or publishing code.
+        def check(start: darray[u8]&, options: Model::CommandOptions) -> CliStatus::ExitStatus can[Global{Read,Write}, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global{Read,Write}:
+                artifact_digest: mutable darray[u8] = []
+                build_into_digest(start, options, true, &artifact_digest)
+
         def run_with_digest(start: darray[u8]&, options: Model::CommandOptions, out_artifact_digest: mutable darray[u8]&) -> i64 can[Global{Read,Write}, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             can Global{Read,Write}:
                 # Allocate the SHA-256 text output before the build scratch region.
                 out_artifact_digest.resize(64.usize())
-                status: i64 = build_into_digest(start, options, out_artifact_digest)
+                status: i64 = build_into_digest(start, options, false, out_artifact_digest)
                 if status != CliStatus::success:
                     out_artifact_digest.resize(0.usize())
                 status
 
     private:
-        def build_into_digest(start: darray[u8]&, options: Model::CommandOptions, out_artifact_digest: mutable darray[u8]&) -> i64 can[Global{Read,Write}, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+        def build_into_digest(start: darray[u8]&, options: Model::CommandOptions, check_only: bool, out_artifact_digest: mutable darray[u8]&) -> i64 can[Global{Read,Write}, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             can Global{Read,Write}:
                 if not Sandbox::build_sandbox_available():
                     CliOutput::write_error(Sandbox::unavailable_message())
@@ -63,14 +72,13 @@ module BuildCommand:
                                                 has_local_build_dependencies: false}
                 if CliStatus::failure(read_project(start, options, &target, &inputs)) is failed:
                     return failed
+                target.check_only <- check_only
                 region build_state(67108864):
                     # Infer both arrays' storage from this enclosing region so the
                     # planner can allocate nested package buffers in the same scope.
                     dependency_packages: mutable darray[LocalBuildGraph::Package] = []
                     dependency_order: mutable darray[usize] = []
-                    if inputs.source_tree_bytes > SourceFingerprint::maximum_snapshot_bytes or not LocalBuildPlan::read_ordered_includes(inputs.lock, start, BuildTarget::resolved_entry_name(target), SourceFingerprint::maximum_snapshot_bytes - inputs.source_tree_bytes, &inputs.dependency_aggregate, &inputs.has_local_build_dependencies, dependency_packages, dependency_order):
-                        CliOutput::write_error("error: local dependency graph is invalid, unreadable, or exceeds the combined source-size limits; refusing to compile an incomplete graph\n")
-                        return CliStatus::build_failed
+                    return CliStatus::build_failed if not planned_dependencies(start, target, &inputs, dependency_packages, dependency_order)
                     destination: mutable BuildExecution::Destination = BuildExecution::Destination{build_directory: [], artifact_label: [], artifact: [], artifact_c_string: [], receipt_path: [], started_milliseconds: Platform::monotonic_milliseconds()}
                     toolchain: mutable BuildToolchainSetup::Setup = BuildToolchainSetup::empty()
                     access: mutable BuildExecution::SandboxAccess = BuildExecution::SandboxAccess{home_name: "", dependency_roots: []}
@@ -81,8 +89,12 @@ module BuildCommand:
                     return CliStatus::build_failed if not BuildSources::prepare_root(destination.build_directory, start, inputs.source_tree_digest, target.entry, &workspace.snapshot_template, &workspace.snapshot_root, &workspace.snapshot_roots, &workspace.snapshot_total_bytes, &workspace.root_snapshot_entry)
                     if not BuildSnapshots::create_dependencies(&dependency_packages, dependency_order, workspace.snapshot_root, &workspace.snapshot_roots, &workspace.snapshot_total_bytes):
                         _ = BuildSnapshots::remove_all(BuildWorkspace::snapshot_container_name(workspace), workspace.snapshot_roots)
-                        CliOutput::write_error("error: local dependency changed or could not be copied into the verified build snapshot\n")
+                        CliOutput::write_error("error: dependency changed or could not be copied into the verified build snapshot\n")
                         return CliStatus::build_failed
+                    # The project's snapshot comes first, then the dependencies' in build order.
+                    workspace.display_roots <-
+                        for order_index in 0..<dependency_order.count |roots: mutable darray[u8] = [0.u8()]| -> roots:
+                            ByteText::append_terminated(&roots, dependency_packages[dependency_order[order_index]].root)
                     if not BuildSources::target_matches(workspace.root_snapshot_entry, inputs.source_digest):
                         _ = BuildSnapshots::remove_all(BuildWorkspace::snapshot_container_name(workspace), workspace.snapshot_roots)
                         return CliStatus::build_failed
@@ -94,20 +106,45 @@ module BuildCommand:
                     # The lock digest includes every resolved local dependency identity and
                     # source digest. Recompile whenever that graph changes instead of reusing a
                     # root-only artifact.
-                    if reuse_cached_artifact(target, destination, toolchain, workspace, receipt, out_artifact_digest) is cached_status:
-                        return cached_status
+                    if not check_only:
+                        if reuse_cached_artifact(target, destination, toolchain, workspace, receipt, out_artifact_digest) is cached_status:
+                            return cached_status
                     if CliStatus::failure(prepare_workspace(inputs, destination, &workspace)) is failed:
                         return failed
                     if CliStatus::failure(BuildExecution::compile(options, target, toolchain, access, start, &workspace)) is failed:
                         return failed
+                    return BuildExecution::finish_check(target, destination, workspace) if check_only
                     return BuildExecution::verify_and_publish(start, target, inputs, destination, toolchain, &workspace, &receipt, out_artifact_digest)
+
+        # Verify and order the locked dependencies the target compiles, within
+        # the source bytes the project leaves. A registry lock's releases come
+        # from the cache it was just verified against; a local lock's from
+        # their directories. Reports why a graph cannot be planned.
+        def planned_dependencies[@r](start: darray[u8]&, target: BuildTarget::Selection&, inputs: mutable BuildExecution::Inputs&, packages: mutable darray[LocalBuildGraph::Package]& @r, order: mutable darray[usize]& @r) -> bool can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global.Read:
+                registry_graph: bool = Lockfile::version_is(inputs.lock, Lockfile::registry_version)
+                planned: bool =
+                    include_development: bool = ByteText::equal_text(target.kind, "test")
+                    if inputs.source_tree_bytes > SourceFingerprint::maximum_snapshot_bytes:
+                        false
+                    elif registry_graph:
+                        RegistryBuildPlan::read_ordered_includes(inputs.lock, target.manifest, include_development, BuildTarget::resolved_entry_name(target), SourceFingerprint::maximum_snapshot_bytes - inputs.source_tree_bytes, &inputs.dependency_aggregate, &inputs.has_local_build_dependencies, packages, order)
+                    else:
+                        LocalBuildPlan::read_ordered_includes(inputs.lock, start, target.manifest, include_development, BuildTarget::resolved_entry_name(target), SourceFingerprint::maximum_snapshot_bytes - inputs.source_tree_bytes, &inputs.dependency_aggregate, &inputs.has_local_build_dependencies, packages, order)
+                planned or reported_unplanned(registry_graph)
+
+        # Say why the dependency graph cannot be compiled, and return false.
+        def reported_unplanned(registry_graph: bool) -> bool can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global.Read:
+                CliOutput::write_error("error: registry dependency sources could not be extracted from the verified cache, or exceed the combined source-size limits; refusing to compile an incomplete graph\n" if registry_graph else "error: local dependency graph is invalid, unreadable, or exceeds the combined source-size limits; refusing to compile an incomplete graph\n")
+                false
 
         # Read the manifest, select the target, resolve the lock, and fingerprint the source tree.
         def read_project(start: darray[u8]&, options: Model::CommandOptions, target: mutable BuildTarget::Selection&, inputs: mutable BuildExecution::Inputs&) -> i64 can[Global{Read,Write}, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             can Global{Read,Write}:
                 if CliStatus::failure(BuildTarget::select(start, options, target)) is failed:
                     return failed
-                if CliStatus::failure(BuildInputs::resolve_local_lock(start, options, target.manifest, target.root_name, target.root_version, &inputs.lock, &inputs.lock_digest)) is failed:
+                if CliStatus::failure(BuildInputs::resolve_lock(start, options, target.manifest, target.root_name, target.root_version, &inputs.lock, &inputs.lock_digest)) is failed:
                     return failed
                 CliStatus::build_failed if not BuildInputs::fingerprint_source(&inputs.source_tree_digest, &inputs.source_tree_bytes) else CliStatus::success
 

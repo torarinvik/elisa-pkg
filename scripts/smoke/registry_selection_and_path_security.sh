@@ -180,6 +180,17 @@ PY
   export ELISAPKG_TRUST_STATE="$REGISTRY_GRAPH_CASE/trust/add-app-state"
   test "$("$BIN" info foo)" = "$(printf 'foo\nlatest: 2.0.0\nversions:\n  2.0.0\n  1.0.0')"
   test "$("$BIN" info foo --json)" = '{"schema-version":1,"name":"foo","latest":"2.0.0","versions":[{"version":"2.0.0","yanked":false},{"version":"1.0.0","yanked":false}]}'
+  # `search QUERY` matches names case-insensitively, in name order, and
+  # lists a name only when its signed index verifies.
+  bar_latest="$("$BIN" info bar --json | python3 -c 'import json, sys; print(json.load(sys.stdin)["latest"])')"
+  test "$("$BIN" search FO)" = 'foo = "2.0.0"'
+  test "$("$BIN" search o)" = 'foo = "2.0.0"'
+  test "$("$BIN" search a --json)" = "{\"schema-version\":1,\"packages\":[{\"name\":\"bar\",\"latest\":\"$bar_latest\"}],\"unverified\":0}"
+  test "$("$BIN" search zzz)" = 'no packages match'
+  mkdir "$REGISTRY_GRAPH_ROOT/forged"
+  test "$("$BIN" search o 2>"$REGISTRY_GRAPH_CASE/search.stderr")" = 'foo = "2.0.0"'
+  grep -qx 'note: 1 matching name(s) were left out because their signed index did not verify' "$REGISTRY_GRAPH_CASE/search.stderr"
+  rmdir "$REGISTRY_GRAPH_ROOT/forged"
 )
 (
   cd "$REGISTRY_GRAPH_APP"

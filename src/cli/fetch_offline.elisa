@@ -18,12 +18,20 @@ module FetchOffline:
     public:
         def fetch_registry_lock(manifest: darray[u8]&, lock: darray[u8]&) -> i64 can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             can Global.Read:
+                verify_registry_lock(manifest, lock, true)
+
+        # Verify a registry lock entirely from the cache: its signed graph,
+        # then each release's receipt, signed metadata, archive, and trust
+        # state. With `announce`, each verified release is reported on
+        # standard output; failures are always reported.
+        def verify_registry_lock(manifest: darray[u8]&, lock: darray[u8]&, announce: bool) -> i64 can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global.Read:
                 records: mutable LockRecords =
                     read: mutable LockRecords = LockRecords{starts: [], packages_end: 0.usize()}
                     return CliStatus::resolution_failed if not read_lock_records(lock, &read)
                     read
                 closure_status: i64 = verify_graph_closure(manifest, lock, records.starts)
-                verify_records_now(lock, records) if closure_status == CliStatus::success else report_closure_failure(closure_status)
+                verify_records_now(lock, records, announce) if closure_status == CliStatus::success else report_closure_failure(closure_status)
 
     private:
         # The offsets of the registry records in a lock, and where its `packages` array ends.
@@ -49,18 +57,28 @@ module FetchOffline:
                 status
 
         # Verify every locked record against the current wall clock.
-        def verify_records_now(lock: darray[u8]&, records: LockRecords&) -> i64 can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+        def verify_records_now(lock: darray[u8]&, records: LockRecords&, announce: bool) -> i64 can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             can Global.Read:
                 now: i64 = Platform::wall_clock_seconds()
-                verify_cached_records(lock, records.starts, records.packages_end, now.u64()) if now >= 0 else CliStatus::security_failed
+                verify_cached_records(lock, records.starts, records.packages_end, now.u64(), announce) if now >= 0 else CliStatus::security_failed
 
-        # Verify every locked record, each of which must end before `packages_end`.
-        def verify_cached_records(lock: darray[u8]&, starts: darray[usize]&, packages_end: usize, now: u64) -> i64 can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+        # Verify every locked record, each of which must end before
+        # `packages_end`, and with `announce` report each one verified.
+        def verify_cached_records(lock: darray[u8]&, starts: darray[usize]&, packages_end: usize, now: u64, announce: bool) -> i64 can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             can Global.Read:
                 for record_index in 0..<starts.count:
-                    status: i64 = verify_record_at(lock, starts[record_index], packages_end, now)
-                    return status if status != CliStatus::success
+                    region status_scope:
+                        status: i64 = verify_record_at(lock, starts[record_index], packages_end, now)
+                        return status if status != CliStatus::success
+                    announce_verified(lock, starts[record_index]) if announce
                 CliStatus::success
+
+        # Report the verified record starting at `record_start`.
+        def announce_verified(lock: darray[u8]&, record_start: usize) -> void can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global.Read:
+                locked: mutable FetchRelease::LockedRelease = FetchRelease::empty_locked()
+                if FetchRelease::read_locked(lock, record_start, Json::object_end(lock, record_start), &locked):
+                    _ = FetchRelease::report_verified("verified cached registry artifact ", locked.package, locked.version, locked.digest, " (offline)\n")
 
         # Verify the record starting at `record_start`, which must end before `packages_end`.
         def verify_record_at(lock: darray[u8]&, record_start: usize, packages_end: usize, now: u64) -> i64 can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
@@ -233,7 +251,7 @@ module FetchOffline:
         def verify_cached_trust(locked: FetchRelease::LockedRelease&, expires: u64) -> i64 can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             can Global.Read:
                 trust_status: Registry::ResultCode = Registry::verify_trusted(locked.package, locked.version, locked.digest, locked.metadata_digest, expires)
-                FetchRelease::report_verified("verified cached registry artifact ", locked.package, locked.version, locked.digest, " (offline)\n") if trust_status == Registry::ResultCode.Ok else report_untrusted(trust_status, locked.package)
+                CliStatus::success if trust_status == Registry::ResultCode.Ok else report_untrusted(trust_status, locked.package)
 
         def report_untrusted(status: Registry::ResultCode, package: darray[u8]&) -> i64 can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             can Global.Read:

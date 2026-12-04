@@ -20,7 +20,9 @@ module LocalLock:
             out: darray[u8] = local_lock_header(name, version, raw, root, &graph_source_bytes)
             return [] if out.count == 0.usize()
             graph: mutable DependencyQueue = DependencyQueue{queue: [], record_starts: [], sorted_records: [], edges: [], edge_count: 0.usize(), total: 0.usize()}
-            [] if not append_local_dependency_records(raw, root, &graph, 18446744073709551615.usize()) else finished_lock(name, &graph, graph_source_bytes, out)
+            # The root locks its dev-dependencies too, so tests build from the
+            # same verified graph; queued packages contribute only `dependencies`.
+            [] if not append_local_dependency_records(raw, "dependencies", root, &graph, root_parent) or not append_local_dependency_records(raw, "dev-dependencies", root, &graph, root_parent) else finished_lock(name, &graph, graph_source_bytes, out)
 
     private:
         # The breadth-first queue of local packages: NUL-separated
@@ -41,6 +43,9 @@ module LocalLock:
             version: mutable darray[u8]
 
         const manifest_digest_bytes: usize = 32.usize()
+
+        # The parent index of edges from the root, which is not a queued record.
+        const root_parent: usize = 18446744073709551615.usize()
 
         def empty_queued_package() -> QueuedPackage:
             QueuedPackage{path: [], name: [], version: []}
@@ -88,7 +93,7 @@ module LocalLock:
         def traverse_queued_package(name: darray[u8]&, graph: mutable DependencyQueue&, processed: usize, traversed_manifest_digests: mutable darray[u8]&) -> bool can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             package_root: mutable darray[u8] = []
             child_raw: mutable darray[u8] = []
-            read_queued_manifest(name, graph.queue, graph.record_starts, processed, &package_root, &child_raw) and append_local_dependency_records(child_raw, package_root, graph, processed) and append_manifest_digest(child_raw, traversed_manifest_digests)
+            read_queued_manifest(name, graph.queue, graph.record_starts, processed, &package_root, &child_raw) and append_local_dependency_records(child_raw, "dependencies", package_root, graph, processed) and append_manifest_digest(child_raw, traversed_manifest_digests)
 
         def append_manifest_digest(manifest: darray[u8]&, out: mutable darray[u8]&) -> bool can[Memory.Allocate, Abort.Panic]:
             digest: mutable darray[u8] = []
@@ -246,11 +251,12 @@ module LocalLock:
             sorted_records[insertion] <- record
             true
 
-        def append_local_dependency_records(raw: darray[u8]&, package_root: darray[u8]&, graph: mutable DependencyQueue&, parent: usize) -> bool can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
-            dependency_start: usize = Json::root_value_offset(raw, "dependencies")
+        # Queue the local packages of the dependency object under `key`.
+        def append_local_dependency_records(raw: darray[u8]&, key: cstr, package_root: darray[u8]&, graph: mutable DependencyQueue&, parent: usize) -> bool can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            dependency_start: usize = Json::root_value_offset(raw, key)
             dependency_start >= raw.count or append_dependency_object(raw, dependency_start, Json::object_end(raw, dependency_start), package_root, graph, parent)
 
-        # Queue every entry of the `dependencies` object `start..finish`.
+        # Queue every entry of the dependency object `start..finish`.
         def append_dependency_object(raw: darray[u8]&, start: usize, finish: usize, package_root: darray[u8]&, graph: mutable DependencyQueue&, parent: usize) -> bool can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             return false if finish <= start or finish >= raw.count or raw[start] != 123
             # The loop returns once the entries end exactly at the object close.

@@ -1,0 +1,125 @@
+# Content-addressed source trees extracted from authenticated registry archives.
+include "../archive.elisa"
+include "../integrity.elisa"
+include "../platform.elisa"
+include "../project/files.elisa"
+include "../text/bytes.elisa"
+include "./fingerprint.elisa"
+
+module RegistrySources:
+    public:
+        # Where extracted releases live, relative to the project root. Each
+        # release is a directory named by its archive's SHA-256 digest.
+        const directory: cstr = ".elisapkg/sources"
+
+        # Extract `archive`, whose bytes the caller has authenticated and whose
+        # SHA-256 is `archive_digest`, and publish the tree at
+        # `.elisapkg/sources/<archive_digest>`. Every call extracts the archive
+        # afresh into a private staging directory and fingerprints that tree;
+        # a directory already at the destination is kept only when its
+        # fingerprint equals the fresh one and is replaced otherwise, so the
+        # path alone is never trusted. Fills the canonical destination, the
+        # fresh tree's source digest, and the bytes it hashed, within
+        # `maximum_bytes`.
+        def extract(archive: darray[u8]&, archive_digest: darray[u8]&, maximum_bytes: usize, root_out: mutable darray[u8]&, source_digest_out: mutable darray[u8]&, source_bytes_out: mutable usize&) -> bool can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            root_out.resize(0)
+            source_digest_out.resize(0)
+            source_bytes_out <- 0.usize()
+            sources: mutable darray[u8] = []
+            return false if not:
+                Integrity::valid_sha256_hex(archive_digest)
+                ProjectFiles::make_directory(ByteText::with_text([], directory))
+                ProjectFiles::canonical_existing_c_string_path(directory, &sources)
+            extracted_below(sources, archive, archive_digest, maximum_bytes, root_out, source_digest_out, source_bytes_out)
+
+        # Remove every extracted release and leftover staging directory below
+        # `.elisapkg/sources`, then the directory itself once it is empty.
+        # Entries elisapkg did not create are kept, and so is the directory.
+        # A missing directory counts as removed.
+        def removed_all() -> bool can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            return true if Platform::is_directory(directory) == 0
+            removal_status: i64 =
+                sources_c_string: darray[u8] =
+                    sources: mutable darray[u8] = []
+                    return false if not ProjectFiles::canonical_existing_c_string_path(directory, &sources) or not owned_entries_removed(sources)
+                    ProjectFiles::with_null_terminator(sources)
+                Platform::remove_directory(((&sources_c_string[0]).cast[cstr] can Unsafe.PointerCast))
+            ProjectFiles::removed_or_missing(removal_status) or removal_status == -Platform::directory_not_empty_error()
+
+    private:
+        # Enough for the names of a few thousand extracted releases.
+        const listing_capacity: usize = 262144.usize()
+
+        # Remove the extracted releases and staging directories inside the
+        # canonical `sources` directory, keeping any other entry.
+        def owned_entries_removed(sources: darray[u8]&) -> bool can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            listing: mutable darray[u8] = []
+            listing <- listing.resize(listing_capacity)
+            collected: i64 =
+                sources_c_string: darray[u8] = ProjectFiles::with_null_terminator(sources)
+                listing_raw: mutable u8& = (&listing[0]).cast[mutable u8&] can Unsafe.PointerCast
+                Platform::list_entry_names(((&sources_c_string[0]).cast[cstr] can Unsafe.PointerCast), listing_raw, listing.count)
+            if collected < 0:
+                false
+            else:
+                while cursor < collected.usize() |listing, cursor: usize = 0.usize(), entry_start: usize = 0.usize(), removed: bool = true| -> removed:
+                    entry_start <- cursor
+                    while cursor < collected.usize() and listing[cursor] != 0 |listing, cursor|:
+                        cursor <- cursor + 1.usize()
+                    removed <-
+                        name: darray[u8] = ByteText::with_range([], listing, entry_start, cursor)
+                        owned: bool = Integrity::valid_sha256_hex(name) or ByteText::starts_with_text(name, ".staging-")
+                        removed and (not owned or discarded(ProjectFiles::path_join_bytes(sources, name)))
+                    cursor <- cursor + 1.usize()
+
+        # Extract into a fresh staging directory below the canonical `sources`
+        # directory, then publish the tree there under the archive digest.
+        def extracted_below(sources: darray[u8]&, archive: darray[u8]&, archive_digest: darray[u8]&, maximum_bytes: usize, root_out: mutable darray[u8]&, source_digest_out: mutable darray[u8]&, source_bytes_out: mutable usize&) -> bool can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            staging: darray[u8] = staging_directory(sources)
+            return false if staging.count == 0.usize()
+            if not Archive::extract_ustar_archive(archive, staging) or not SourceFingerprint::at_bounded(staging, source_digest_out, maximum_bytes, source_bytes_out):
+                _ = discarded(staging)
+                source_digest_out.resize(0)
+                return false
+            published(staging, ProjectFiles::path_join_bytes(sources, archive_digest), source_digest_out, root_out)
+
+        # A new private directory below `sources`, or an empty path when it
+        # cannot be created.
+        def staging_directory(sources: darray[u8]&) -> darray[u8] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            template: mutable darray[u8] = ProjectFiles::with_null_terminator(ProjectFiles::path_join(sources, ".staging-XXXXXX"))
+            return [] if Platform::make_temporary_directory(&template) != 0
+            created_length: usize = Platform::c_string_length(((&template[0]).cast[cstr] can Unsafe.PointerCast))
+            ByteText::with_range([], template, 0.usize(), created_length)
+
+        # Move the verified `staging` tree to `destination`, unless an equal
+        # tree is already there. A different tree at `destination` is removed
+        # first; a tree another build published meanwhile must match too.
+        # Fills `root_out` with the canonical destination.
+        def published(staging: darray[u8]&, destination: darray[u8]&, expected_digest: darray[u8]&, root_out: mutable darray[u8]&) -> bool can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            placed: bool = placed_tree(staging, destination, expected_digest)
+            placed and ProjectFiles::canonical_existing_path(destination, root_out)
+
+        def placed_tree(staging: darray[u8]&, destination: darray[u8]&, expected_digest: darray[u8]&) -> bool can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            return discarded(staging) if tree_matches(destination, expected_digest)
+            if not discarded(destination):
+                _ = discarded(staging)
+                return false
+            rename_status: i64 =
+                staging_c_string: darray[u8] = ProjectFiles::with_null_terminator(staging)
+                destination_c_string: darray[u8] = ProjectFiles::with_null_terminator(destination)
+                Platform::rename_directory(((&staging_c_string[0]).cast[cstr] can Unsafe.PointerCast), ((&destination_c_string[0]).cast[cstr] can Unsafe.PointerCast))
+            if rename_status == 0:
+                ProjectFiles::sync_parent_directory(destination)
+            else:
+                discarded(staging) and tree_matches(destination, expected_digest)
+
+        def tree_matches(root: darray[u8]&, expected_digest: darray[u8]&) -> bool can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            actual_digest: mutable darray[u8] = []
+            SourceFingerprint::at(root, &actual_digest) and ByteText::equal(actual_digest, expected_digest)
+
+        # Remove the private tree at `root` and the directory itself. A
+        # missing tree counts as removed.
+        def discarded(root: darray[u8]&) -> bool can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            root_name: darray[u8] = ProjectFiles::with_null_terminator(root)
+            cleanup_status: i64 = Platform::cleanup_package_snapshot(((&root_name[0]).cast[cstr] can Unsafe.PointerCast))
+            (cleanup_status == 0 or cleanup_status == -2) and ProjectFiles::removed_or_missing(Platform::remove_directory(((&root_name[0]).cast[cstr] can Unsafe.PointerCast)))

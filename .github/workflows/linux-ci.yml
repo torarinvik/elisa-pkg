@@ -1,0 +1,176 @@
+name: Linux x64 CI
+
+# The same steps as the macOS workflow, on Ubuntu: the pinned compiler and
+# core are built from source, then the strict lint and the full suite run
+# with the Landlock and seccomp sandbox required.
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  # The same compiler and core revisions as the macOS workflow.
+  ELISA_COMPILER_SHA: a0fe756c11064d88d1f7f402ef9b1e38866d9f09
+  ELISA_CORE_SHA: ffb9ba3661e4aa734cd780089b8d5cc036379522
+  # The LLVM major those revisions build against. Pinned because the
+  # installer's newest-stable guess falls back to apt.llvm.org's declared
+  # stable branch, which can be older, when the release lookup fails.
+  ELISA_LLVM_MAJOR: "23"
+
+concurrency:
+  group: linux-x64-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Linux seeded toolchain and required sandbox tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    env:
+      ELISAPKG_REQUIRE_SANDBOX_TESTS: "1"
+      GOFLAGS: -mod=readonly
+
+    steps:
+      - name: Check out elisapkg
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+        with:
+          persist-credentials: false
+
+      - name: Verify source policy and compiler timeout
+        run: |
+          python3 scripts/check_source_layout.py
+          python3 scripts/ffi_boundary_test.py
+          python3 scripts/compiler_rebuild_timeout_regression.py
+
+      - name: Report the kernel's security modules
+        run: |
+          uname -a
+          cat /sys/kernel/security/lsm || true
+
+      - name: Select newest stable Go toolchain
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: stable
+          check-latest: true
+          cache: false
+
+      # The toolchain installer's provisioning: LLVM from apt.llvm.org after
+      # checking the archive key's fingerprint, and the Z3 release checked
+      # against its pinned SHA-256 digest.
+      - name: Install and verify LLVM and Z3
+        shell: bash
+        run: |
+          set -euo pipefail
+          tools="$RUNNER_TEMP/elisapkg-tools"
+          mkdir -p "$tools"
+          python3 - "$tools" "$ELISA_LLVM_MAJOR" <<'PY'
+          import sys
+          from pathlib import Path
+
+          sys.path.insert(0, "scripts")
+          from toolchain import llvm, provision
+
+          llvm.provision_llvm(sys.argv[2])
+          provision.install_z3(provision.Z3_RELEASES[provision.machine()], Path(sys.argv[1]))
+          PY
+          llvm_config="/usr/lib/llvm-$ELISA_LLVM_MAJOR/bin/llvm-config"
+          llvm_bin="$("$llvm_config" --bindir)"
+          printf 'LLVM_CONFIG=%s\n' "$llvm_config" >> "$GITHUB_ENV"
+          printf 'ELISA_CLANG=%s\n' "$llvm_bin/clang" >> "$GITHUB_ENV"
+          printf 'ELISA_LLVM_BIN_DIR=%s\n' "$llvm_bin" >> "$GITHUB_ENV"
+          printf '%s\n' "$tools/bin" >> "$GITHUB_PATH"
+          "$llvm_config" --version
+          "$tools/bin/z3" --version
+
+      # The pinned core's `make build` keeps only a few variables, so cgo uses
+      # `gcc` and `g++`, and GCC rejects the clang-only flags some Stage0
+      # packages use. On macOS those names already run clang; here they are
+      # pointed at LLVM's clang in /usr/local/bin, ahead of /usr/bin.
+      - name: Make the C compiler names run LLVM's clang
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo ln -sf "$ELISA_LLVM_BIN_DIR/clang" /usr/local/bin/gcc
+          sudo ln -sf "$ELISA_LLVM_BIN_DIR/clang" /usr/local/bin/cc
+          sudo ln -sf "$ELISA_LLVM_BIN_DIR/clang++" /usr/local/bin/g++
+          sudo ln -sf "$ELISA_LLVM_BIN_DIR/clang++" /usr/local/bin/c++
+          g++ --version
+
+      - name: Fetch pinned Elisa compiler and core sources
+        shell: bash
+        run: |
+          set -euo pipefail
+          toolchain_root="$RUNNER_TEMP/elisapkg-toolchain"
+          mkdir -p "$toolchain_root"
+          printf 'ELISA_COMPILER_ROOT=%s\n' "$toolchain_root/Elisa-compiler" >> "$GITHUB_ENV"
+          printf 'ELISA_CORE=%s\n' "$toolchain_root/Elisa-core" >> "$GITHUB_ENV"
+          printf 'ELISACORE_BIN=%s\n' "$toolchain_root/Elisa-core/compiler/bin/elisac" >> "$GITHUB_ENV"
+          printf 'ELISA_RUNTIME_OBJ=%s\n' "$toolchain_root/Elisa-compiler/build/runtime/elisacore_runtime.o" >> "$GITHUB_ENV"
+          printf 'ELISA_STAGE1_BIN=%s\n' "$toolchain_root/Elisa-compiler/bin/elisac-stage1" >> "$GITHUB_ENV"
+          printf 'ELISA_COMPILER_WRAPPER=%s\n' "$toolchain_root/Elisa-compiler/scripts/elisac_stage1.sh" >> "$GITHUB_ENV"
+
+          git init --quiet "$toolchain_root/Elisa-compiler"
+          git -C "$toolchain_root/Elisa-compiler" remote add origin https://github.com/torarinvik/Elisa-compiler.git
+          git -C "$toolchain_root/Elisa-compiler" fetch --no-tags --depth=1 origin "$ELISA_COMPILER_SHA"
+          git -C "$toolchain_root/Elisa-compiler" checkout --quiet --detach FETCH_HEAD
+          test "$(git -C "$toolchain_root/Elisa-compiler" rev-parse HEAD)" = "$ELISA_COMPILER_SHA"
+
+          git init --quiet "$toolchain_root/Elisa-core"
+          git -C "$toolchain_root/Elisa-core" remote add origin https://github.com/torarinvik/Elisa-core.git
+          git -C "$toolchain_root/Elisa-core" fetch --no-tags --depth=1 origin "$ELISA_CORE_SHA"
+          git -C "$toolchain_root/Elisa-core" checkout --quiet --detach FETCH_HEAD
+          test "$(git -C "$toolchain_root/Elisa-core" rev-parse HEAD)" = "$ELISA_CORE_SHA"
+
+      # As on macOS: the Stage0 receipt records GOTOOLCHAIN as `auto`.
+      - name: Record selected Go toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          export GOTOOLCHAIN=auto
+          printf 'GOTOOLCHAIN=auto\n' >> "$GITHUB_ENV"
+          go_version="$(go env GOVERSION)"
+          [[ "$go_version" =~ ^go[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          test "$(cd "$ELISA_CORE/compiler" && go env GOVERSION)" = "$go_version"
+
+      - name: Prepare empty compiler caches
+        shell: bash
+        run: |
+          set -euo pipefail
+          cache_root="$RUNNER_TEMP/elisapkg-fresh-compiler-caches"
+          mkdir -p "$cache_root/smt"
+          chmod 700 "$cache_root" "$cache_root/smt"
+          printf 'ELISAPKG_FRESH_COMPILER_CACHE_ROOT=%s\n' "$cache_root" >> "$GITHUB_ENV"
+
+      - name: Build stage0 compiler
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 scripts/compiler_rebuild_timeout.py --limit-seconds 600 -- \
+            make -C "$ELISA_CORE/compiler" build ELISA_STAGE0_TIMEOUT_SCRIPT="$PWD/scripts/stage0_rebuild_hook.py"
+
+      - name: Seed stage1 compiler
+        shell: bash
+        run: |
+          set -euo pipefail
+          export ELISACORE_SMT_CACHE_DIR="$ELISAPKG_FRESH_COMPILER_CACHE_ROOT/smt"
+          export ELISACORE_RETAINED_SERVER=
+          python3 scripts/compiler_rebuild_timeout.py --limit-seconds 3600 --resume-status 75 -- \
+            "$ELISA_COMPILER_ROOT/scripts/elisac_stage1.sh" --seed
+
+      - name: Check strict never-leak lint
+        env:
+          ELISA_ALLOW_STALE_STAGE1: "0"
+        run: make lint
+
+      - name: Build runtime from pinned Elisa sources
+        run: '"$ELISA_COMPILER_ROOT/scripts/build_runtime_object.sh"'
+
+      - name: Run package-manager build and full regression suite
+        env:
+          ELISA_ALLOW_STALE_STAGE1: "0"
+        run: ./scripts/test.sh

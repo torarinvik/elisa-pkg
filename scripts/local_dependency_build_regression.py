@@ -51,6 +51,30 @@ def require(status: subprocess.CompletedProcess[str], code: int, label: str) -> 
         )
 
 
+def check_diagnostic_paths(root: Path, bridge: Path) -> None:
+    """Compiler errors name the files a person edits, not the private snapshot
+    copies the build compiles: the project's files relative to it, and a
+    dependency's files in its own directory."""
+    # Each file, and the line that returns a string from a function declared to return i64.
+    faults = {root / "src" / "main.elisa": ("return 0\n", 'return "not a number"\n'),
+              bridge / "src" / "main.elisa": ("return Leaf::answer()", 'return "not a number"')}
+    sources = {path: path.read_text(encoding="utf-8") for path in faults}
+    for broken, (correct, wrong) in faults.items():
+        if correct not in sources[broken]:
+            raise SystemExit(f"fixture {broken} lacks {correct!r}")
+        broken.write_text(sources[broken].replace(correct, wrong, 1), encoding="utf-8")
+        require(cli(root, "resolve"), 0, f"resolve with a type error in {broken}")
+        failed = cli(root, "build", "--frozen")
+        require(failed, 6, f"reject a type error in {broken}")
+        shown = "src/main.elisa:" if broken.is_relative_to(root / "src") else str(bridge.resolve() / "src" / "main.elisa") + ":"
+        if not any(line.startswith(shown) for line in failed.stdout.splitlines()) or ".source-snapshots" in failed.stdout:
+            raise SystemExit(f"type error in {broken} was not reported at {shown}:\n{failed.stdout}")
+        if "compilation failed" not in failed.stdout:
+            raise SystemExit(f"failed compile did not say so:\n{failed.stdout}")
+        broken.write_text(sources[broken], encoding="utf-8")
+    require(cli(root, "resolve"), 0, "resolve after restoring the sources")
+
+
 def main() -> int:
     if not BIN.is_file():
         raise SystemExit(f"error: build elisapkg before running this regression: {BIN}")
@@ -134,6 +158,8 @@ def main() -> int:
         if build_skipped:
             print("local dependency build assertions skipped: host cannot run the sandboxed compiler")
             return 0
+
+        check_diagnostic_paths(root, bridge)
 
         lock_path = root / "elisapkg.lock"
         valid_lock = lock_path.read_bytes()

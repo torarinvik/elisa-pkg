@@ -159,6 +159,33 @@ PY
     test "$?" -eq 3
   fi
   mv elisapkg.root.good elisapkg.json
+  # `check` checks the target in the sandbox, writes no artifact and leaves
+  # no scratch files behind.
+  checked="$("$BIN" check)"
+  case "$checked" in
+    "checked app (bin) in "*) ;;
+    *)
+      echo "check did not report the checked target: $checked" >&2
+      exit 1
+      ;;
+  esac
+  for leftover in .elisapkg/build/app .elisapkg/build/.sandbox-* .elisapkg/build/.source-snapshots-*; do
+    if [[ -e "$leftover" ]]; then
+      echo "check left $leftover behind" >&2
+      exit 1
+    fi
+  done
+  cp src/main.elisa main.good
+  printf 'def main() -> i64:\n    return "not a number"\n' > src/main.elisa
+  check_log="$TEST_TMP/check-type-error.log"
+  if "$BIN" check >"$check_log" 2>&1; then
+    echo "check accepted a target that does not type-check" >&2
+    exit 1
+  else
+    test "$?" -eq 6
+  fi
+  grep -F 'return type expects i64' "$check_log" >/dev/null
+  mv main.good src/main.elisa
   "$BIN" build >/dev/null
   "$BIN" build --frozen >/dev/null
   normal_cached_build="$("$BIN" build)"
@@ -208,6 +235,18 @@ PY
   else
     test "$?" -eq 2
   fi
+  # `--release` is `--profile release`, reported at the release path.
+  release_build="$("$BIN" build --release)"
+  test "$release_build" = "built .elisapkg/build/release/app (cached)"
+  for conflicting in "--release --profile debug" "--release --release"; do
+    # shellcheck disable=SC2086
+    if "$BIN" build $conflicting >/dev/null 2>&1; then
+      echo "build accepted $conflicting" >&2
+      exit 1
+    else
+      test "$?" -eq 2
+    fi
+  done
   if "$BIN" update app >/dev/null 2>&1; then
     echo "targeted update accepted the root package" >&2
     exit 1

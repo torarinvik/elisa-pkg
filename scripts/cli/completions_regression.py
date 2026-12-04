@@ -18,9 +18,15 @@ BIN = ROOT / 'build/elisapkg'
 BASH_CASES = [
     (['elisapkg'], 'bu', ['build']),
     (['elisapkg'], 'i', ['info', 'init', 'install']),
+    (['elisapkg'], 'sea', ['search']),
     (['elisapkg', 'build'], '--pro', ['--profile']),
+    (['elisapkg', 'check'], '--t', ['--test']),
+    (['elisapkg'], 'che', ['check', 'check-manifest']),
+    (['elisapkg', 'run'], '--re', ['--release']),
+    (['elisapkg', 'new'], '--l', ['--lib']),
     (['elisapkg', 'init'], '--l', ['--lib']),
     (['elisapkg', 'add'], '--l', []),
+    (['elisapkg', 'add'], '--d', ['--dev']),
     (['elisapkg', 'toolchain'], 'l', ['link', 'list']),
     (['elisapkg', 'help'], 'unin', ['uninstall']),
     (['elisapkg', 'completions'], '', ['bash', 'fish', 'zsh']),
@@ -63,7 +69,7 @@ def main():
         check_syntax(directory, 'zsh', '-n')
         check_syntax(directory, 'fish', '--no-execute')
     fish = script('fish')
-    assert "-a build -d 'Compile a target'" in fish
+    assert "-a build -d 'Compile targets'" in fish
     assert "'__fish_seen_subcommand_from build' -l profile" in fish
     print('shell completion regression passed')
     return 0

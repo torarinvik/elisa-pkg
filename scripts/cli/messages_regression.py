@@ -17,8 +17,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 BIN = ROOT / 'build/elisapkg'
-COMMANDS = ['init', 'check-manifest', 'add', 'remove', 'update', 'resolve', 'tree', 'why',
-            'outdated', 'info', 'metadata', 'build', 'run', 'test', 'clean', 'fetch', 'cache', 'package', 'publish',
+COMMANDS = ['init', 'new', 'check-manifest', 'add', 'remove', 'update', 'resolve', 'tree', 'why',
+            'outdated', 'search', 'info', 'metadata', 'check', 'build', 'run', 'test', 'clean', 'fetch', 'cache', 'package', 'publish',
             'install', 'uninstall', 'toolchain', 'agent', 'doctor', 'completions', 'help']
 
 # (arguments, expected exit status), run in a fresh project named `app`.
@@ -38,6 +38,7 @@ FAILURES = [
     (['metadata'], 2), (['check-manifest', 'extra'], 2), (['resolve', 'extra'], 2),
     (['resolve', '--list'], 2), (['tree', '--bin', 'app'], 2),
     (['outdated', 'extra'], 2), (['outdated'], 3),
+    (['search'], 2), (['search', 'foo', 'bar'], 2), (['search', 'foo'], 3),
     (['info'], 2), (['info', 'Bad'], 2), (['info', 'foo', 'bar'], 2), (['info', 'foo'], 3),
     (['build', 'extra'], 2), (['build', '--bin'], 2), (['build', '--profile'], 2),
     (['build', '--profile', 'fast'], 2), (['build', '--bin', 'a', '--bin', 'b'], 2),
@@ -92,6 +93,14 @@ def check_help(work, home):
     rejected = elisapkg(['build', '--nope'], work / 'app', home)
     assert 'unexpected argument `--nope` for `elisapkg build`' in rejected.stderr, rejected
     assert 'Usage: elisapkg build' in rejected.stderr, rejected
+    assert 'did you mean' not in rejected.stderr, rejected
+    for command, spelled, meant in (('build', '--relase', '--release'), ('run', '--bni', '--bin'),
+                                    ('test', '--ofline', '--offline')):
+        result = elisapkg([command, spelled], work / 'app', home)
+        assert f'unexpected argument `{spelled}`' in result.stderr, result
+        assert f'did you mean `{meant}`?' in result.stderr, (command, result)
+    repeated = elisapkg(['build', '--release', '--release'], work / 'app', home)
+    assert 'did you mean' not in repeated.stderr, repeated
     for flag in ('--version', '-V', 'version'):
         assert elisapkg([flag], work, home).stdout.startswith('elisapkg '), flag
 

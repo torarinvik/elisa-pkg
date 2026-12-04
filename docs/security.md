@@ -71,8 +71,12 @@ both existing chains before opening its transaction lock or reading files. This
 reduces cross-user replacement risk. On macOS, every opened directory is also
 checked for extended ACLs: deny-only entries are accepted, while allow entries
 and unknown tags fail closed. Linux descriptor checks parse POSIX ACL xattrs,
-reject named user/group entries and malformed or unreadable ACLs, and reject
-every default ACL on trusted directories. Filesystems without POSIX ACL xattr
+reject named user/group entries and malformed or unreadable ACLs, and reject a
+default ACL on a trusted directory unless that directory is owned by root, has
+no group or other write bits, and elisapkg is not running as root. Such a caller
+cannot create entries there, so the default ACL cannot reach anything elisapkg
+creates, and every child on the path is checked on its own descriptor; Ubuntu
+images may set one on `/home`. Filesystems without POSIX ACL xattr
 support are accepted. Neither mode nor ACL checks prevent pathname races by
 another process with the same user ID;
 handle-relative identity-checked removal remains required before hostile shared
@@ -109,8 +113,8 @@ not be group- or world-writable. Symlinks and shared writable directories such
 as `/tmp` are rejected. On macOS, directory and regular-file checks also
 reject extended ACL allow entries and unknown ACL tags; deny-only entries are
 accepted. Linux checks parse access ACLs on opened descriptors, rejecting
-named user/group entries and malformed or unreadable ACLs, and reject any
-default ACL on trusted directories. Filesystems without POSIX ACL xattr support
+named user/group entries and malformed or unreadable ACLs, and reject a
+default ACL on a trusted directory that elisapkg could create entries in. Filesystems without POSIX ACL xattr support
 are accepted.
 
 `Trust::precheck_threshold`, `precheck_revocation`, and
@@ -229,12 +233,23 @@ metadata digest, and expiry. The exact signed metadata bytes and detached signat
 are cached by metadata digest. Frozen or offline `fetch` re-hashes and
 signature-verifies that snapshot, validates its dependency edges against the lock,
 then validates the receipt, content-addressed archive, and existing user-owned
-trust record without contacting a provider or mutating the lockfile. Registry
-artifact verification and caching does not enable registry dependency builds:
-`build`, `run`, and `test` reject a version 3 lock containing registry
-dependencies before launching a compiler, whether or not its artifacts are
-cached. Missing, malformed, mismatched, expired, or untrusted evidence is a
-security failure; a cache pathname alone is never evidence.
+trust record without contacting a provider or mutating the lockfile. Missing,
+malformed, mismatched, expired, or untrusted evidence is a security failure; a
+cache pathname alone is never evidence.
+
+Registry dependency builds (D-020) cross this boundary only after the same
+offline verification runs over the whole version 3 lock; builds never contact
+a provider. Each archive is then re-read from the cache and accepted only when
+those in-memory bytes hash to the locked digest, so a cache file swapped after
+verification is caught. Those bytes, not a pathname, are extracted into a
+private staging directory under the archive subset above and fingerprinted;
+the tree is published at `.elisapkg/sources/<archive-digest>/` by rename. A
+tree already at that path is used only when its fingerprint equals the fresh
+extraction's and is otherwise removed and replaced. The release manifest comes
+from the verified archive bytes and must name the locked package and version.
+The fresh fingerprint is what the private build snapshot must match, so an
+extracted tree edited between publication and snapshotting fails the build
+instead of reaching the sandboxed compiler.
 
 Manifest bytes must be valid UTF-8 before field interpretation. The local
 target validator rejects absolute, parent, dot-prefixed, and
@@ -448,6 +463,7 @@ permissions on its directory chain. Uninstall reads each receipt-owned file
 through one trusted descriptor and compares its device/inode through that same
 parent directory immediately before `unlinkat`. macOS also rejects extended
 ACL allow entries and unknown tags. Linux rejects named user/group access ACL
-entries and all default ACLs on trusted directories. A same-UID race between
+entries and default ACLs on trusted directories that elisapkg could create
+entries in. A same-UID race between
 the final identity comparison and `unlinkat` remains. This narrows the pathname
 window but does not make concurrent hostile same-UID mutation safe.

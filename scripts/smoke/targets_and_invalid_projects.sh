@@ -58,7 +58,42 @@ EOF
   test -f .elisapkg/build/util.o
   "$BIN" test --test checks >/dev/null
   test -x .elisapkg/build/checks
+  # Without --test, every test target runs, a failure does not stop the
+  # others, and the summary names it. Output goes outside the project so
+  # the build's source-tree check does not see it change.
+  printf '%s\n' 'def main() -> i64:' '    return 3' > src/broken.elisa
+  printf '%s\n' 'def main() -> i64:' '    return 0' > src/more.elisa
+  cat > elisapkg.json <<'EOF'
+{"schema-version":1,"package":{"name":"multi","version":"0.1.0"},"targets":[{"name":"app","kind":"bin","entry":"src/main.elisa"},{"name":"tool","kind":"bin","entry":"src/tool.elisa"},{"name":"util","kind":"lib","entry":"src/util.elisa"},{"name":"checks","kind":"test","entry":"src/checks.elisa"},{"name":"broken","kind":"test","entry":"src/broken.elisa"},{"name":"more","kind":"test","entry":"src/more.elisa"}],"dependencies":{}}
+EOF
+  "$BIN" resolve >/dev/null
+  if "$BIN" test >"$TEST_TMP/test-all.out" 2>"$TEST_TMP/test-all.err"; then
+    echo "a failing test target did not fail the test command" >&2
+    exit 1
+  else
+    test "$?" -eq 3
+  fi
+  grep -qx 'test result: FAILED. 2 passed; 1 failed' "$TEST_TMP/test-all.out"
+  grep -qx 'error: test target broken failed' "$TEST_TMP/test-all.err"
+  test -x .elisapkg/build/more
+  "$BIN" test --test more >/dev/null
   "$BIN" run --bin tool -- >/dev/null
+  # Without a target option, build makes every bin and lib target, as
+  # `cargo build` does; --all-targets adds the test targets.
+  rm -rf .elisapkg/build
+  "$BIN" build >/dev/null
+  test -x .elisapkg/build/app
+  test -x .elisapkg/build/tool
+  test -f .elisapkg/build/util.o
+  test ! -e .elisapkg/build/checks
+  "$BIN" build --all-targets >/dev/null
+  test -x .elisapkg/build/checks
+  if "$BIN" build --all-targets --bin tool >/dev/null 2>&1; then
+    echo "--all-targets was accepted with a named target" >&2
+    exit 1
+  else
+    test "$?" -eq 2
+  fi
   if "$BIN" build --bin missing >/dev/null 2>&1; then
     echo "unknown named target was accepted" >&2
     exit 1
