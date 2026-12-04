@@ -165,7 +165,7 @@ this workflow pins its own revisions:
 
 | Input | Pinned identity |
 | --- | --- |
-| Elisa compiler | `afbe9e0dcd0c2999d82842eea5da3793a8e3215e` |
+| Elisa compiler | `1bd33dd06149ce4072058c3fe0455f2fcbe068dc` |
 | Elisa core / stage0 | `9433d7118f3899f515fbcd883b662c51b3ab56dd` |
 | `msys2/setup-msys2` | `3c51bf698df1e37b2261f53cb67797b97761185c` (v2.34.0) |
 | `actions/upload-artifact` | `cf430e030ddbb5b0abf93d22962f4752f3646cd9` (v7.0.2) |
