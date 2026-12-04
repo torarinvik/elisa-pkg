@@ -52,6 +52,7 @@ orchestration short and delegates each phase to a focused module:
 | `BuildToolchainSetup` | Selects the compiler from `ELISAPKG_COMPILER` or the default toolchain, and fingerprints every component |
 | `BuildWorkspace` | Owns the private scratch files of one build and removes them on every path |
 | `BuildExecution`, `CompilerProcess` | Runs the sandboxed compiler and verifies and publishes its output |
+| `DiagnosticPaths` (`src/cli/messages/`) | Shows the compiler's messages with each private source snapshot replaced by the directory it was copied from: project files relative to the project, dependency files at their own path |
 | `FetchCommand`, `FetchRelease`, `FetchOffline` | Fetches registry releases online, or verifies a registry lock against the authenticated offline cache |
 | `ResolutionCommand` | Resolves, edits, and presents dependency locks |
 | `LocalInstallCommand` | Publishes and removes verified local installations under a per-prefix lock |
