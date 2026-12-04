@@ -65,7 +65,7 @@ def main():
         check_syntax(directory, 'zsh', '-n')
         check_syntax(directory, 'fish', '--no-execute')
     fish = script('fish')
-    assert "-a build -d 'Compile a target'" in fish
+    assert "-a build -d 'Compile targets'" in fish
     assert "'__fish_seen_subcommand_from build' -l profile" in fish
     print('shell completion regression passed')
     return 0
