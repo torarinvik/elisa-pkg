@@ -107,8 +107,10 @@ developer machine: a cold Stage0 Go build takes about two minutes there, and a
 cold Stage1 seed takes four or five resumed attempts. The job therefore allows
 Stage0 10 minutes and Stage1 30 minutes. The pinned core's `make build` limits
 its Go build to five seconds through an overridable timeout hook. CI sets that
-hook to `scripts/stage0_rebuild_hook.py`, which runs the build directly so the
-supervisor's limit applies. The hook refuses to run outside the supervisor.
+hook to `scripts/stage0_rebuild_hook.py`, which runs the build as its child so
+the supervisor's limit applies. A cold build asks that parent for a longer
+limit with SIGUSR1; the hook lets the request pass, since the supervisor's
+limit governs. The hook refuses to run outside the supervisor.
 Stage1 likewise skips its wrapper's own five-second limit under the supervisor.
 Stage1 gets a new empty SMT proof cache, and the job disables the retained
 analysis server, so every seed starts cold. Measure rebuild speed locally,
