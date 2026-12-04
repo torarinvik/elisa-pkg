@@ -8,8 +8,21 @@ silently skipping those checks. The test job has read-only repository
 permissions, checks out without persistent credentials, and has no package
 publishing or signing credentials.
 
+`.github/workflows/linux-ci.yml` runs the same suite on an Ubuntu 24.04 x64
+runner, also with `ELISAPKG_REQUIRE_SANDBOX_TESTS=1`, so the Landlock and
+seccomp build sandbox, the POSIX ACL trust checks and the Linux FFI layouts are
+exercised on every pull request. It follows the macOS job's steps with the same
+compiler and core revisions. LLVM comes from apt.llvm.org after the toolchain
+installer checks the archive key's fingerprint, and Z3 from its release archive
+checked against a pinned SHA-256 digest. The pinned core's `make build` keeps
+only a few environment variables, so cgo uses `gcc` and `g++`; the job points
+those names at LLVM's clang, as they already are on macOS. The installer's
+`bootstrap` is not used here because it needs a newer core (see
+[toolchains](toolchains.md#building-a-bundle-from-source-on-linux)).
+
 Repository rules must require the `Seeded toolchain and required sandbox
-tests` check before merging to `main`, restrict who can update `main`, and
+tests` and `Linux seeded toolchain and required sandbox tests` checks before
+merging to `main`, restrict who can update `main`, and
 limit bypasses. The workflow cannot inspect or enforce those settings. Until
 the rules are enabled in repository settings, this job reports failures but
 does not prevent a merge. The attestation job runs after a successful test job

@@ -71,8 +71,12 @@ both existing chains before opening its transaction lock or reading files. This
 reduces cross-user replacement risk. On macOS, every opened directory is also
 checked for extended ACLs: deny-only entries are accepted, while allow entries
 and unknown tags fail closed. Linux descriptor checks parse POSIX ACL xattrs,
-reject named user/group entries and malformed or unreadable ACLs, and reject
-every default ACL on trusted directories. Filesystems without POSIX ACL xattr
+reject named user/group entries and malformed or unreadable ACLs, and reject a
+default ACL on a trusted directory unless that directory is owned by root, has
+no group or other write bits, and elisapkg is not running as root. Such a caller
+cannot create entries there, so the default ACL cannot reach anything elisapkg
+creates, and every child on the path is checked on its own descriptor; Ubuntu
+images may set one on `/home`. Filesystems without POSIX ACL xattr
 support are accepted. Neither mode nor ACL checks prevent pathname races by
 another process with the same user ID;
 handle-relative identity-checked removal remains required before hostile shared
@@ -109,8 +113,8 @@ not be group- or world-writable. Symlinks and shared writable directories such
 as `/tmp` are rejected. On macOS, directory and regular-file checks also
 reject extended ACL allow entries and unknown ACL tags; deny-only entries are
 accepted. Linux checks parse access ACLs on opened descriptors, rejecting
-named user/group entries and malformed or unreadable ACLs, and reject any
-default ACL on trusted directories. Filesystems without POSIX ACL xattr support
+named user/group entries and malformed or unreadable ACLs, and reject a
+default ACL on a trusted directory that elisapkg could create entries in. Filesystems without POSIX ACL xattr support
 are accepted.
 
 `Trust::precheck_threshold`, `precheck_revocation`, and
@@ -448,6 +452,7 @@ permissions on its directory chain. Uninstall reads each receipt-owned file
 through one trusted descriptor and compares its device/inode through that same
 parent directory immediately before `unlinkat`. macOS also rejects extended
 ACL allow entries and unknown tags. Linux rejects named user/group access ACL
-entries and all default ACLs on trusted directories. A same-UID race between
+entries and default ACLs on trusted directories that elisapkg could create
+entries in. A same-UID race between
 the final identity comparison and `unlinkat` remains. This narrows the pathname
 window but does not make concurrent hostile same-UID mutation safe.
