@@ -165,7 +165,7 @@ this workflow pins its own revisions:
 
 | Input | Pinned identity |
 | --- | --- |
-| Elisa compiler | `1bd33dd06149ce4072058c3fe0455f2fcbe068dc` |
+| Elisa compiler | `afbe9e0dcd0c2999d82842eea5da3793a8e3215e` |
 | Elisa core / stage0 | `9433d7118f3899f515fbcd883b662c51b3ab56dd` |
 | `msys2/setup-msys2` | `3c51bf698df1e37b2261f53cb67797b97761185c` (v2.34.0) |
 | `actions/upload-artifact` | `cf430e030ddbb5b0abf93d22962f4752f3646cd9` (v7.0.2) |
@@ -175,3 +175,10 @@ MSYS2's packages are the current ones at run time, like Go. The full
 `scripts/test.sh` suite depends on POSIX permission bits and does not run on
 Windows; the smoke test covers project files, path dependencies, source
 snapshots, the low-integrity build sandbox and running the built program.
+
+**Status:** the cross-compile step fails at the pinned compiler. Stage1 at
+`afbe9e0` rejects parts of the compiler's own source (region-escape errors in
+`src/backend` and `lmut` errors in `src/driver/msl`), and the earlier
+revision `1bd33dd` still has the backend errors. The Stage0 build and Stage1
+seed succeed. The job will pass once the compiler compiles itself again and
+the pin moves to that revision.
