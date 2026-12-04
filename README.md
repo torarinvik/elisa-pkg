@@ -2,7 +2,7 @@
 
 **elisapkg** manages Elisa projects. Use it to create a project, declare dependencies, record the exact inputs in a lockfile, and build or package the result. The package manager itself is written in Elisa.
 
-**Project status:** Local projects and local path dependencies are supported. Projects build on Apple Silicon macOS inside a Seatbelt sandbox, and on Linux x86-64 and arm64 inside a Landlock and seccomp sandbox. On Windows x86-64 and arm64, projects build natively from an MSYS2 clang shell, with the compiler at low integrity inside a job object; see [compatibility](docs/compatibility.md#windows). The registry implementation is a signed, file-backed fixture for development. Network downloads, remote installation, and publication are disabled.
+**Project status:** Local projects and local path dependencies are supported, and registry dependencies build once `fetch` has verified them. Projects build on Apple Silicon macOS inside a Seatbelt sandbox, and on Linux x86-64 and arm64 inside a Landlock and seccomp sandbox. On Windows x86-64 and arm64, projects build natively from an MSYS2 clang shell, with the compiler at low integrity inside a job object; see [compatibility](docs/compatibility.md#windows). The registry implementation is a signed, file-backed fixture for development. Network downloads, remote installation, and publication are disabled.
 
 ## Install
 
@@ -258,7 +258,7 @@ Run project commands from the project directory. Where supported, `--manifest-pa
 | See a package's releases | `info json-lite` | Lists the versions in its signed index, newest first, and marks yanked releases and prereleases. It needs no project. |
 | Find newer releases | `outdated` | Lists locked registry packages whose signed index has a newer stable release that is not yanked. It changes nothing; `update NAME` moves to it. |
 | Check a committed lockfile | `resolve --frozen` | Verifies the lockfile without rewriting it. |
-| Verify locked dependencies | `fetch --locked` | Checks local sources and verifies signed releases from the configured file-backed registry. Use `fetch --offline` to check cached registry releases. |
+| Verify locked dependencies | `fetch --locked` | Checks local sources and verifies signed releases from the configured file-backed registry. Use `fetch --offline` to check cached registry releases. Builds use only fetched releases and never contact the registry. |
 | Inspect normalized metadata | `metadata --json` | Prints machine-readable package metadata. |
 | Build everything | `build`, or `build --all-targets` to include tests | Builds every `bin` and `lib` target in manifest order, stopping at the first failure. Name one target with `--bin`, `--lib` or `--test`. |
 | Check a target without building it | `check` | Type-checks and verifies the default target, or the one `--bin`, `--lib` or `--test` names, in the build sandbox. It writes no artifact. |
@@ -295,7 +295,7 @@ Local resolution records dependencies in a deterministic lockfile with SHA-256 i
 
 The build sandbox restricts compiler file access and denies network access. **`run` and `test` execute package code with your user account's permissions.** Only run code you trust. The [security model](docs/security.md) describes the sandbox's limits.
 
-The local registry fixture verifies detached Ed25519 signatures, expiry, cached evidence, and persisted rollback state. It can resolve and cache fixture packages, but those dependencies cannot be built. The production TUF profile is documented separately and is not implemented. See [the registry guide](docs/registry.md), [threat model](docs/threat-model.md), and [security reporting policy](SECURITY.md).
+The local registry fixture verifies detached Ed25519 signatures, expiry, cached evidence, and persisted rollback state. It can resolve and cache fixture packages, and `build`, `run`, `test` and `check` compile them once `fetch` has verified them: a build re-verifies the cache offline, never contacts the registry, and extracts each release from its verified archive bytes. The production TUF profile is documented separately and is not implemented. See [the registry guide](docs/registry.md), [threat model](docs/threat-model.md), and [security reporting policy](SECURITY.md).
 
 ## Documentation and development
 

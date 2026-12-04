@@ -40,11 +40,27 @@ and its raw detached signature is stored in a sibling `.sig` file with no-clobbe
 semantics. Offline or frozen `fetch` accepts cached registry artifacts only when
 the lockfile, receipt, metadata snapshot and signature, archive bytes, expiry,
 dependency edges, and previously persisted trust-state record all agree; it does
-not contact a provider or rewrite the lockfile. This verifies and caches artifacts
-for inspection and future implementation work. `build`, `run`, and `test` still
-reject every version 3 lock containing registry dependencies before launching a
-compiler, including when all those artifacts are cached. Local version 2 locks
-remain the only supported dependency graph for builds.
+not contact a provider or rewrite the lockfile.
+
+`build`, `run`, `test`, and `check` compile a version 3 graph from this cache
+alone (D-020). They replay the existing lock without contacting a provider, and
+report ``error: registry dependency NAME VERSION is not fetched; run
+`elisapkg fetch` `` (exit 6) when a release's receipt, metadata, or archive is
+absent. Otherwise they run the offline `fetch` verification over the whole
+lock, so tampered, expired, or untrusted evidence fails the build exactly as it
+fails `fetch --offline` (exit 5). Each archive is then read from the cache
+again, used only when those bytes hash to the locked digest, and extracted
+through the staged no-follow extractor into a private directory, which is
+published as `.elisapkg/sources/<archive-digest>/`. An existing directory there
+is never trusted: it is kept only when its source fingerprint equals the fresh
+extraction's and is replaced otherwise. The release's manifest is read from
+the verified archive bytes and must name the locked package and version and a
+single `lib` target. The extracted releases then join the dependency-first
+include aggregate exactly as local dependencies do, and each is copied into a
+private snapshot that must match the fresh fingerprint before the sandboxed
+compiler reads it. Because offline verification checks expiry, a build fails
+once the cached metadata expires, until `fetch` refreshes it. A manifest that
+mixes local and registry dependencies is rejected, as resolution rejects it.
 
 The directory must be an absolute, symlink-free path. Its layout is:
 

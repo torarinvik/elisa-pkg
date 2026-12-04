@@ -30,10 +30,11 @@ before emitting these records. The lockfile remains untrusted input. `resolve`
 with `--locked` or `--frozen` validates its structure, root fingerprints, and
 direct version constraints without contacting a registry. `fetch` revalidates
 registry records against freshly authenticated metadata and can cache their
-signed metadata and archives. Registry dependencies are not yet consumable by
-`build`, `run`, or `test`: every v3 build is rejected before compiler launch,
-even after `fetch` has verified and cached all artifacts. Offline and frozen
-`fetch` operations can validate matching cached signature and archive evidence.
+signed metadata and archives. Offline and frozen `fetch` operations can
+validate matching cached signature and archive evidence. `build`, `run`,
+`test`, and `check` compile a v3 graph only from that cached evidence, after
+running the same offline verification (D-020); they never contact a registry,
+so a release that has not been fetched fails the build.
 
 During a normal registry refresh, versions in the previous lock are soft
 candidate-order preferences: a still-valid locked version is tried first, but
@@ -53,9 +54,11 @@ repeats the exact package, version, archive, sizes, archive and metadata digests
 expiry. Offline or frozen `fetch` re-hashes the snapshot, verifies its signature
 and dependency edges against the lock, then verifies the archive and the
 pre-existing trust-state record. Missing, changed, expired, or untrusted evidence
-fails closed and the lockfile is never rewritten. This authenticates and caches
-package artifacts; it does not enable building a package graph that contains
-registry dependencies.
+fails closed and the lockfile is never rewritten. A build reads each verified
+archive from the cache once more, requires its bytes to hash to the locked
+digest, and extracts it into `.elisapkg/sources/<archive-digest>/`; the build
+receipt binds the lock digest, so a changed lock never reuses an artifact built
+from other releases.
 
 Lock replacement uses an exclusive `mkstemp` file in the project directory, writes all bytes with short-write handling, calls `fsync`, closes the descriptor, and atomically renames the temporary file into place. A failed write or durability step leaves the previous lock untouched; the owner-only temporary evidence is retained for a later recovery or cleanup pass instead of unlinking a pathname that could have been replaced concurrently.
 

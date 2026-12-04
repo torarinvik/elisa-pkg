@@ -233,12 +233,23 @@ metadata digest, and expiry. The exact signed metadata bytes and detached signat
 are cached by metadata digest. Frozen or offline `fetch` re-hashes and
 signature-verifies that snapshot, validates its dependency edges against the lock,
 then validates the receipt, content-addressed archive, and existing user-owned
-trust record without contacting a provider or mutating the lockfile. Registry
-artifact verification and caching does not enable registry dependency builds:
-`build`, `run`, and `test` reject a version 3 lock containing registry
-dependencies before launching a compiler, whether or not its artifacts are
-cached. Missing, malformed, mismatched, expired, or untrusted evidence is a
-security failure; a cache pathname alone is never evidence.
+trust record without contacting a provider or mutating the lockfile. Missing,
+malformed, mismatched, expired, or untrusted evidence is a security failure; a
+cache pathname alone is never evidence.
+
+Registry dependency builds (D-020) cross this boundary only after the same
+offline verification runs over the whole version 3 lock; builds never contact
+a provider. Each archive is then re-read from the cache and accepted only when
+those in-memory bytes hash to the locked digest, so a cache file swapped after
+verification is caught. Those bytes, not a pathname, are extracted into a
+private staging directory under the archive subset above and fingerprinted;
+the tree is published at `.elisapkg/sources/<archive-digest>/` by rename. A
+tree already at that path is used only when its fingerprint equals the fresh
+extraction's and is otherwise removed and replaced. The release manifest comes
+from the verified archive bytes and must name the locked package and version.
+The fresh fingerprint is what the private build snapshot must match, so an
+extracted tree edited between publication and snapshotting fails the build
+instead of reaching the sandboxed compiler.
 
 Manifest bytes must be valid UTF-8 before field interpretation. The local
 target validator rejects absolute, parent, dot-prefixed, and

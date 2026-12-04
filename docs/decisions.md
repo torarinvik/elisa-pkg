@@ -319,9 +319,8 @@ cycle, registry record, or mixed source graph fails closed. The receipt binds
 the ordered logical dependency target paths along with the lock and source
 digests. The separately emitted aggregate of verified snapshot paths is
 compared byte-for-byte after the compiler exits and before publication.
-Registry build support remains disabled
-until authenticated source acquisition, cache extraction, and graph-wide
-compilation are integrated. Fixture: `scripts/local_dependency_build_regression.py`.
+Version 3 registry graphs reach the same adapter through D-020. Fixture:
+`scripts/local_dependency_build_regression.py`.
 
 ## D-015: toolchain management
 
@@ -498,3 +497,44 @@ stripping test-only entries from the archived manifest. `package` and
 `publish --dry-run` refuse such a manifest with an explicit error rather than
 producing an archive the registry would reject. Fixture:
 `scripts/dev_dependency_build_regression.py`.
+
+## D-020: registry dependency builds
+
+`build`, `run`, `test`, and `check` compile a version 3 registry graph using
+only what `elisapkg fetch` verified and cached. A build never contacts a
+registry provider: resolution runs in offline mode, so a registry graph must
+replay its existing lock, and a missing or stale lock fails with a request to
+run `resolve` and `fetch`. A manifest that mixes local and registry
+dependencies stays rejected, as resolution rejects it.
+
+Before any cached byte is used, the build checks that every locked release
+has a receipt, a signed metadata snapshot, and an archive in the cache; the
+first that does not is reported as ``registry dependency NAME VERSION is not
+fetched; run `elisapkg fetch` ``, with the ordinary build failure status. Their
+presence proves nothing, so the build then runs the offline `fetch`
+verification over the whole lock: the signed graph closure and acyclicity, and
+each receipt, metadata signature and expiry, archive digest and embedded
+manifest, and trust-state record. Any failure stops the build with that
+verification's security status.
+
+Each release is then extracted from bytes, never from a path. The archive is
+read from the cache again and used only when those in-memory bytes hash to the
+locked digest. The bytes are extracted by the staged no-follow extractor into
+a fresh private directory below `.elisapkg/sources/` and fingerprinted, and the
+tree is published at `.elisapkg/sources/<archive-digest>/` by rename. A tree
+already at that path is kept only when its fingerprint equals the fresh one;
+otherwise it is removed and replaced. Extracting every time keeps the design
+free of a second trusted record, and the content-addressed path keeps the
+dependency aggregate, and so the receipt, stable between builds. The release
+manifest is read from the verified archive, must validate at the extracted
+root, must name the locked package and version, must have exactly one `lib`
+target, and may name only registry dependencies.
+
+From there a release is a package rooted at its extracted directory, and the
+D-014 machinery applies unchanged: D-019 selection of the packages a target
+compiles, the dependency-first aggregate, private snapshots that must match the
+fresh fingerprint before the sandboxed compiler reads them, and the receipt.
+The receipt binds the lock digest, and with it every archive and metadata
+digest, so a changed lock never reuses an artifact. Expired cached metadata
+fails the build until `fetch` refreshes it. Fixture:
+`scripts/registry/registry_dependency_build_regression.py`.

@@ -347,9 +347,9 @@ PY
     test "$?" -eq 3
   fi
 
-  # Authenticated or cached registry artifacts are fetchable, but the compiler
-  # must never receive a v3 registry graph until dependency build integration
-  # is implemented. Use a marker compiler to prove the CLI rejects it first.
+  # A build compiles a registry graph only from what `fetch` verified and
+  # cached. This lock names releases that were never fetched, so the build must
+  # stop before the compiler; a marker compiler proves it was never started.
   registry_compiler_marker="$TEST_TMP/registry-compiler-was-invoked-$$"
   registry_compiler="$TEST_TMP/registry-compiler-marker-$$.sh"
   registry_build_log="$TEST_TMP/registry-build-rejection-$$.log"
@@ -361,18 +361,18 @@ EOF
   chmod 700 "$registry_compiler"
   if env -u ELISAPKG_REGISTRY_DIR -u ELISAPKG_TRUST_STATE \
     ELISAPKG_COMPILER="$registry_compiler" "$BIN" build --frozen > "$registry_build_log" 2>&1; then
-    echo "build unexpectedly accepted a registry dependency graph" >&2
+    echo "build unexpectedly accepted an unfetched registry dependency graph" >&2
     exit 1
   else
     test "$?" -eq 6
   fi
-  if ! grep -F -e 'builds with registry dependencies are not supported' \
+  if ! grep -F -e 'registry dependency dep 1.0.0 is not fetched; run `elisapkg fetch`' \
     -e 'compiler builds require the macOS Seatbelt sandbox' "$registry_build_log" >/dev/null; then
-    echo "registry build did not fail for the dependency or sandbox policy reason" >&2
+    echo "registry build did not fail for the missing fetch or sandbox policy reason" >&2
     exit 1
   fi
   if [[ -e "$registry_compiler_marker" ]]; then
-    echo "compiler was invoked for a registry dependency graph" >&2
+    echo "compiler was invoked for an unfetched registry dependency graph" >&2
     exit 1
   fi
 )

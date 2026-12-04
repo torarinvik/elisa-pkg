@@ -45,7 +45,8 @@ fails packaging with an explicit error instead of silently omitting files.
 
 Dependency objects select exactly one source. A local dependency uses `{"path":"../sibling"}` and is checked as a bounded relative path resolved from the declaring manifest. Reachable local packages are traversed transitively; lexical `.`/`..` segments are normalized for the lockfile, and the canonical real path is checked before a target is accepted. The configured `primary` registry source uses `{"registry":"primary","version":"^1.2.0"}` and is accepted only when the signed local registry provider can authenticate the complete graph. Registry-only graphs produce lockfile version 3 records with exact archive identities; mixed local/registry graphs and Git sources remain rejected until their source identity rules are implemented. The `SemVer` module accepts stable exact, caret, tilde, single-comparator, and paired lower/upper ranges up to 128 bytes and rejects malformed, overflowed, or leading-zero numeric identifiers. Duplicate aliases, mixed local/remote source fields, non-string values, and unsupported Git fields are rejected before resolution. `dev-dependencies` uses the same entry format and holds packages that only the root's test targets need. An alias may not appear in both `dependencies` and `dev-dependencies`. The root's dev-dependencies are resolved and locked together with its dependencies, so `build --frozen` and `test --frozen` check one lock; a dependency's own `dev-dependencies` are ignored. A `test` target compiles every locked package, while `bin` and `lib` targets compile only the packages reachable from the root's `dependencies`. `package` and `publish --dry-run` refuse a manifest with non-empty `dev-dependencies` until release archives can describe them (D-019). Network transport remains disabled; configuring a URL never bypasses signature checks.
 
-Builds currently compile only a fully validated version 2 local-path graph.
+Builds compile a fully validated version 2 local-path graph or a version 3
+registry graph whose releases `fetch` verified and cached (D-020).
 Every transitive dependency must declare exactly one `lib` target; that target
 is included before its dependents in a deterministic dependency-first aggregate
 source. The build receipt binds the ordered logical dependency target paths
@@ -53,9 +54,11 @@ along with the lock and source digests. The compiler receives a separate
 aggregate of validated absolute includes into the verified snapshots, created
 in private compiler scratch and checked unchanged before publication. Local dependency
 manifests, target entries, and source-tree digests are revalidated from the
-canonical lock identities. Registry-only builds fail closed until authenticated
-package acquisition and dependency compilation are integrated; mixed graphs
-remain unsupported. Fixture: `scripts/local_dependency_build_regression.py`.
+canonical lock identities. Registry releases are extracted from their verified
+cached archives into `.elisapkg/sources/<archive-digest>/` and then follow the
+same path; a build never contacts a registry. Mixed graphs remain unsupported.
+Fixtures: `scripts/local_dependency_build_regression.py` and
+`scripts/registry/registry_dependency_build_regression.py`.
 
 The current Elisa decoder validates value grammar with a bounded iterative stack (64 containers), including separators, literals, number syntax, and every JSON string escape form. It requires valid UTF-8, tokenizes quoted keys (so text inside descriptions cannot spoof fields), rejects duplicate keys in every JSON object, checks root/package object ownership, permits arbitrary names only as direct dependency keys, and rejects unknown execution fields. Required manifest field lookup remains byte-exact, so those fields must use their documented spelling rather than escaped key equivalents. It does not yet provide a decoded value tree or location diagnostics; a future parser layer can add those usability features without weakening this bounded validation pass.
 
