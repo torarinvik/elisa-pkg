@@ -18,7 +18,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 BIN = ROOT / 'build/elisapkg'
 COMMANDS = ['init', 'check-manifest', 'add', 'remove', 'update', 'resolve', 'tree', 'why',
-            'outdated', 'search', 'info', 'metadata', 'build', 'run', 'test', 'clean', 'fetch', 'cache', 'package', 'publish',
+            'outdated', 'search', 'info', 'metadata', 'check', 'build', 'run', 'test', 'clean', 'fetch', 'cache', 'package', 'publish',
             'install', 'uninstall', 'toolchain', 'agent', 'doctor', 'completions', 'help']
 
 # (arguments, expected exit status), run in a fresh project named `app`.
