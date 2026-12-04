@@ -93,6 +93,14 @@ def check_help(work, home):
     rejected = elisapkg(['build', '--nope'], work / 'app', home)
     assert 'unexpected argument `--nope` for `elisapkg build`' in rejected.stderr, rejected
     assert 'Usage: elisapkg build' in rejected.stderr, rejected
+    assert 'did you mean' not in rejected.stderr, rejected
+    for command, spelled, meant in (('build', '--relase', '--release'), ('run', '--bni', '--bin'),
+                                    ('test', '--ofline', '--offline')):
+        result = elisapkg([command, spelled], work / 'app', home)
+        assert f'unexpected argument `{spelled}`' in result.stderr, result
+        assert f'did you mean `{meant}`?' in result.stderr, (command, result)
+    repeated = elisapkg(['build', '--release', '--release'], work / 'app', home)
+    assert 'did you mean' not in repeated.stderr, repeated
     for flag in ('--version', '-V', 'version'):
         assert elisapkg([flag], work, home).stdout.startswith('elisapkg '), flag
 
