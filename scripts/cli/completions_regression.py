@@ -19,6 +19,8 @@ BASH_CASES = [
     (['elisapkg'], 'bu', ['build']),
     (['elisapkg'], 'i', ['info', 'init', 'install']),
     (['elisapkg', 'build'], '--pro', ['--profile']),
+    (['elisapkg', 'run'], '--re', ['--release']),
+    (['elisapkg', 'new'], '--l', ['--lib']),
     (['elisapkg', 'init'], '--l', ['--lib']),
     (['elisapkg', 'add'], '--l', []),
     (['elisapkg', 'toolchain'], 'l', ['link', 'list']),
