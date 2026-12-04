@@ -1,0 +1,95 @@
+# Coming from Cargo or pip
+
+elisapkg follows Cargo's model: a manifest, a lockfile, named targets and
+commands that resolve, build and run in one step. This page maps the Cargo and
+pip commands you know to elisapkg, then lists what works differently and what
+elisapkg does not do yet.
+
+## Commands
+
+| Task | Cargo | pip | elisapkg |
+| --- | --- | --- | --- |
+| Create a project in a new directory | `cargo new app` | — | `elisapkg new app` |
+| Create a project here | `cargo init` | — | `elisapkg init` |
+| Add a dependency | `cargo add name` | `pip install name` | `elisapkg add name` (newest release) or `add name --version ^1.2.0` |
+| Add a local dependency | `cargo add --path ../lib` | `pip install -e ../lib` | `elisapkg add name --path ../lib` |
+| Add a test-only dependency | `cargo add --dev name` | — | `elisapkg add name --dev` |
+| Remove a dependency | `cargo remove name` | `pip uninstall name` | `elisapkg remove name` |
+| Update the lockfile | `cargo update [-p name]` | — | `elisapkg update [name]` |
+| Write the lockfile only | `cargo generate-lockfile` | `pip freeze > requirements.txt` | `elisapkg resolve` |
+| Download dependencies | `cargo fetch` | `pip download` | `elisapkg fetch` |
+| Show the dependency graph | `cargo tree` | `pipdeptree` | `elisapkg tree` |
+| Why is a package locked | `cargo tree -i name` | — | `elisapkg why name` |
+| Newer releases available | `cargo outdated` (plugin) | `pip list --outdated` | `elisapkg outdated` |
+| Search the registry | `cargo search q` | — | `elisapkg search q` |
+| Show a package's versions | `cargo info name` | `pip index versions name` | `elisapkg info name` |
+| Machine-readable metadata | `cargo metadata` | `pip inspect` | `elisapkg metadata` |
+| Type-check without building | `cargo check` | — | `elisapkg check` |
+| Build | `cargo build [--release]` | — | `elisapkg build [--release]` |
+| Build every target | `cargo build --all-targets` | — | `elisapkg build --all-targets` |
+| Build and run | `cargo run [-- args]` | — | `elisapkg run [-- args]` |
+| Run tests | `cargo test` | `pytest` | `elisapkg test` |
+| Remove build outputs | `cargo clean` | — | `elisapkg clean` |
+| Package a release | `cargo package [--list]` | `python -m build` | `elisapkg package [--list]` |
+| Check a release before publishing | `cargo publish --dry-run` | `twine check` | `elisapkg publish --dry-run` |
+| Install a program | `cargo install --path .` | `pip install .` | `elisapkg install --local` |
+| Uninstall a program | `cargo uninstall name` | `pip uninstall name` | `elisapkg uninstall --local name` |
+| Manage compilers | `rustup` | — | `elisapkg toolchain` |
+| Diagnose the setup | — | `pip debug` | `elisapkg doctor` |
+| Shell completions | `rustup completions` | `pip completion` | `elisapkg completions bash\|zsh\|fish` |
+
+Shared options work as in Cargo: `--manifest-path`, `--locked`, `--offline`,
+`--frozen`, `--quiet`, `--verbose`, `--color` and `--workspace`. A misspelled
+command gets a "did you mean" suggestion.
+
+## Concepts
+
+- **Manifest.** `elisapkg.json` is the `Cargo.toml` equivalent: package name and
+  version, `targets` (each `bin`, `lib` or `test`, like Cargo's `[[bin]]`,
+  `[lib]` and `[[test]]`), `dependencies` and `dev-dependencies`. See
+  [the manifest](manifest.md).
+- **Lockfile.** `elisapkg.lock` is always written and should be committed, for
+  libraries as well as programs. It records exact versions and the digests of
+  every source, so a changed dependency fails `--locked` builds instead of
+  being picked up silently. See [the lockfile](lockfile.md).
+- **Profiles.** `debug` and `release`, selected with `--profile` or
+  `--release`. Outputs go to `.elisapkg/build/` and
+  `.elisapkg/build/release/`, like `target/debug` and `target/release`.
+- **Workspaces.** `elisapkg-workspace.json` lists member packages; `--workspace`
+  runs a command in each.
+- **Version requirements.** SemVer ranges: `^1.2.0` allows compatible
+  updates, `~1.2.0` allows patch updates, and comparators such as
+  `>=1.0.0, <2.0.0` give explicit bounds. Unlike Cargo, a bare `1.2.0` means
+  exactly that version, as `=1.2.0` does in Cargo; write `^1.2.0` for Cargo's
+  default.
+
+## What works differently
+
+- **Every build runs in a sandbox.** The compiler runs without network access
+  and can read only private copies of the sources it was given, checked
+  against the lockfile. There are no build scripts (`build.rs`) or procedural
+  macros, so building a dependency never runs its code. See
+  [security](security.md).
+- **Registry releases are signed, and builds never download.** `fetch`
+  verifies each release's signed metadata and archive digest and caches it.
+  `build`, `run`, `test` and `install` then use only what `fetch` verified and
+  stop with "run `elisapkg fetch`" when something is missing, like
+  `cargo build --offline` would.
+- **A dependency graph is either all local or all registry.** A manifest that
+  mixes path and registry dependencies is rejected for now.
+- **`install` installs from the current project only.** Installing a program
+  by name from the registry (`cargo install name`) needs a network registry.
+
+## Not available yet
+
+| Cargo or pip feature | Status |
+| --- | --- |
+| Network registry (crates.io, PyPI) | elisapkg reads a signed, file-backed registry. A network registry follows the [TUF profile](tuf-profile.md), whose release requirements (independent test vectors, fuzzing and review) come first. |
+| Publishing (`cargo publish`, `twine upload`) | `publish --dry-run` checks a release; uploading needs the network registry. |
+| Git dependencies | Rejected until source identity rules for Git are defined. |
+| Optional features (`[features]`) | Needs the compiler to accept package-defined `static if` names. |
+| Formatter (`cargo fmt`) | The compiler's format mode drops comments, so it cannot rewrite sources yet. |
+| Documentation (`cargo doc`) | The compiler's documentation mode drops comments and lists private functions. |
+| Unit tests inside source files (`#[test]`) | `test` runs `test` targets. Running `@test` functions needs the compiler to place its work directory inside the build sandbox. |
+| Benchmarks (`cargo bench`) | Not planned yet. |
+| Windows CI | Windows builds are supported; CI for them waits on a compiler that compiles its own source for Windows. |

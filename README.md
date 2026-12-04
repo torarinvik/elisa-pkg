@@ -304,6 +304,7 @@ The local registry fixture verifies detached Ed25519 signatures, expiry, cached 
 | [Manifest](docs/manifest.md) and [lockfile](docs/lockfile.md) | JSON schemas, targets, dependencies, and lockfile formats |
 | [Architecture](docs/architecture.md) and [decisions](docs/decisions.md) | Elisa modules, public interfaces, and the private POSIX FFI boundary |
 | [Compiler compatibility](docs/compatibility.md) | Bootstrap paths, host support, and toolchain constraints |
+| [Coming from Cargo or pip](docs/coming-from-cargo-and-pip.md) | The Cargo and pip commands you know, mapped to elisapkg, and what is not available yet |
 | [Toolchains](docs/toolchains.md) | Linking compiler checkouts, how builds select a compiler, and planned toolchain installs |
 | [The elisapkg home](docs/elisapkg-home.md) | What elisapkg keeps in `~/.elisapkg`, its overrides, and moving from older releases |
 | [CI and regression checks](docs/ci.md) | Development checks and host requirements |
