@@ -18,6 +18,7 @@ BIN = ROOT / 'build/elisapkg'
 BASH_CASES = [
     (['elisapkg'], 'bu', ['build']),
     (['elisapkg'], 'i', ['info', 'init', 'install']),
+    (['elisapkg'], 'sea', ['search']),
     (['elisapkg', 'build'], '--pro', ['--profile']),
     (['elisapkg', 'init'], '--l', ['--lib']),
     (['elisapkg', 'add'], '--l', []),
