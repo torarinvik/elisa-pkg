@@ -241,15 +241,21 @@ PY
     test "$?" -eq 7
   fi
   test ! -e "$SYMLINK_TARGET/nested-prefix"
-  ELISAPKG_INSTALL_PREFIX="$PREFIX" "$BIN" install --local >/dev/null
+  # The shell finds installed programs only through PATH, so install warns
+  # when the prefix's bin directory is not on it, and only then.
+  ELISAPKG_INSTALL_PREFIX="$PREFIX" PATH="/usr/bin:/bin:$PATH" "$BIN" install --local >/dev/null 2>"$CASE/install.err"
+  grep -F "$PREFIX/bin is not on your PATH" "$CASE/install.err" >/dev/null
   test -x "$PREFIX/bin/app"
   ELISAPKG_INSTALL_PREFIX="$PREFIX" "$PREFIX/bin/app"
-  if ELISAPKG_INSTALL_PREFIX="$PREFIX" "$BIN" install --local >/dev/null 2>&1; then
+  if ELISAPKG_INSTALL_PREFIX="$PREFIX" "$BIN" install --local >/dev/null 2>"$CASE/reinstall.err"; then
     echo "local install overwrote an existing destination" >&2
     exit 1
   else
     test "$?" -eq 7
   fi
+  # A second install says how to replace the first.
+  grep -F '`app` is already installed at' "$CASE/reinstall.err" >/dev/null
+  grep -F 'elisapkg uninstall --local app' "$CASE/reinstall.err" >/dev/null
   cp "$PREFIX/bin/app" "$PREFIX/bin/app.good"
   printf '%s' x >> "$PREFIX/bin/app"
   if ELISAPKG_INSTALL_PREFIX="$PREFIX" "$BIN" uninstall --local app >/dev/null 2>&1; then
@@ -295,7 +301,13 @@ PY
   mkdir -p "$TRAILING_HOME"
   # Without a prefix, binaries go to the elisapkg home and its receipts/
   # directory holds their receipts.
-  env -u ELISAPKG_INSTALL_PREFIX -u ELISAPKG_HOME HOME="$TRAILING_HOME/" "$BIN" install --local >/dev/null
+  # A PATH entry that names the bin directory, with a trailing slash too,
+  # silences the PATH warning.
+  env -u ELISAPKG_INSTALL_PREFIX -u ELISAPKG_HOME HOME="$TRAILING_HOME/" PATH="$TRAILING_HOME/.elisapkg/bin/:$PATH" "$BIN" install --local >/dev/null 2>"$CASE/on-path.err"
+  if grep -F 'not on your PATH' "$CASE/on-path.err" >/dev/null; then
+    echo "install warned about a PATH that lists the install directory" >&2
+    exit 1
+  fi
   test -x "$TRAILING_HOME/.elisapkg/bin/app"
   test -f "$TRAILING_HOME/.elisapkg/receipts/app"
   test ! -e "$TRAILING_HOME/.elisapkg/share"
