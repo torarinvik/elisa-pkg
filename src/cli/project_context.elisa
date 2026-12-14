@@ -5,7 +5,46 @@ include "../project/manifest.elisa"
 include "../text/bytes.elisa"
 
 module ProjectContext:
+    private:
+        # The directory elisapkg was started in, held open so that `run` can
+        # start a program there after discovery moved to the project root;
+        # -1 before discovery.
+        global mutable invocation_directory: i64 = -1
+        # Discovery gives up after this many parent directories.
+        const maximum_discovery_depth: i64 = 256
+
     public:
+        # Move to the nearest directory, starting with the current one, that
+        # holds elisapkg.json or the legacy manifest.json, as Cargo finds its
+        # manifest from a subdirectory. Discovery stops below a directory
+        # that another user owns or can write to, so a manifest placed in a
+        # shared directory such as /tmp is never picked up, and it stays in
+        # the current directory when no manifest is found.
+        def enter_enclosing_project() -> void can[Global.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global.Write:
+                invocation_directory <- Platform::open_directory(".")
+            return if ProjectFiles::c_string_file_exists("elisapkg.json") or ProjectFiles::c_string_file_exists("manifest.json")
+            found: darray[u8] =
+                start: mutable darray[u8] = []
+                if not ProjectFiles::canonical_existing_c_string_path(".", &start):
+                    []
+                else:
+                    while depth < maximum_discovery_depth |candidate: darray[u8] = start, depth: i64 = 0, found: darray[u8] = []| -> found:
+                        depth <- depth + 1
+                        parent: darray[u8] = parent_directory(candidate)
+                        break found if parent.count == 0.usize() or not directory_trusted(parent)
+                        if holds_manifest(parent):
+                            found <- parent
+                            break found
+                        candidate <- parent
+            _ = change_directory(found) if found.count > 0.usize() else false
+
+        # The directory elisapkg was started in, as an open descriptor, or
+        # -1 when it could not be opened.
+        def invocation_directory_descriptor() -> i64 can[Global.Read]:
+            can Global.Read:
+                invocation_directory
+
         def manifest_exists() -> bool:
             current: bool = ProjectFiles::c_string_file_exists("elisapkg.json")
             legacy: bool = ProjectFiles::c_string_file_exists("manifest.json")
@@ -51,6 +90,24 @@ module ProjectContext:
             ProjectFiles::read_c_string_into("elisapkg.json", &raw) and raw.count > 0.usize() and ProjectManifest::validate(raw, &name, &version)
 
     private:
+        # Whether `directory` holds a package manifest.
+        def holds_manifest(directory: darray[u8]&) -> bool can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            file_exists_in(directory, "elisapkg.json") or file_exists_in(directory, "manifest.json")
+
+        def file_exists_in(directory: darray[u8]&, leaf: cstr) -> bool can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            path_c: darray[u8] = ProjectFiles::with_null_terminator(ProjectFiles::path_join(directory, leaf))
+            ProjectFiles::c_string_file_exists((&path_c[0]).cast[cstr] can Unsafe.PointerCast)
+
+        # The parent of the canonical directory `path`, or empty for `/`.
+        def parent_directory(path: darray[u8]&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            last_separator: usize = for index in 0..<path.count |last: usize = 0.usize()| -> last:
+                last <- index if path[index] == 47
+            [] if path.count <= 1.usize() else [47] if last_separator == 0.usize() else [path[index] for index in 0..<last_separator]
+
+        def directory_trusted(path: darray[u8]&) -> bool can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            path_c: darray[u8] = ProjectFiles::with_null_terminator(path)
+            Platform::directory_alone_trusted((&path_c[0]).cast[cstr] can Unsafe.PointerCast)
+
         def change_directory(path: darray[u8]&) -> bool can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             return false if not ProjectFiles::valid_path_bytes(path)
             path_c: darray[u8] = ProjectFiles::with_null_terminator(path)

@@ -145,6 +145,8 @@ with tempfile.TemporaryDirectory(prefix='cli-review-', dir=ROOT / 'build') as di
         check=False)
     assert registry_add.returncode == 3, registry_add
     assert 'registry is not configured' in registry_add.stderr
+    # It says how to go on without a registry.
+    assert 'there is no public registry yet' in registry_add.stderr, registry_add.stderr
     assert root_manifest.read_bytes() == original_manifest
     assert lockfile.read_bytes() == original_lock
     assert lockfile.stat().st_ino == original_lock_inode
@@ -264,14 +266,23 @@ with tempfile.TemporaryDirectory(prefix='cli-review-', dir=ROOT / 'build') as di
     assert named_manifest['package']['name'] == 'hello-world', named_manifest
     assert named_manifest['targets'] == [{'name': 'hello-world', 'kind': 'bin',
                                           'entry': 'src/main.elisa'}], named_manifest
-    # A binary greets, and build outputs are kept out of version control.
-    assert 'puts("Hello, world!")' in (work / 'hello-world/src/main.elisa').read_text()
+    # A binary greets through the standard library, and build outputs are
+    # kept out of version control.
+    greeting = (work / 'hello-world/src/main.elisa').read_text()
+    assert greeting.startswith('include "std:elisacore_runtime.elisa"\n'), greeting
+    assert 'print("Hello, world!")' in greeting, greeting
     assert (work / 'hello-world/.gitignore').read_text() == '/.elisapkg/\n'
     # `new` creates its directory, like `init`, and refuses one that exists.
     created = subprocess.run([BIN, 'new', work / 'fresh', '--lib'], capture_output=True, text=True,
                              timeout=120, check=True)
     assert created.stdout == f"created library package `fresh` in {work / 'fresh'}\n", created
-    assert json.loads((work / 'fresh/elisapkg.json').read_text())['targets'][0]['kind'] == 'lib'
+    assert json.loads((work / 'fresh/elisapkg.json').read_text())['targets'] == [
+        {'name': 'fresh', 'kind': 'lib', 'entry': 'src/lib.elisa'}]
+    # A library is a module named after the package, with no `main`.
+    assert (work / 'fresh/src/lib.elisa').read_text().startswith('module Fresh:\n    public:\n')
+    assert not (work / 'fresh/src/main.elisa').exists()
+    run([BIN, 'new', work / 'two-words', '--lib'], stdout=subprocess.DEVNULL)
+    assert (work / 'two-words/src/lib.elisa').read_text().startswith('module TwoWords:\n')
     for arguments in (['new'], ['new', work / 'fresh'], ['new', work / 'hello-world']):
         refused = subprocess.run([BIN, *arguments], capture_output=True, text=True, timeout=120, check=False)
         assert refused.returncode == 2 and refused.stderr.startswith('error: '), refused
@@ -291,6 +302,28 @@ with tempfile.TemporaryDirectory(prefix='cli-review-', dir=ROOT / 'build') as di
                                  timeout=120, check=False)
         assert refused.returncode == 2 and 'error:' in refused.stderr, (arguments, refused)
     assert not (work / 'Bad_Name').exists() and not (work / 'other').exists()
+
+    # Project commands find the manifest in a parent directory, and `run`
+    # starts the program in the directory elisapkg was started in.
+    nested = work / 'hello-world/src/nested'
+    nested.mkdir()
+    (nested / 'marker.txt').write_text('')
+    (work / 'hello-world/src/main.elisa').write_text(
+        '@link_name("access")\nextern access(path: cstr, mode: i32) -> i32\n\n'
+        'def main() -> i64:\n    access("marker.txt", 0).i64() + 10\n')
+    from_nested = subprocess.run([BIN, 'run'], cwd=nested, capture_output=True, text=True,
+                                 timeout=300, check=False)
+    assert from_nested.returncode == 10, from_nested
+    assert (work / 'hello-world/.elisapkg/build/hello-world').exists()
+    # A manifest in a directory that others can write to is never picked up.
+    shared = work / 'shared'
+    (shared / 'inner').mkdir(parents=True)
+    (shared / 'elisapkg.json').write_text((work / 'hello-world/elisapkg.json').read_text())
+    shared.chmod(0o777)
+    refused = subprocess.run([BIN, 'build'], cwd=shared / 'inner', capture_output=True,
+                             text=True, timeout=120, check=False)
+    shared.chmod(0o755)
+    assert refused.returncode == 6 and 'or any parent directory' in refused.stderr, refused
 
     # `tree` nests local packages under the packages that declare them, and
     # marks a package already expanded with `(*)`.
