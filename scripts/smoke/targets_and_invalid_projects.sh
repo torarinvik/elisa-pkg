@@ -12,7 +12,7 @@ mkdir -p "$LIB_CASE"
   "$BIN" build >/dev/null
   test -f .elisapkg/build/app.o
   test ! -e .elisapkg/build/app
-  "$BIN" build | grep -F '(cached)' >/dev/null
+  "$BIN" build 2>&1 >/dev/null | grep -F '(cached)' >/dev/null
   if "$BIN" run -- >/dev/null 2>&1; then
     echo "library target was executed as a binary" >&2
     exit 1

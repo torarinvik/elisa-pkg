@@ -161,7 +161,7 @@ PY
   mv elisapkg.root.good elisapkg.json
   # `check` checks the target in the sandbox, writes no artifact and leaves
   # no scratch files behind.
-  checked="$("$BIN" check)"
+  checked="$("$BIN" check 2>&1 >/dev/null | grep "^checked ")"
   case "$checked" in
     "checked app (bin) in "*) ;;
     *)
@@ -188,7 +188,7 @@ PY
   mv main.good src/main.elisa
   "$BIN" build >/dev/null
   "$BIN" build --frozen >/dev/null
-  normal_cached_build="$("$BIN" build)"
+  normal_cached_build="$("$BIN" build 2>&1 >/dev/null)"
   case "$normal_cached_build" in
     *"(cached)"*) ;;
     *)
@@ -218,7 +218,7 @@ PY
     echo "build reused output after selecting a different executable linker" >&2
     exit 1
   fi
-  normal_cached_build="$("$BIN" build)"
+  normal_cached_build="$("$BIN" build 2>&1 >/dev/null)"
   case "$normal_cached_build" in
     *"(cached)"*) ;;
     *)
@@ -236,7 +236,7 @@ PY
     test "$?" -eq 2
   fi
   # `--release` is `--profile release`, reported at the release path.
-  release_build="$("$BIN" build --release)"
+  release_build="$("$BIN" build --release 2>&1 >/dev/null)"
   test "$release_build" = "built .elisapkg/build/release/app (cached)"
   for conflicting in "--release --profile debug" "--release --release"; do
     # shellcheck disable=SC2086
@@ -256,14 +256,14 @@ PY
   TOOLCHAIN_WRAPPER="$TEST_TMP/compiler-wrapper.sh"
   printf '%s\n' '#!/bin/sh' "exec '$ELISA_COMPILER_ROOT/bin/elisac-stage1' \"\$@\"" > "$TOOLCHAIN_WRAPPER"
   chmod +x "$TOOLCHAIN_WRAPPER"
-  wrapper_build_output="$(ELISAPKG_COMPILER="$TOOLCHAIN_WRAPPER" "$BIN" build)"
+  wrapper_build_output="$(ELISAPKG_COMPILER="$TOOLCHAIN_WRAPPER" "$BIN" build 2>&1 >/dev/null)"
   case "$wrapper_build_output" in
     *"(cached)"*)
       echo "changed compiler path was accepted from the cache" >&2
       exit 1
       ;;
   esac
-  wrapper_cached_output="$(ELISAPKG_COMPILER="$TOOLCHAIN_WRAPPER" "$BIN" build)"
+  wrapper_cached_output="$(ELISAPKG_COMPILER="$TOOLCHAIN_WRAPPER" "$BIN" build 2>&1 >/dev/null)"
   case "$wrapper_cached_output" in
     *"(cached)"*) ;;
     *)
@@ -272,14 +272,14 @@ PY
       ;;
   esac
   printf '%s\n' 'source tree mutation must invalidate the receipt' > src/helper.elisa
-  source_tree_build_output="$("$BIN" build)"
+  source_tree_build_output="$("$BIN" build 2>&1 >/dev/null)"
   case "$source_tree_build_output" in
     *"(cached)"*)
       echo "new source file was accepted from the cache" >&2
       exit 1
       ;;
   esac
-  source_tree_cached_output="$("$BIN" build)"
+  source_tree_cached_output="$("$BIN" build 2>&1 >/dev/null)"
   case "$source_tree_cached_output" in
     *"(cached)"*) ;;
     *)
@@ -288,7 +288,7 @@ PY
       ;;
   esac
   printf '%s\n' 'source tree mutation must invalidate the receipt again' >> src/helper.elisa
-  source_tree_mutated_output="$("$BIN" build)"
+  source_tree_mutated_output="$("$BIN" build 2>&1 >/dev/null)"
   case "$source_tree_mutated_output" in
     *"(cached)"*)
       echo "changed non-target source was accepted from the cache" >&2
@@ -296,7 +296,7 @@ PY
       ;;
   esac
   printf '%s\n' '# content mutation must invalidate the receipt' >> "$TOOLCHAIN_WRAPPER"
-  wrapper_mutated_output="$(ELISAPKG_COMPILER="$TOOLCHAIN_WRAPPER" "$BIN" build)"
+  wrapper_mutated_output="$(ELISAPKG_COMPILER="$TOOLCHAIN_WRAPPER" "$BIN" build 2>&1 >/dev/null)"
   case "$wrapper_mutated_output" in
     *"(cached)"*)
       echo "mutated compiler wrapper was accepted from the cache" >&2
@@ -317,7 +317,7 @@ PY
   fi
   cp local-util/src/main.elisa local-util/src/main.elisa.good
   printf '%s\n' 'module LocalUtil:' '    public:' '        def answer() -> i64:' '            return 1' > local-util/src/main.elisa
-  dependency_rebuild_output="$("$BIN" build)"
+  dependency_rebuild_output="$("$BIN" build 2>&1 >/dev/null)"
   case "$dependency_rebuild_output" in
     *"(cached)"*)
       echo "changed dependency source was accepted from the cache" >&2
@@ -326,14 +326,14 @@ PY
   esac
   mv local-util/src/main.elisa.good local-util/src/main.elisa
   printf '%s\n' 'non-target dependency mutation must invalidate the receipt' > local-util/src/helper.elisa
-  dependency_helper_rebuild_output="$("$BIN" build)"
+  dependency_helper_rebuild_output="$("$BIN" build 2>&1 >/dev/null)"
   case "$dependency_helper_rebuild_output" in
     *"(cached)"*)
       echo "changed non-target dependency source was accepted from the cache" >&2
       exit 1
       ;;
   esac
-  dependency_helper_cached_output="$("$BIN" build)"
+  dependency_helper_cached_output="$("$BIN" build 2>&1 >/dev/null)"
   case "$dependency_helper_cached_output" in
     *"(cached)"*) ;;
     *)
@@ -368,7 +368,7 @@ with open(path, "r+b") as handle:
     handle.seek(0)
     handle.write(bytes([value[0] ^ 1]))
 PY
-  rebuild_output="$("$BIN" build)"
+  rebuild_output="$("$BIN" build 2>&1 >/dev/null)"
   case "$rebuild_output" in
     *"(cached)"*)
       echo "tampered artifact was accepted from the cache" >&2

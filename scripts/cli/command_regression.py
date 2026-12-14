@@ -311,6 +311,12 @@ with tempfile.TemporaryDirectory(prefix='cli-review-', dir=ROOT / 'build') as di
         assert refused.returncode == 2 and 'error:' in refused.stderr, (arguments, refused)
     assert not (work / 'Bad_Name').exists() and not (work / 'other').exists()
 
+    # `run` keeps standard output for the program: progress messages such
+    # as `built ...` go to standard error, as Cargo's do.
+    greeted = subprocess.run([BIN, 'run'], cwd=work / 'hello-world', capture_output=True,
+                             text=True, timeout=300, check=True)
+    assert greeted.stdout == 'Hello, world!\n', greeted
+    assert 'built .elisapkg/build/hello-world' in greeted.stderr, greeted
     # Project commands find the manifest in a parent directory, and `run`
     # starts the program in the directory elisapkg was started in.
     nested = work / 'hello-world/src/nested'
