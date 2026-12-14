@@ -273,6 +273,8 @@ with tempfile.TemporaryDirectory(prefix='cli-review-', dir=ROOT / 'build') as di
     assert greeting.startswith('include "std:elisacore_runtime.elisa"\n'), greeting
     assert 'print("Hello, world!")' in greeting, greeting
     assert (work / 'hello-world/.gitignore').read_text() == '/.elisapkg/\n'
+    # Generated state appears only once a command needs it.
+    assert not (work / 'hello-world/.elisapkg').exists()
     # `new` creates its directory, like `init`, and refuses one that exists.
     created = subprocess.run([BIN, 'new', work / 'fresh', '--lib'], capture_output=True, text=True,
                              timeout=120, check=True)
