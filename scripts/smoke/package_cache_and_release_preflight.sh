@@ -243,7 +243,10 @@ PY
   test ! -e "$SYMLINK_TARGET/nested-prefix"
   # The shell finds installed programs only through PATH, so install warns
   # when the prefix's bin directory is not on it, and only then.
-  ELISAPKG_INSTALL_PREFIX="$PREFIX" "$BIN" install --local >/dev/null 2>"$CASE/install.err"
+  if ! ELISAPKG_INSTALL_PREFIX="$PREFIX" "$BIN" install --local >/dev/null 2>"$CASE/install.err"; then
+    cat "$CASE/install.err" >&2
+    exit 1
+  fi
   grep -F "$PREFIX/bin is not on your PATH" "$CASE/install.err" >/dev/null
   test -x "$PREFIX/bin/app"
   ELISAPKG_INSTALL_PREFIX="$PREFIX" "$PREFIX/bin/app"
@@ -303,7 +306,10 @@ PY
   # directory holds their receipts.
   # A PATH entry that names the bin directory, with a trailing slash too,
   # silences the PATH warning.
-  env -u ELISAPKG_INSTALL_PREFIX -u ELISAPKG_HOME HOME="$TRAILING_HOME/" PATH="$TRAILING_HOME/.elisapkg/bin/:$PATH" "$BIN" install --local >/dev/null 2>"$CASE/on-path.err"
+  if ! env -u ELISAPKG_INSTALL_PREFIX -u ELISAPKG_HOME HOME="$TRAILING_HOME/" PATH="$TRAILING_HOME/.elisapkg/bin/:$PATH" "$BIN" install --local >/dev/null 2>"$CASE/on-path.err"; then
+    cat "$CASE/on-path.err" >&2
+    exit 1
+  fi
   if grep -F 'not on your PATH' "$CASE/on-path.err" >/dev/null; then
     echo "install warned about a PATH that lists the install directory" >&2
     exit 1
