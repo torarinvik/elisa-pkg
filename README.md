@@ -271,13 +271,15 @@ The macOS workflow can produce a downloadable build candidate with an attested e
 
 ## Command reference
 
-Run project commands from the project directory. Where supported, `--manifest-path PATH` selects a different project directory or its `elisapkg.json`. Run `elisapkg --help` for the full command list, and `elisapkg help COMMAND` or `elisapkg COMMAND --help` for one command's usage and options. A misspelled command gets a suggestion, and every failure prints an `error:` line that says why. The `error:`, `warning:` and `note:` labels are colored when standard error is a terminal; `--color always|never` overrides that, and `NO_COLOR` turns colors off. `build --verbose` also reports the target, compiler files and sandbox it uses.
+Run project commands from anywhere inside the project; elisapkg finds `elisapkg.json` in the current directory or a parent. Where supported, `--manifest-path PATH` selects a different project directory or its `elisapkg.json`. Run `elisapkg --help` for the full command list, and `elisapkg help COMMAND` or `elisapkg COMMAND --help` for one command's usage and options. A misspelled command gets a suggestion, and every failure prints an `error:` line that says why. The `error:`, `warning:` and `note:` labels are colored when standard error is a terminal; `--color always|never` overrides that, and `NO_COLOR` turns colors off. `build --verbose` also reports the target, compiler files and sandbox it uses. Progress lines such as `built …` go to standard error, so standard output holds only a command's result or, for `run`, the program's own output.
 
 | I want to… | Command | What it does |
 | --- | --- | --- |
 | Add a registry package | `add json-lite` | Adds the newest stable release that is not yanked as `^VERSION`. Give `--version RANGE` to choose the range yourself. |
 | Add a sibling library | `add my-lib --path ../my-lib` | Adds a local dependency whose manifest name is `my-lib`. Local dependency builds require exactly one library target per dependency. |
 | Use a library only in tests | `add my-probe --path ../my-probe --dev` | Adds it to `dev-dependencies`, locks it with the other dependencies, compiles it into `test` targets, and leaves it out of `bin` and `lib` builds. A package with dev-dependencies cannot be packaged yet. |
+| Remove a dependency | `remove my-lib` | Removes it from `dependencies` or `dev-dependencies` and resolves the lockfile again. |
+| Update the lockfile | `update`, or `update json-lite` for one package | Resolves every locked dependency again, or only the named one and what it needs. |
 | Review dependency selections | `tree` or `why my-lib` | Draws the locked packages as a tree, each under the packages that declare it, with its source; or explains why a package is present. Registry packages are nested once `fetch` has cached their metadata; until then they are listed under the root as `indirect`. Dev-dependencies are marked `dev`. |
 | Find a registry package | `search json` | Lists the registry packages whose names contain `json`, each with its newest stable release, as `name = "1.2.0"`. A name is listed only when its signed index verifies; a note counts the ones left out. It needs no project. |
 | See a package's releases | `info json-lite` | Lists the versions in its signed index, newest first, and marks yanked releases and prereleases. It needs no project. |
@@ -287,11 +289,15 @@ Run project commands from the project directory. Where supported, `--manifest-pa
 | Inspect normalized metadata | `metadata` | Prints machine-readable package metadata as JSON. |
 | Build everything | `build`, or `build --all-targets` to include tests | Builds every `bin` and `lib` target in manifest order, stopping at the first failure. Name one target with `--bin`, `--lib` or `--test`. |
 | Check a target without building it | `check` | Type-checks and verifies the default target, or the one `--bin`, `--lib` or `--test` names, in the build sandbox. It writes no artifact. |
+| Build and run a program | `run`, or `run --bin app -- ARGS` | Builds the default binary target, then runs it in the directory you ran `elisapkg` from, passing the arguments after `--`. The command exits with the program's status. |
 | Build a release binary | `build --bin app --release` | Places the binary under `.elisapkg/build/release/`. |
 | Run the tests | `test`, or `test --test app-tests` for one | Builds and runs every test target declared in the manifest, then prints `test result: ok. 2 passed; 0 failed`. A failing target does not stop the others, and the command exits with the first failure's status. |
 | Install a local binary | `install --local --bin app` | Installs under `$HOME/.elisapkg/bin` by default. The destination uses the package name. |
 | Remove that installation | `uninstall --local app` | Removes the binary only if it matches its installation receipt. |
 | Use the Elisa agent | `agent install`, then `agent ARGS` | Installs a released Elisa agent core, or with `agent link PATH` uses a local checkout, and runs its `elisa-agent` command. See [the elisapkg home](docs/elisapkg-home.md#the-elisa-agent). |
+| Manage compilers | `toolchain link NAME PATH`, `toolchain list`, `toolchain default NAME` | Registers Elisa compiler checkouts and picks the one builds use, like `rustup`. See [toolchains](docs/toolchains.md). |
+| Diagnose the setup | `doctor` | Shows which compiler builds select, which build sandbox this host provides, and how sources and signatures are verified. |
+| Check the verification cache | `cache verify`, or `cache gc --dry-run` | Checks the cached verification records, or lists the entries no lockfile uses anymore without removing them. |
 | Remove generated build outputs | `clean` | Removes known local build and package outputs and extracted registry releases; the verified download cache is kept. |
 | Complete commands in the shell | `completions bash` | Prints a completion script for bash, zsh or fish; `elisapkg help completions` says where each shell loads it from. |
 | Check release inputs | `publish --dry-run` | Validates release inputs and deterministic archive contents without uploading. |
