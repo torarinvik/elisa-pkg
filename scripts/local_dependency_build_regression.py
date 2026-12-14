@@ -69,7 +69,7 @@ def check_diagnostic_paths(root: Path, bridge: Path) -> None:
         shown = "src/main.elisa:" if broken.is_relative_to(root / "src") else str(bridge.resolve() / "src" / "main.elisa") + ":"
         if not any(line.startswith(shown) for line in failed.stdout.splitlines()) or ".source-snapshots" in failed.stdout:
             raise SystemExit(f"type error in {broken} was not reported at {shown}:\n{failed.stdout}")
-        if "compilation failed" not in failed.stdout:
+        if "error: could not compile `root-app` (bin)" not in failed.stdout:
             raise SystemExit(f"failed compile did not say so:\n{failed.stdout}")
         broken.write_text(sources[broken], encoding="utf-8")
     require(cli(root, "resolve"), 0, "resolve after restoring the sources")
