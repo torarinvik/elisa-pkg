@@ -243,22 +243,22 @@ PY
   test ! -e "$SYMLINK_TARGET/nested-prefix"
   # The shell finds installed programs only through PATH, so install warns
   # when the prefix's bin directory is not on it, and only then.
-  if ! ELISAPKG_INSTALL_PREFIX="$PREFIX" "$BIN" install --local >/dev/null 2>"$CASE/install.err"; then
-    cat "$CASE/install.err" >&2
+  if ! ELISAPKG_INSTALL_PREFIX="$PREFIX" "$BIN" install --local >/dev/null 2>"$TEST_TMP/install.err"; then
+    cat "$TEST_TMP/install.err" >&2
     exit 1
   fi
-  grep -F "$PREFIX/bin is not on your PATH" "$CASE/install.err" >/dev/null
+  grep -F "$PREFIX/bin is not on your PATH" "$TEST_TMP/install.err" >/dev/null
   test -x "$PREFIX/bin/app"
   ELISAPKG_INSTALL_PREFIX="$PREFIX" "$PREFIX/bin/app"
-  if ELISAPKG_INSTALL_PREFIX="$PREFIX" "$BIN" install --local >/dev/null 2>"$CASE/reinstall.err"; then
+  if ELISAPKG_INSTALL_PREFIX="$PREFIX" "$BIN" install --local >/dev/null 2>"$TEST_TMP/reinstall.err"; then
     echo "local install overwrote an existing destination" >&2
     exit 1
   else
     test "$?" -eq 7
   fi
   # A second install says how to replace the first.
-  grep -F '`app` is already installed at' "$CASE/reinstall.err" >/dev/null
-  grep -F 'elisapkg uninstall --local app' "$CASE/reinstall.err" >/dev/null
+  grep -F '`app` is already installed at' "$TEST_TMP/reinstall.err" >/dev/null
+  grep -F 'elisapkg uninstall --local app' "$TEST_TMP/reinstall.err" >/dev/null
   cp "$PREFIX/bin/app" "$PREFIX/bin/app.good"
   printf '%s' x >> "$PREFIX/bin/app"
   if ELISAPKG_INSTALL_PREFIX="$PREFIX" "$BIN" uninstall --local app >/dev/null 2>&1; then
@@ -306,11 +306,11 @@ PY
   # directory holds their receipts.
   # A PATH entry that names the bin directory, with a trailing slash too,
   # silences the PATH warning.
-  if ! env -u ELISAPKG_INSTALL_PREFIX -u ELISAPKG_HOME HOME="$TRAILING_HOME/" PATH="$TRAILING_HOME/.elisapkg/bin/:$PATH" "$BIN" install --local >/dev/null 2>"$CASE/on-path.err"; then
-    cat "$CASE/on-path.err" >&2
+  if ! env -u ELISAPKG_INSTALL_PREFIX -u ELISAPKG_HOME HOME="$TRAILING_HOME/" PATH="$TRAILING_HOME/.elisapkg/bin/:$PATH" "$BIN" install --local >/dev/null 2>"$TEST_TMP/on-path.err"; then
+    cat "$TEST_TMP/on-path.err" >&2
     exit 1
   fi
-  if grep -F 'not on your PATH' "$CASE/on-path.err" >/dev/null; then
+  if grep -F 'not on your PATH' "$TEST_TMP/on-path.err" >/dev/null; then
     echo "install warned about a PATH that lists the install directory" >&2
     exit 1
   fi
