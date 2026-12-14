@@ -8,6 +8,7 @@ include "../project/files.elisa"
 include "../text/bytes.elisa"
 include "../toolchain.elisa"
 include "./output.elisa"
+include "./project_context.elisa"
 
 module ProgramCommand:
     public:
@@ -27,13 +28,23 @@ module ProgramCommand:
                             CliOutput::write_error("error: selected target does not produce an executable\n")
                             return CliStatus::build_failed
                         else:
-                            artifact_path: darray[u8] =
-                                artifact_label: darray[u8] = ManifestTargets::artifact_leaf(target_name, false)
-                                build_root: darray[u8] =
-                                    current_directory: darray[u8] = []
-                                    Build::output_directory(current_directory, Platform::c_string_equal(options.profile, "release"))
-                                ProjectFiles::path_join_bytes(build_root, artifact_label)
-                            ProjectFiles::with_null_terminator(&artifact_path)
+                            # The program starts in the directory elisapkg was
+                            # started in, which may be below the project root,
+                            # so it is named by its absolute path.
+                            # It is empty when the built program is missing.
+                            absolute_path: darray[u8] =
+                                artifact_path: darray[u8] =
+                                    artifact_label: darray[u8] = ManifestTargets::artifact_leaf(target_name, false)
+                                    build_root: darray[u8] =
+                                        current_directory: darray[u8] = []
+                                        Build::output_directory(current_directory, Platform::c_string_equal(options.profile, "release"))
+                                    ProjectFiles::path_join_bytes(build_root, artifact_label)
+                                resolved: mutable darray[u8] = []
+                                resolved if ProjectFiles::canonical_existing_path(artifact_path, &resolved) else []
+                            if absolute_path.count == 0.usize():
+                                CliOutput::write_error("error: the built program is missing; run the build again\n")
+                                return CliStatus::build_failed
+                            ProjectFiles::with_null_terminator(&absolute_path)
                     arguments: mutable darray[cstr] = ["/usr/bin/env", "-i", Toolchain::isolated_path_environment, ((&artifact_path_c[0]).cast[cstr] can Unsafe.PointerCast)]
                     # Pass the arguments after the first `--` through to the program.
                     while index < argument_count |arguments, index: i64 = 2, passing: bool = false|:
@@ -64,7 +75,7 @@ module ProgramCommand:
 
         # Fork the program child. `artifact_path` backs the argument vector's
         # program name, so the caller keeps it alive until the fork copies it.
-        def fork_program(artifact_path: darray[u8]&, arguments: mutable darray[cstr]&) -> i64 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+        def fork_program(artifact_path: darray[u8]&, arguments: mutable darray[cstr]&) -> i64 can[Global.Read, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             requires artifact_path.count > 0
             static if ELISA_TARGET_OS_WINDOWS:
                 # The program shares this process's standard streams and runs in
@@ -72,18 +83,23 @@ module ProgramCommand:
                 return Platform::spawn_process(arguments, WindowsChildStreams{standard_input: 0, standard_output: 1, standard_error: 2}, WindowsChildPolicy{working_directory: -1, limits_profile: 2, sandboxed: false, writable_directory: -1})
             child_process_identifier: i64 = Platform::fork_process()
             if child_process_identifier == 0:
-                run_program_child((&arguments[0]).cast[mutable cstr&&] can Unsafe.PointerCast)
+                # The child has its own copy of the descriptor table and globals.
+                run_program_child(((&arguments[0]).cast[mutable cstr&&] can Unsafe.PointerCast), ProjectContext::invocation_directory_descriptor() can Global.Read)
             child_process_identifier
 
         # In the forked child: isolate the process and execute the program
         # with an empty environment. Package code must not inherit file,
         # socket, or credential-agent descriptors supplied by the invoking
         # process, so only the standard streams survive, and the child stops
-        # if the close sweep cannot prove cleanup. Never returns.
-        def run_program_child(child_argument_vector: mutable cstr&&) -> void can[Unsafe.PointerCast]:
+        # if the close sweep cannot prove cleanup. The program starts in
+        # `starting_directory`, where elisapkg was started, when it is open.
+        # Never returns.
+        def run_program_child(child_argument_vector: mutable cstr&&, starting_directory: i64) -> void can[Unsafe.PointerCast]:
             if Platform::set_process_group() != 0:
                 Platform::exit_process(126)
             if Platform::set_process_limits(2) != 0:
+                Platform::exit_process(126)
+            if starting_directory >= 0 and Platform::change_directory_to_descriptor(starting_directory) != 0:
                 Platform::exit_process(126)
             if Platform::close_inherited_file_descriptors() != 0:
                 Platform::exit_process(126)

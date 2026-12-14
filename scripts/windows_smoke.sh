@@ -31,7 +31,7 @@ check() {
 
 check "init a program" "$BIN" init app --bin
 check "init a library" "$BIN" init lib --lib
-cat > lib/src/main.elisa <<'ELISA'
+cat > lib/src/lib.elisa <<'ELISA'
 module Lib:
     public:
         def answer() -> i64:

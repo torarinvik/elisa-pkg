@@ -182,12 +182,12 @@ cd hello
 "$ELISAPKG" tree
 ```
 
-- `src/main.elisa` is the starter program. `"$ELISAPKG" run` builds it and prints `Hello, world!`.
+- `src/main.elisa` is the starter program. `"$ELISAPKG" run` builds it and prints `Hello, world!` through the standard library's `print`, which its first line, `include "std:elisacore_runtime.elisa"`, brings in.
 - `elisapkg.json` is the **manifest**. It describes the package, targets, and dependencies you want.
 - `elisapkg.lock` is the **lockfile**. It records the resolved inputs. Commit it alongside the manifest. After an intentional input change, run `resolve` and review the lockfile diff.
 - `.elisapkg/` holds generated state and artifacts. `new` and `init` write a `.gitignore` that excludes it, unless the directory already has one.
 
-`new` creates the directory, and `init` creates a package in a directory that already exists, the current one by default. The package and its binary target are named after the directory, `hello`; `--name NAME` chooses another name, and `--lib` creates a library. A name starts with a lowercase letter and has lowercase letters, digits and single hyphens.
+`new` creates the directory, and `init` creates a package in a directory that already exists, the current one by default. The package and its binary target are named after the directory, `hello`; `--name NAME` chooses another name, and `--lib` creates a library in `src/lib.elisa` instead. A name starts with a lowercase letter and has lowercase letters, digits and single hyphens.
 
 ### 2. Build and run
 
@@ -198,7 +198,32 @@ cd hello
 
 The default build produces `.elisapkg/build/hello`, or `hello.exe` on Windows. Put program arguments after `--`. Run `elisapkg doctor` to see which build sandbox this host provides.
 
-### 3. Preview and create a package archive
+Like Cargo, elisapkg finds the project from any directory inside it: it looks for `elisapkg.json` in the current directory, then in each parent. It stops at a directory that another user owns or can write to, such as `/tmp`, so a manifest placed there by someone else is never used. `run` starts the program in the directory you ran it from.
+
+### 3. Use a library
+
+A library is a package whose `src/lib.elisa` holds a module named after the package, in CamelCase: `greeting` becomes `Greeting`. Create one next to `hello` and add it as a local dependency:
+
+```sh
+cd ..
+"$ELISAPKG" new greeting --lib
+cd hello
+"$ELISAPKG" add greeting --path ../greeting
+```
+
+A dependency's public functions are available in your code without an `include` line. Change `src/main.elisa` to call the library's `add`:
+
+```elisa
+include "std:elisacore_runtime.elisa"
+
+def main() -> i64:
+    print("Hello, world!")
+    Greeting::add(2, 3) - 5
+```
+
+`"$ELISAPKG" run` prints the greeting and exits with status 0, the value `main` returns. `include "std:..."` names a file of the Elisa standard library, here the core runtime with `print`.
+
+### 4. Preview and create a package archive
 
 ```sh
 "$ELISAPKG" package --list
@@ -208,7 +233,7 @@ The default build produces `.elisapkg/build/hello`, or `hello.exe` on Windows. P
 
 The preview shows which source files will ship. Packaging writes `.elisapkg/package.tar` and a verification receipt. Creating the archive does not compile or upload it.
 
-### 4. Install and remove a local binary
+### 5. Install and remove a local binary
 
 From the example project directory, use a dedicated prefix under your home directory.
 
@@ -222,7 +247,7 @@ unset ELISAPKG_INSTALL_PREFIX
 
 The install destination uses the manifest's package name. Without a custom prefix, the binary goes under `$HOME/.elisapkg/bin` in the [elisapkg home](docs/elisapkg-home.md). On Windows, `HOME` falls back to `USERPROFILE`. Use the full path to run it if that directory is missing from your `PATH`. Keep the same prefix for uninstall so it can find the receipt and check that the installed file still matches.
 
-### 5. Work on several packages at once
+### 6. Work on several packages at once
 
 A workspace groups packages that are developed together. Put an `elisapkg-workspace.json` next to them:
 
@@ -259,7 +284,7 @@ Run project commands from the project directory. Where supported, `--manifest-pa
 | Find newer releases | `outdated` | Lists locked registry packages whose signed index has a newer stable release that is not yanked. It changes nothing; `update NAME` moves to it. |
 | Check a committed lockfile | `resolve --frozen` | Verifies the lockfile without rewriting it. |
 | Verify locked dependencies | `fetch --locked` | Checks local sources and verifies signed releases from the configured file-backed registry. Use `fetch --offline` to check cached registry releases. Builds use only fetched releases and never contact the registry. |
-| Inspect normalized metadata | `metadata --json` | Prints machine-readable package metadata. |
+| Inspect normalized metadata | `metadata` | Prints machine-readable package metadata as JSON. |
 | Build everything | `build`, or `build --all-targets` to include tests | Builds every `bin` and `lib` target in manifest order, stopping at the first failure. Name one target with `--bin`, `--lib` or `--test`. |
 | Check a target without building it | `check` | Type-checks and verifies the default target, or the one `--bin`, `--lib` or `--test` names, in the build sandbox. It writes no artifact. |
 | Build a release binary | `build --bin app --release` | Places the binary under `.elisapkg/build/release/`. |
@@ -281,7 +306,7 @@ normal exit returns the program's status.
 
 - **Missing compiler, wrapper, or runtime:** Check that your Elisa compiler checkout has `bin/elisac-stage1` (`bin/elisac-stage1.exe` on Windows), `scripts/elisac_stage1.sh`, and `build/runtime/elisacore_runtime.o`. Bootstrap the compiler in that checkout first if its Stage1 or runtime artifacts are missing.
 - **Cannot find the build compiler:** Run `doctor` to see which compiler builds select. Link a checkout with `elisapkg toolchain link NAME PATH`, or set `ELISAPKG_COMPILER` to the absolute path of the trusted compiler wrapper.
-- **Manifest or target not found:** Check your working directory and the target's `name` and `kind` in `elisapkg.json`. Use [the manifest reference](docs/manifest.md) when defining a new target.
+- **Manifest or target not found:** Run the command inside the project; elisapkg looks for `elisapkg.json` in the current directory and its parents, but not past a directory other users can write to. Otherwise check the target's `name` and `kind` in `elisapkg.json`. Use [the manifest reference](docs/manifest.md) when defining a new target.
 - **Frozen lock is stale:** Review the source or dependency changes. If they're intentional, run `resolve` and review the updated `elisapkg.lock`.
 - **Project transaction recovery failed:** Let any active package edit finish, then retry. If recovery still fails, preserve `elisapkg.json`, `elisapkg.lock` if present, and the files named `.elisapkg/transaction.*` together for inspection. Run `elisapkg doctor` for toolchain diagnostics while recovery is blocked.
 - **Sandbox unavailable:** Project builds run only inside the build sandbox: Seatbelt on macOS, Landlock on Linux, low integrity on Windows. On macOS, an installed `sandbox-exec` alone does not prove a profile can run. On Linux, `doctor` reports the Landlock version; a kernel without Landlock, or one booted without it in its `lsm=` list, cannot build projects. On Windows, a build stops if it cannot label its scratch directory or lower the compiler's integrity level.

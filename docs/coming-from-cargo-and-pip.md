@@ -40,7 +40,8 @@ elisapkg does not do yet.
 
 Shared options work as in Cargo: `--manifest-path`, `--locked`, `--offline`,
 `--frozen`, `--quiet`, `--verbose`, `--color` and `--workspace`. Misspelled
-commands and options get a "did you mean" suggestion.
+commands and options get a "did you mean" suggestion. As with Cargo, commands
+work from any directory inside a project.
 
 ## Concepts
 
@@ -55,6 +56,11 @@ commands and options get a "did you mean" suggestion.
 - **Profiles.** `debug` and `release`, selected with `--profile` or
   `--release`. Outputs go to `.elisapkg/build/` and
   `.elisapkg/build/release/`, like `target/debug` and `target/release`.
+- **Using a dependency.** A library's `src/lib.elisa` holds a module named
+  after the package in CamelCase, so the `my-lib` package is `MyLib`. Call its
+  public functions as `MyLib::add(1, 2)`, with no `use` or `import` line. The
+  standard library comes in with `include "std:elisacore_runtime.elisa"`,
+  which provides `print`.
 - **Workspaces.** `elisapkg-workspace.json` lists member packages; `--workspace`
   runs a command in each.
 - **Version requirements.** SemVer ranges: `^1.2.0` allows compatible

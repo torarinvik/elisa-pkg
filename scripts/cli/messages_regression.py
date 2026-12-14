@@ -35,7 +35,7 @@ FAILURES = [
     (['update', 'a', 'b'], 2), (['update', 'INVALID'], 2), (['update', 'app'], 2),
     (['update', 'foo'], 3),
     (['why'], 2), (['why', 'INVALID'], 2), (['why', 'foo'], 3), (['why', 'app'], 3),
-    (['metadata'], 2), (['check-manifest', 'extra'], 2), (['resolve', 'extra'], 2),
+    (['metadata', 'extra'], 2), (['check-manifest', 'extra'], 2), (['resolve', 'extra'], 2),
     (['resolve', '--list'], 2), (['tree', '--bin', 'app'], 2),
     (['outdated', 'extra'], 2), (['outdated'], 3),
     (['search'], 2), (['search', 'foo', 'bar'], 2), (['search', 'foo'], 3),
@@ -112,7 +112,11 @@ def check_failures(work, home):
         if result.returncode != expected or 'error:' not in result.stderr:
             silent.append(f'elisapkg {" ".join(arguments)}: exit {result.returncode}, '
                           f'expected {expected}; stderr {result.stderr.strip()[:200]!r}')
-    outside = elisapkg(['build'], work, home)
+    # `work` is under this repository, whose own elisapkg.json a project
+    # command finds from any directory below it, so use a directory
+    # outside it.
+    with tempfile.TemporaryDirectory(prefix='cli-outside-') as outside_directory:
+        outside = elisapkg(['build'], Path(outside_directory), home)
     if outside.returncode == 0 or 'could not find elisapkg.json' not in outside.stderr:
         silent.append(f'elisapkg build outside a project: {outside}')
     assert not silent, 'commands that failed without the expected reason:\n' + '\n'.join(silent)
