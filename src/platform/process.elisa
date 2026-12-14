@@ -59,10 +59,14 @@ module NativeProcess:
 
         def terminate_process_group(process_group: i64) -> i64 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             return -22 if not valid_child_process_identifier(process_group)
+            # On macOS, signalling a group whose remaining members have all
+            # exited but are not yet reaped fails with EPERM (1). Such a
+            # group is ending, so wait for it below; a member that really
+            # cannot be signalled still ends in the timeout.
             if native_kill((-process_group).i32(), 9) != 0:
                 kill_errno: i64 = NativeErrors::current_errno()
                 return 0 if kill_errno == 3
-                return NativeErrors::negative_value(kill_errno)
+                return NativeErrors::negative_value(kill_errno) if kill_errno != 1
             clock_buffer: mutable darray[u8] = []
             clock_buffer <- clock_buffer.resize(NativeProcessValues::record_bytes)
             deadline: i64 = |clock_buffer|
@@ -74,11 +78,13 @@ module NativeProcess:
             remaining: mutable darray[u8] = NativeProcessValues::timespec_bytes(0, 0)
             remaining_raw: mutable void& = (&remaining[0]).cast[mutable void&] can Unsafe.PointerCast
             while true |process_group, deadline, clock_buffer, pause, pause_raw, remaining, remaining_raw|:
-                # ESRCH from the probe means the whole group has exited.
+                # ESRCH from the probe means the whole group has exited. EPERM
+                # means, on macOS, that only unreaped members remain; a member
+                # that cannot be signalled keeps it until the timeout.
                 if native_kill((-process_group).i32(), 0) != 0:
                     probe_errno: i64 = NativeErrors::current_errno()
                     return 0 if probe_errno == 3
-                    return NativeErrors::negative_value(probe_errno)
+                    return NativeErrors::negative_value(probe_errno) if probe_errno != 1
                 now: i64 = monotonic_milliseconds_into(&clock_buffer)
                 if now < 0:
                     return -5
