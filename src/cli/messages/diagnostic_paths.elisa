@@ -4,12 +4,23 @@
 # `src/main.elisa:2:5` reads as it does in the project, and a dependency's own
 # directory for its files.
 #
-# After a successful compile, lines about files outside the project and its
-# dependencies, such as the Elisa standard library, are left out, as Cargo
-# leaves out warnings from code you do not edit. A note counts them.
+# Lines about files outside the project and its dependencies, such as the
+# Elisa standard library, are left out, as Cargo leaves out warnings from code
+# you do not edit. After a failed compile they are kept when nothing else is
+# left, since the failure is then in that code.
 include "../../platform.elisa"
 include "../../text/bytes.elisa"
 include "../output.elisa"
+
+# What happens to compiler messages about files outside the project.
+enum ForeignDiagnostics:
+    # Every message is shown, as `--verbose` asks.
+    Shown
+    # They are left out: the compile succeeded, so they are only warnings.
+    Hidden
+    # They are left out when the project has a located message of its own;
+    # the compile failed, so otherwise the error is among them.
+    HiddenBesideOwn
 
 module DiagnosticPaths:
     public:
@@ -20,9 +31,9 @@ module DiagnosticPaths:
         # `snapshot_roots` and `display_roots` are parallel lists of
         # NUL-terminated paths; an empty display root stands for the project.
         # When the log cannot be read whole, `descriptor` is forwarded as it is.
-        # With `hide_foreign`, lines about files outside the project and its
-        # dependencies are left out and a note on standard error counts them.
-        def forward(path: cstr, descriptor: i64, target: i64, snapshot_roots: darray[u8]&, display_roots: darray[u8]&, hide_foreign: bool) -> bool can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+        # `foreign` says whether lines about files outside the project and its
+        # dependencies are left out.
+        def forward(path: cstr, descriptor: i64, target: i64, snapshot_roots: darray[u8]&, display_roots: darray[u8]&, foreign: ForeignDiagnostics) -> bool can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             can Global.Read:
                 log: mutable darray[u8] = []
                 loaded: bool =
@@ -32,7 +43,9 @@ module DiagnosticPaths:
                 if loaded:
                     _ =
                         shown: darray[u8] = rewritten(log, snapshot_roots, display_roots)
-                        CliOutput::write_bytes(target, without_foreign_lines(shown, display_roots) if hide_foreign else shown)
+                        kept: darray[u8] = without_foreign_lines(shown, display_roots)
+                        hidden: bool = foreign == ForeignDiagnostics.Hidden or (foreign == ForeignDiagnostics.HiddenBesideOwn and has_located_line(kept))
+                        CliOutput::write_bytes(target, kept if hidden else shown)
                     true
                 else:
                     CliOutput::forward_descriptor(descriptor, target)
@@ -88,6 +101,19 @@ module DiagnosticPaths:
                 found <-
                     root: darray[u8] = list_entry(display_roots, index)
                     found or (root.count > 0.usize() and start + root.count <= text.count and ByteText::range_equals(text, start, start + root.count, root))
+
+        # Whether `text` has a diagnostic line, one that starts `PATH:LINE`:
+        # its first `:` comes before a digit, and it is not indented.
+        def has_located_line(text: darray[u8]&) -> bool can[Memory.Allocate, Abort.Panic]:
+            while start < text.count and not found |found: bool = false, start: usize = 0.usize()| -> found:
+                end: usize = line_end(text, start)
+                found <-
+                    colon: usize =
+                        for index in start..<end |position: usize = end| -> position:
+                            if text[index] == 58 and position == end:
+                                position <- index
+                    text[start] != 32 and colon + 1.usize() < end and text[colon + 1.usize()] >= 48 and text[colon + 1.usize()] <= 57
+                start <- end
 
         # The index of the snapshot root that starts at `cursor` and is
         # followed by `/` or `\`, or -1.

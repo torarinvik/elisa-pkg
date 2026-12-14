@@ -342,6 +342,19 @@ with tempfile.TemporaryDirectory(prefix='cli-review-', dir=ROOT / 'build') as di
                                      capture_output=True, text=True, timeout=300, check=True)
         assert '/elisacore_std/' not in quiet_check.stdout + quiet_check.stderr, quiet_check
         assert 'note:' not in quiet_check.stderr, quiet_check
+        # A failed compile hides them too when the project has its own
+        # message, so the error is not buried; the source is restored after.
+        entry = work / 'hello-world/src/main.elisa'
+        original = entry.read_text()
+        entry.write_text(original.replace('    0\n', '    count: i64 = "three"\n    0\n'))
+        try:
+            failed_check = subprocess.run([BIN, 'check'], cwd=work / 'hello-world',
+                                          capture_output=True, text=True, timeout=300, check=False)
+        finally:
+            entry.write_text(original)
+        assert failed_check.returncode == 6, failed_check
+        assert 'src/main.elisa:' in failed_check.stderr, failed_check
+        assert '/elisacore_std/' not in failed_check.stdout + failed_check.stderr, failed_check
     # Project commands find the manifest in a parent directory, and `run`
     # starts the program in the directory elisapkg was started in.
     nested = work / 'hello-world/src/nested'
