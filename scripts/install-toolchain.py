@@ -74,7 +74,18 @@ def extract_bundle(archive, destination):
             raise ValueError(f"bundle entry is not executable {relative}")
 
 
-def prepare_commands(prefix):
+def default_home():
+    """The elisapkg home, as elisapkg itself chooses it."""
+    configured = os.environ.get("ELISAPKG_HOME")
+    return Path(configured) if configured else Path("~/.elisapkg")
+
+
+def prepare_commands(prefix, commands, home):
+    """Write `elisapkg` and `elisac-stage1` launchers into `commands`.
+
+    They name the bundle at `prefix` by its absolute path, so they can live in
+    the home's `bin` directory beside the programs `install --local` places.
+    """
     compiler = prefix / "compiler"
     receipt = compiler / "bin/elisac-stage1.provenance.json"
     metadata = json.loads(receipt.read_text(encoding="utf-8"))
@@ -90,11 +101,11 @@ def prepare_commands(prefix):
                        encoding="utf-8")
     (compiler / "bin/elisac-stage1").touch()
 
-    commands = prefix / "bin"
     tools = prefix / "libexec"
     tools.mkdir()
-    (commands / "elisapkg").rename(tools / "elisapkg")
-    launcher_root = 'root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd) || exit 1\n'
+    (prefix / "bin/elisapkg").rename(tools / "elisapkg")
+    (prefix / "bin").rmdir()
+    launcher_root = f"root={quote(str(prefix))}\n"
     llvm = metadata["llvm_toolchain"]
     major = re.match(r"[0-9]+", llvm["llvm_version"])
     if major is None:
@@ -110,7 +121,8 @@ def prepare_commands(prefix):
         'fi\n'
     )
     for name, command in (
-        ("elisapkg", ('ELISAPKG_HOME="${ELISAPKG_HOME:-$root/package-home}" '
+        ("elisapkg", (f'ELISAPKG_HOME="${{ELISAPKG_HOME:-{quote(str(home))}}}" '
+                     'export ELISAPKG_HOME\n'
                      'exec "$root/libexec/elisapkg" "$@"\n')),
         ("elisac-stage1", 'exec "$root/compiler/scripts/elisac_stage1.sh" "$@"\n'),
     ):
@@ -120,13 +132,25 @@ def prepare_commands(prefix):
         launcher.chmod(0o755)
 
 
-def install(source, expected, prefix):
-    prefix = prefix.expanduser().absolute()
-    prefix.parent.mkdir(parents=True, exist_ok=True)
-    # Reserve the destination before publishing any files. An existing
-    # installation stays intact, including if another installer wins the race.
-    if prefix.exists() or prefix.is_symlink():
-        raise ValueError(f"installation prefix already exists: {prefix}")
+def install(source, expected, home):
+    """Install a bundle into the elisapkg home.
+
+    The bundle goes to HOME/lang/bundled and is linked as the `bundled`
+    toolchain. The `elisapkg` and `elisac-stage1` launchers go to HOME/bin,
+    where `elisapkg install --local` also places programs, so one PATH entry
+    serves both, as ~/.cargo/bin does for rustup.
+    """
+    home = home.expanduser().absolute()
+    prefix = home / "lang" / "bundled"
+    commands = home / "bin"
+    launchers = [commands / "elisapkg", commands / "elisac-stage1"]
+    for directory in (home, home / "lang", commands):
+        directory.mkdir(mode=0o700, exist_ok=True)
+    # An existing installation stays intact, including if another installer
+    # wins the race to reserve the bundle directory.
+    for existing in (prefix, *launchers):
+        if existing.exists() or existing.is_symlink():
+            raise ValueError(f"an Elisa installation already exists: {existing}")
     with tempfile.TemporaryDirectory(prefix=".elisa-install-", dir=prefix.parent) as work:
         work = Path(work)
         archive, staged = work / "bundle.tar.gz", work / "install"
@@ -134,25 +158,33 @@ def install(source, expected, prefix):
         copy_verified(source, archive, expected, MAX_BYTES)
         extract_bundle(archive, staged)
         prefix.mkdir(mode=0o700)
+        linked = False
         try:
             for child in staged.iterdir():
                 child.rename(prefix / child.name)
-            prepare_commands(prefix)
+            prepare_commands(prefix, commands, home)
             smoke = work / "smoke.elisa"
             smoke.write_text("def main() -> i64:\n    0\n", encoding="utf-8")
-            subprocess.run([prefix / "bin/elisac-stage1", "-emit", "exe",
+            subprocess.run([commands / "elisac-stage1", "-emit", "exe",
                             "-o", work / "smoke", smoke], check=True)
             subprocess.run([work / "smoke"], check=True)
-            environment = dict(os.environ, ELISAPKG_HOME=str(prefix / "package-home"))
-            subprocess.run(
-                [prefix / "bin/elisapkg", "toolchain", "link", "bundled", prefix / "compiler"],
-                env=environment, check=True,
-            )
+            environment = dict(os.environ, ELISAPKG_HOME=str(home))
+            subprocess.run([commands / "elisapkg", "toolchain", "link", "bundled",
+                            prefix / "compiler"], env=environment, check=True)
+            linked = True
         except BaseException:
+            if linked:
+                subprocess.run([commands / "elisapkg", "toolchain", "unlink", "bundled"],
+                               env=dict(os.environ, ELISAPKG_HOME=str(home)), check=False)
+            for launcher in launchers:
+                launcher.unlink(missing_ok=True)
             shutil.rmtree(prefix)
             raise
     print(f"Installed Elisa in {prefix}")
-    print(f"Add {prefix / 'bin'} to PATH to use elisac-stage1 and elisapkg.")
+    searched = [Path(entry).expanduser() for entry in os.environ.get("PATH", "").split(os.pathsep) if entry]
+    if commands not in searched:
+        print(f"Add {commands} to PATH to use elisapkg, elisac-stage1 and the programs "
+              "`elisapkg install --local` installs.")
 
 
 def pack(snapshot, manager, output):
@@ -207,7 +239,7 @@ def bootstrap(arguments):
     else:
         bundle = arguments.bundle.expanduser().absolute()
     digest = pack(snapshot, manager, bundle)
-    install(str(bundle), digest, arguments.prefix)
+    install(str(bundle), digest, arguments.home)
 
 
 def add_bootstrap_parser(commands):
@@ -238,7 +270,8 @@ def add_bootstrap_parser(commands):
     builder.add_argument("--seed-memory-gib", type=int, default=None,
                          help=f"memory limit for seeding Stage1 (default the smaller of "
                               f"{source_build.SINGLE_PASS_SEED_MEMORY_GIB} GiB and 3/4 of RAM)")
-    builder.add_argument("--prefix", type=Path, default=Path("~/.elisa"))
+    builder.add_argument("--home", type=Path, default=default_home(),
+                         help="elisapkg home to install into (default: $ELISAPKG_HOME, else ~/.elisapkg)")
 
 
 def main():
@@ -250,7 +283,8 @@ def main():
     installer = commands.add_parser("install", help="install a verified bundle")
     installer.add_argument("bundle", help="local tar.gz or HTTPS URL")
     installer.add_argument("--sha256", required=True, help="expected SHA-256 from a trusted release")
-    installer.add_argument("--prefix", type=Path, default=Path("~/.elisa"))
+    installer.add_argument("--home", type=Path, default=default_home(),
+                           help="elisapkg home to install into (default: $ELISAPKG_HOME, else ~/.elisapkg)")
     builder = commands.add_parser("pack", help="package an installed Stage1 snapshot and elisapkg")
     builder.add_argument("snapshot", type=Path)
     builder.add_argument("elisapkg", type=Path)
@@ -265,7 +299,7 @@ def main():
         else:
             if not re.fullmatch(r"[0-9a-fA-F]{64}", args.sha256):
                 parser.error("--sha256 requires 64 hexadecimal digits")
-            install(args.bundle, args.sha256.lower(), args.prefix)
+            install(args.bundle, args.sha256.lower(), args.home)
     except (OSError, ValueError, KeyError, TypeError, tarfile.TarError, zipfile.BadZipFile,
             subprocess.CalledProcessError) as error:
         parser.exit(1, f"error: {error}\n")
