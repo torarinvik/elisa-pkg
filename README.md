@@ -190,7 +190,7 @@ cd hello
 - `elisapkg.lock` is the **lockfile**. It records the resolved inputs. Commit it alongside the manifest. After an intentional input change, run `resolve` and review the lockfile diff.
 - `.elisapkg/` holds generated state and artifacts. `new` and `init` write a `.gitignore` that excludes it, unless the directory already has one.
 
-`new` creates the directory, and `init` creates a package in a directory that already exists, the current one by default. The package and its binary target are named after the directory, `hello`; `--name NAME` chooses another name, and `--lib` creates a library in `src/lib.elisa` instead. A name starts with a lowercase letter and has lowercase letters, digits and single hyphens.
+`new` creates the directory, and `init` creates a package in a directory that already exists, the current one by default. The package and its binary target are named after the directory, `hello`; `--name NAME` chooses another name, and `--lib` creates a library in `src/lib.elisa` instead. Like `cargo init`, `init` keeps an existing `src/main.elisa` or `src/lib.elisa` as the package's entry, and makes a library of a directory that has only `src/lib.elisa`. A name starts with a lowercase letter and has lowercase letters, digits and single hyphens.
 
 ### 2. Build and run
 
