@@ -305,7 +305,8 @@ Run project commands from anywhere inside the project; elisapkg finds `elisapkg.
 | Complete commands in the shell | `completions bash` | Prints a completion script for bash, zsh or fish; `elisapkg help completions` says where each shell loads it from. |
 | Check release inputs | `publish --dry-run` | Validates release inputs and deterministic archive contents without uploading. |
 
-For scripts, elisapkg uses exit status `0` for success, `2` for usage errors,
+For scripts, elisapkg uses exit status `0` for success, `2` for usage errors
+(including a project command run outside any project),
 `3` for resolution failures, `4` for source failures, `5` for verification or
 security failures, `6` for build failures, `7` for operation failures, and
 `130` for cancellation. Once a program starts through `run` or `test`, a
