@@ -346,15 +346,20 @@ that narrow macOS replacement race as an open hardening item for hostile
 multi-user ingestion, and keep remote package acquisition disabled until an
 independent review accepts the platform boundary.
 
-Before `exec`, the child also applies a platform resource profile: compiler
-children receive 600 seconds of CPU time and a 128 MiB per-file limit, while
-run/test children receive 120 seconds of CPU time and a 64 MiB per-file limit;
-core dumps are disabled. The attempted memory limits were removed because this
-macOS host rejects the data-segment/address-space settings for ordinary
-processes and resident-size limits are unreliable. Memory use is therefore not
-capped. If the operating system refuses one of the remaining limits, the child
-exits before running selected code. These controls do not provide
-application-run filesystem or network isolation.
+Before `exec`, the compiler child also applies a platform resource profile:
+600 seconds of CPU time and a 128 MiB per-file limit, with core dumps
+disabled. Programs started by `run` and `test` get no such profile, as with
+`cargo run`: they run as the invoking user, in the foreground, with the user's
+environment and terminal and for as long as they take. Limits there would
+not contain them, since they can already read and write everything the user
+can, and they broke servers, long jobs and interactive programs. elisapkg
+still closes every descriptor but the standard streams before `exec`, so its
+own lock files and other handles do not reach the program.
+
+The compiler profile has no memory limit: this macOS host rejects the
+data-segment/address-space settings for ordinary processes and resident-size
+limits are unreliable. If the operating system refuses one of the remaining
+limits, the compiler child exits before it runs.
 
 Every package build additionally sets `ELISA_STAGE1_SEMANTIC_GATE=1` in the
 controlled child environment. A semantic diagnostic therefore stops the build

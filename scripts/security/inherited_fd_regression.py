@@ -32,21 +32,18 @@ def main() -> int:
 
     program_launcher = (ROOT / "src/cli/program.elisa").read_text(encoding="utf-8")
     program_child = program_launcher.find("if child_process_identifier == 0:")
-    program_group = program_launcher.find("Platform::set_process_group()", program_child)
-    program_limits = program_launcher.find("Platform::set_process_limits(2)", program_child)
     program_close = program_launcher.find("Platform::close_inherited_file_descriptors()", program_child)
     program_close_guard = program_launcher.find("if Platform::close_inherited_file_descriptors() != 0:", program_child)
     program_close_exit = program_launcher.find("Platform::exit_process(126)", program_close_guard)
     program_exec = program_launcher.find('Platform::execute_program("/usr/bin/env", child_argument_vector)', program_child)
     if not (
-        0 <= program_child < program_group < program_limits < program_close
-        and program_close_guard > program_limits
+        0 <= program_child < program_close_guard
         and program_close > program_close_guard
         and program_close < program_close_exit
         and program_close_exit < program_exec
     ):
         raise SystemExit(
-            "error: run/test launch must close inherited descriptors after child setup and before exec"
+            "error: run/test launch must close inherited descriptors before exec"
         )
 
     (ROOT / "build").mkdir(parents=True, exist_ok=True)
