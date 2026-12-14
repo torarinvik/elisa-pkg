@@ -90,6 +90,9 @@ EOF
   test -x .elisapkg/build/more
   "$BIN" test --test more >/dev/null
   "$BIN" run --bin tool -- >/dev/null
+  # Short flags before `--` are elisapkg's; after it they are the program's.
+  "$BIN" run -q -r --bin tool -- -q -v >/dev/null
+  test -x .elisapkg/build/release/tool
   # Without a target option, build makes every bin and lib target, as
   # `cargo build` does; --all-targets adds the test targets.
   rm -rf .elisapkg/build

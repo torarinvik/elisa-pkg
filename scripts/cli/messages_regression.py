@@ -85,6 +85,17 @@ def check_help(work, home):
             for flag in ('--help', '-h'):
                 asked = elisapkg([command, flag], work, home)
                 assert (asked.returncode, asked.stdout) == (0, page.stdout), (command, asked)
+    # Cargo's short flags, and output options written before the command.
+    quiet = elisapkg(['check-manifest'], work / 'app', home)
+    assert quiet.returncode == 0 and quiet.stdout != '', quiet
+    for arguments in (['-q', 'check-manifest'], ['check-manifest', '-q'],
+                      ['--color', 'never', '-q', 'check-manifest']):
+        result = elisapkg(arguments, work / 'app', home)
+        assert (result.returncode, result.stdout) == (0, ''), (arguments, result)
+    red = elisapkg(['--color', 'always', 'nothing'], work, home)
+    assert '\x1b[1;31merror\x1b[0m: unknown command `nothing`' in red.stderr, red
+    assert '-q, --quiet' in elisapkg(['help', 'build'], work, home).stdout
+    assert '-r, --release' in elisapkg(['help', 'run'], work, home).stdout
     for spelled, meant in (('buidl', 'build'), ('instal', 'install'), ('tset', 'test')):
         result = elisapkg([spelled], work, home)
         assert f'unknown command `{spelled}`' in result.stderr, result
