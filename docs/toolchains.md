@@ -70,14 +70,18 @@ installation.
 
 ```sh
 python3 scripts/install-toolchain.py install elisa-linux-x64.tar.gz --sha256 "$ELISA_BUNDLE_SHA256"
-export PATH="$HOME/.elisa/bin:$PATH"
+export PATH="$HOME/.elisapkg/bin:$PATH"
 elisapkg toolchain list
 ```
 
-Set `--prefix` to install under a different private directory. An existing
-installation is preserved. The installer compiles and runs a small Elisa
-program, then registers the compiler snapshot as the default toolchain
-for the installed launcher. The snapshot needs an LLVM of the release
+The bundle installs into the [elisapkg home](elisapkg-home.md),
+`$ELISAPKG_HOME` or `~/.elisapkg`, unless `--home` names another one. The
+compiler and `elisapkg` go to `lang/bundled`, and their `elisapkg` and
+`elisac-stage1` launchers to `bin`, the directory where `install --local`
+puts programs, so one `PATH` entry serves both. An existing installation is
+preserved. The installer compiles and runs a small Elisa program, then links
+the compiler as the `bundled` toolchain, which becomes the default when no
+other toolchain is registered. The snapshot needs an LLVM of the release
 series it was compiled with, such as 23.1, and keeps working when the host
 updates that LLVM's patch release, clang or the system linker. Set
 `LLVM_CONFIG` if that LLVM is outside the default search path. Snapshots of
@@ -100,7 +104,7 @@ git, and the tools that `--provision` can install.
 
 ```sh
 python3 scripts/install-toolchain.py bootstrap --provision --compiler-revision "$ELISA_COMPILER_REVISION"
-export PATH="$HOME/.elisa/bin:$PATH"
+export PATH="$HOME/.elisapkg/bin:$PATH"
 ```
 
 The compiler revision is a full commit hash. It runs these steps:
@@ -147,7 +151,7 @@ meant for warm caches, so a cold build on a new host can't meet them.
 | `--llvm-major` | the newest | LLVM major version to build against |
 | `--work` | `~/.cache/elisa-bootstrap` | Sources, tools, caches, and the bundle |
 | `--seed-memory-gib` | 48, or 3/4 of RAM if less | Memory limit for the Stage1 seed |
-| `--prefix` | `~/.elisa` | Installation prefix, which must not exist yet |
+| `--home` | `$ELISAPKG_HOME`, else `~/.elisapkg` | elisapkg home to install into; its `lang/bundled` and launchers must not exist yet |
 
 Stage0 takes LLVM by Elisa-core's own rule, the newest installed. With
 `--llvm-major` set to an older LLVM, Stage1 builds against the older one and

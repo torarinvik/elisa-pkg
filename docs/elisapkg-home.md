@@ -8,9 +8,10 @@ part of the home.
 
 | Path | Contents |
 | --- | --- |
-| `bin/` | Binaries installed by `install --local`. Add it to your `PATH` to run them by name. |
+| `bin/` | Binaries installed by `install --local`, and the `elisapkg` and `elisac-stage1` launchers of an installed toolchain bundle. Add it to your `PATH` to run them by name. |
 | `receipts/` | One installation receipt per binary in `bin/`, which `uninstall --local` checks before removing anything. |
 | `lang/elisac/NAME/` | One registered Elisa toolchain. A linked checkout has a single `toolchain` record file. |
+| `lang/bundled/` | The compiler and `elisapkg` of a toolchain bundle installed with `install-toolchain.py`, linked as the `bundled` toolchain. |
 | `lang/settings.json` | Language settings. `default-toolchain` names the toolchain builds use. |
 | `lang/packages/` | Reserved for Elisa libraries. |
 | `agent/runtime` | The agent runtime in use: the core installed by `elisapkg agent install`, or the checkout linked with `elisapkg agent link PATH`. |

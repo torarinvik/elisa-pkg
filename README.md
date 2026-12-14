@@ -31,11 +31,14 @@ and its SHA-256 from a trusted source. The compiler needs an LLVM of the
 release series the bundle was built with, such as 23.1, and accepts any patch
 release of it; set `LLVM_CONFIG` if that LLVM is outside the default search
 path. The installer runs a small Elisa program before it registers the
-toolchain.
+toolchain. Everything goes into [the elisapkg home](docs/elisapkg-home.md),
+`~/.elisapkg`: the bundle under `lang/bundled` and the `elisapkg` and
+`elisac-stage1` commands in `bin`, where `install --local` also puts
+programs, so one `PATH` entry covers them all.
 
 ```sh
 python3 scripts/install-toolchain.py install elisa-darwin-arm64.tar.gz --sha256 "$ELISA_BUNDLE_SHA256"
-export PATH="$HOME/.elisa/bin:$PATH"
+export PATH="$HOME/.elisapkg/bin:$PATH"
 elisapkg toolchain list
 ```
 
@@ -66,7 +69,7 @@ root. The compiler builds against the newest LLVM installed.
 
 ```sh
 python3 scripts/install-toolchain.py bootstrap --provision --compiler-revision "$ELISA_COMPILER_REVISION"
-export PATH="$HOME/.elisa/bin:$PATH"
+export PATH="$HOME/.elisapkg/bin:$PATH"
 elisapkg doctor
 ```
 
