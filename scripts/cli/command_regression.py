@@ -343,6 +343,15 @@ with tempfile.TemporaryDirectory(prefix='cli-review-', dir=ROOT / 'build') as di
     run([BIN, 'add', 'c', '--path', '../c'], cwd=graph / 'a', stdout=subprocess.DEVNULL)
     run([BIN, 'add', 'a', '--path', '../a'], cwd=graph / 'b', stdout=subprocess.DEVNULL)
     run([BIN, 'add', 'a', '--path', '../a'], cwd=graph / 'app', stdout=subprocess.DEVNULL)
+    # Refused dependency edits say what is wrong and what to run instead.
+    for arguments, expected in (
+            (['add', 'other', '--path', '../a'], 'holds the package `a`; a local dependency is added under its own name:\n    elisapkg add a --path ../a\n'),
+            (['add', 'a', '--path', '../a'], '`a` is already a dependency; to change it, run `elisapkg remove a` first\n'),
+            (['add', 'app', '--path', '.'], 'a package cannot depend on itself'),
+            (['remove', 'a', 'zed'], '`zed` is not a dependency of this package; nothing was changed\n')):
+        refused = subprocess.run([BIN, *arguments], cwd=graph / 'app', capture_output=True, text=True,
+                                 timeout=120, check=False)
+        assert refused.returncode == 3 and expected in refused.stderr, (arguments, refused)
     run([BIN, 'add', 'b', '--path', '../b'], cwd=graph / 'app', stdout=subprocess.DEVNULL)
     tree = subprocess.run([BIN, 'tree'], cwd=graph / 'app', capture_output=True, text=True,
                           timeout=120, check=True)
