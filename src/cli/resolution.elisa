@@ -189,22 +189,48 @@ module ResolutionCommand:
             can Global{Read,Write}:
                 root: mutable darray[u8] = [46]
                 raw: mutable darray[u8] = []
-                root_name: mutable darray[u8] = []
-                CliProblem::invalid_manifest(CliStatus::usage) if not read_root_manifest(&root, &raw, &root_name) else report_mismatched_dependency(local_form) if not addition_identity_valid(edit, local_form, root_name) else publish_and_resolve(root, raw, ManifestEdits::append_path(raw, dependency_key(edit), edit.alias, edit.dependency_path) if local_form else ManifestEdits::append_registry(raw, dependency_key(edit), edit.alias, edit.requirement), "error: could not add the dependency; check for a duplicate name or a manifest limit\n")
+                # The status of the first reason not to add the dependency,
+                # or success when there is none.
+                refusal: i64 = |root, raw|
+                    root_name: mutable darray[u8] = []
+                    if not read_root_manifest(&root, &raw, &root_name):
+                        CliProblem::invalid_manifest(CliStatus::usage)
+                    elif ByteText::equal(edit.alias, root_name):
+                        CliProblem::own_name_dependency()
+                    elif declares_dependency(raw, edit.alias):
+                        CliProblem::dependency_already_declared(edit.alias)
+                    elif local_form and not local_dependency_matches(edit):
+                        report_mismatched_dependency(edit)
+                    else:
+                        CliStatus::success
+                refusal if refusal != CliStatus::success else publish_and_resolve(root, raw, ManifestEdits::append_path(raw, dependency_key(edit), edit.alias, edit.dependency_path) if local_form else ManifestEdits::append_registry(raw, dependency_key(edit), edit.alias, edit.requirement), "error: could not add the dependency; the manifest has reached a size limit\n")
 
         # The manifest object the edit adds to.
         def dependency_key(edit: DependencyEdit&) -> cstr:
             "dev-dependencies" if edit.development else "dependencies"
 
-        def report_mismatched_dependency(local_form: bool) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+        # A local dependency must be added under the name its own manifest
+        # declares. Name that package, or say it has no manifest.
+        def report_mismatched_dependency(edit: DependencyEdit&) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             can Global.Read:
-                CliOutput::write_error("error: the package at that path has no readable elisapkg.json, or declares another name; add it under its own package name, which must differ from this package's\n" if local_form else "error: a dependency cannot have this package's own name\n")
+                _ =
+                    dependency_name: darray[u8] =
+                        name: mutable darray[u8] = []
+                        version: mutable darray[u8] = []
+                        name if ProjectManifest::load_at(edit.dependency_path, &name, &version) else []
+                    CliOutput::write_error("error: `")
+                    CliOutput::write_bytes(2, edit.dependency_path)
+                    if dependency_name.count == 0.usize():
+                        CliOutput::write_error("` holds no valid elisapkg.json\n")
+                    else:
+                        CliOutput::write_error("` holds the package `")
+                        CliOutput::write_bytes(2, dependency_name)
+                        CliOutput::write_error("`; a local dependency is added under its own name:\n    elisapkg add ")
+                        CliOutput::write_bytes(2, dependency_name)
+                        CliOutput::write_error(" --path ")
+                        CliOutput::write_bytes(2, edit.dependency_path)
+                        CliOutput::write_error("\n")
                 CliStatus::resolution_failed
-
-        # A dependency cannot share the root's name, and a local dependency
-        # must declare the name it is added under.
-        def addition_identity_valid(edit: DependencyEdit&, local_form: bool, root_name: darray[u8]&) -> bool can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
-            (not local_form or local_dependency_matches(edit)) and not ByteText::equal(edit.alias, root_name)
 
         def local_dependency_matches(edit: DependencyEdit&) -> bool can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             dependency_name: mutable darray[u8] = []
@@ -435,8 +461,20 @@ module ResolutionCommand:
             can Global{Read,Write}:
                 root: mutable darray[u8] = [46]
                 raw: mutable darray[u8] = []
-                root_name: mutable darray[u8] = []
-                CliProblem::invalid_manifest(CliStatus::usage) if not read_root_manifest(&root, &raw, &root_name) else publish_and_resolve(root, raw, without_dependencies(raw, argument_count, slots), "error: a named dependency is not declared; no manifest or lockfile mutation was performed\n")
+                refusal: i64 = |root, raw|
+                    root_name: mutable darray[u8] = []
+                    CliProblem::invalid_manifest(CliStatus::usage) if not read_root_manifest(&root, &raw, &root_name) else report_undeclared(raw, argument_count, slots)
+                refusal if refusal != CliStatus::success else publish_and_resolve(root, raw, without_dependencies(raw, argument_count, slots), "error: could not remove the dependency from elisapkg.json\n")
+
+        # Name the first argument that is not a declared dependency, or
+        # return success when every one is.
+        def report_undeclared(raw: darray[u8]&, argument_count: i64, slots: cstr&&) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global.Read:
+                missing: darray[u8] =
+                    for index in 2..<argument_count |missing: darray[u8] = []| -> missing:
+                        name: darray[u8] = ByteText::with_bounded_text([], slots[index].cast[cstr])
+                        missing <- name if missing.count == 0.usize() and not declares_dependency(raw, name)
+                CliStatus::success if missing.count == 0.usize() else CliProblem::undeclared_dependency(missing)
 
         # `raw` without each named dependency, or empty when one is missing.
         def without_dependencies(raw: darray[u8]&, argument_count: i64, slots: cstr&&) -> darray[u8] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
