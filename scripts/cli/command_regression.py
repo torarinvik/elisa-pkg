@@ -349,7 +349,7 @@ with tempfile.TemporaryDirectory(prefix='cli-review-', dir=ROOT / 'build') as di
     refused = subprocess.run([BIN, 'build'], cwd=shared / 'inner', capture_output=True,
                              text=True, timeout=120, check=False)
     shared.chmod(0o755)
-    assert refused.returncode == 6 and 'or any parent directory' in refused.stderr, refused
+    assert refused.returncode == 2 and 'or any parent directory' in refused.stderr, refused
 
     # `tree` nests local packages under the packages that declare them, and
     # marks a package already expanded with `(*)`.

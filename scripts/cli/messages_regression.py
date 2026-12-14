@@ -105,6 +105,13 @@ def check_help(work, home):
         assert elisapkg([flag], work, home).stdout.startswith('elisapkg '), flag
 
 
+OUTSIDE_PROJECT_COMMANDS = [
+    ['build'], ['check'], ['run'], ['test'], ['tree'], ['outdated'], ['metadata'],
+    ['resolve'], ['update'], ['add', 'helper', '--path', '../helper'], ['remove', 'helper'],
+    ['clean'], ['cache', 'verify'], ['package', '--list'], ['publish', '--dry-run'],
+]
+
+
 def check_failures(work, home):
     silent = []
     for arguments, expected in FAILURES:
@@ -115,10 +122,16 @@ def check_failures(work, home):
     # `work` is under this repository, whose own elisapkg.json a project
     # command finds from any directory below it, so use a directory
     # outside it.
+    # Every project command reports a missing manifest the same way: the
+    # same message and the usage status, 2.
     with tempfile.TemporaryDirectory(prefix='cli-outside-') as outside_directory:
-        outside = elisapkg(['build'], Path(outside_directory), home)
-    if outside.returncode == 0 or 'could not find elisapkg.json' not in outside.stderr:
-        silent.append(f'elisapkg build outside a project: {outside}')
+        for arguments in OUTSIDE_PROJECT_COMMANDS:
+            outside = elisapkg(arguments, Path(outside_directory), home)
+            if outside.returncode != 2 or 'could not find elisapkg.json' not in outside.stderr:
+                silent.append(f'elisapkg {" ".join(arguments)} outside a project: exit '
+                              f'{outside.returncode}; stderr {outside.stderr.strip()[:200]!r}')
+        if any(Path(outside_directory).iterdir()):
+            silent.append('a command outside a project wrote into the directory')
     assert not silent, 'commands that failed without the expected reason:\n' + '\n'.join(silent)
 
 
