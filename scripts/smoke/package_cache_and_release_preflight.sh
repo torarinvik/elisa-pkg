@@ -332,6 +332,7 @@ PY
     test "$?" -eq 6
   fi
   grep -F 'ELISA_STAGE1_SEMANTIC_GATE=1' "$PROBE_OUTPUT" >/dev/null
+  grep -F 'ELISA_DIAGNOSTIC_FORMAT=human' "$PROBE_OUTPUT" >/dev/null
   if grep -F 'ELISAPKG_SECRET=should_not_cross' "$PROBE_OUTPUT" >/dev/null 2>&1; then
     echo "compiler child inherited a parent secret" >&2
     exit 1
