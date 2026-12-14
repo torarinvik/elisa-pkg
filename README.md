@@ -318,7 +318,9 @@ normal exit returns the program's status.
 - **Sandbox unavailable:** Project builds run only inside the build sandbox: Seatbelt on macOS, Landlock on Linux, low integrity on Windows. On macOS, an installed `sandbox-exec` alone does not prove a profile can run. On Linux, `doctor` reports the Landlock version; a kernel without Landlock, or one booted without it in its `lsm=` list, cannot build projects. On Windows, a build stops if it cannot label its scratch directory or lower the compiler's integrity level.
 - **Windows signature checks fail:** Install OpenSSL under `C:\Program Files\OpenSSL`, or remove other users' write access to `C:\msys64`. See [compatibility](docs/compatibility.md#windows).
 - **Destination already holds a package:** `init` also refuses a directory when a directory above it is writable by other users. A group-writable directory is accepted when its group is your own private group, as under a `umask` of `0002`.
-- **Local install refused:** Check for an existing destination and use a private, trusted prefix. You can choose another absolute directory with `ELISAPKG_INSTALL_PREFIX`. The installer will not replace an existing binary.
+- **Local install refused:** The installer never replaces an existing binary. To reinstall a package, run `elisapkg uninstall --local NAME` first. Otherwise use a private, trusted prefix; you can choose another absolute directory with `ELISAPKG_INSTALL_PREFIX`.
+- **Installed program not found:** `install` warns when the prefix's `bin` directory, `~/.elisapkg/bin` by default, is not on `PATH`. Add it to `PATH` in your shell's startup file.
+- **Files in the project changed during the build:** Every file in the project is a build input, so a build that writes its log inside the project, as in `elisapkg build > build.log`, changes its own inputs and is not published. Write logs outside the project.
 
 ## How it works
 

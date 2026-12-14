@@ -10,6 +10,7 @@ include "../package/package_identity.elisa"
 include "../platform.elisa"
 include "../project/files.elisa"
 include "../text/bytes.elisa"
+include "../toolchain.elisa"
 include "./output.elisa"
 include "./messages/problems.elisa"
 
@@ -63,6 +64,7 @@ module LocalInstallCommand:
                         CliStatus::operation_failed
                     else:
                         report_installed("already installed ", name, paths.destination)
+                        warn_unless_on_path(paths.binary_directory)
                         CliStatus::success
                 else:
                     publish_new(lock_file_descriptor, prefix, name, version, artifact_bytes, digest, paths)
@@ -132,6 +134,66 @@ module LocalInstallCommand:
                 CliOutput::write_bytes(1, destination)
                 CliOutput::write_ok("\n")
 
+        # Whether the package's binary or receipt already exists, after
+        # saying why that stops the installation. A package installs once;
+        # replacing it is an explicit uninstall.
+        def install_occupied(name: darray[u8]&, paths: InstallPaths&) -> bool can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global.Read:
+                receipt_path: mutable darray[u8] = fresh_copy(paths.receipt)
+                destination: mutable darray[u8] = fresh_copy(paths.destination)
+                if ProjectFiles::path_occupied(&receipt_path):
+                    report_already_installed(name, paths.destination)
+                    true
+                elif ProjectFiles::path_occupied(&destination):
+                    CliOutput::write_error("error: ")
+                    CliOutput::write_bytes(2, paths.destination)
+                    CliOutput::write_error(" already exists and elisapkg did not install it; refusing to overwrite\n")
+                    true
+                else:
+                    false
+
+        def report_already_installed(name: darray[u8]&, destination: darray[u8]&) -> void can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global.Read:
+                CliOutput::write_error("error: `")
+                CliOutput::write_bytes(2, name)
+                CliOutput::write_error("` is already installed at ")
+                CliOutput::write_bytes(2, destination)
+                CliOutput::write_error("\n\n  to replace it, run\n    elisapkg uninstall --local ")
+                CliOutput::write_bytes(2, name)
+                CliOutput::write_error("\n  and install again\n")
+
+        # The shell finds an installed binary only through PATH, so say so
+        # when the install directory is not on it, as Cargo does.
+        def warn_unless_on_path(binary_directory: darray[u8]&) -> void can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global.Read:
+                on_path: bool =
+                    search_path: mutable darray[u8] = []
+                    if Platform::environment_variable("PATH") is configured:
+                        ByteText::append_bounded_text(&search_path, configured.cast[cstr])
+                    path_lists_directory(search_path, binary_directory)
+                if not on_path:
+                    CliOutput::write_error("warning: ")
+                    CliOutput::write_bytes(2, binary_directory)
+                    CliOutput::write_error(" is not on your PATH, so your shell will not find installed programs\n  add it to PATH in your shell's startup file\n")
+
+        # Whether one entry of `search_path` is `directory`, with or without
+        # a trailing separator.
+        def path_lists_directory(search_path: darray[u8]&, directory: darray[u8]&) -> bool:
+            while start <= search_path.count |start: usize = 0.usize(), found: bool = false| -> found:
+                end: usize = entry_end(search_path, start)
+                found <-
+                    trimmed_end: usize = end - 1.usize() if end > start + 1.usize() and (search_path[end - 1.usize()] == 47 or search_path[end - 1.usize()] == 92) else end
+                    trimmed_end - start == directory.count and ByteText::range_equals(search_path, start, trimmed_end, directory)
+                break found if found
+                start <- end + 1.usize()
+
+        # The index of the separator that ends the PATH entry at `start`, or
+        # the length of `search_path`.
+        def entry_end(search_path: darray[u8]&, start: usize) -> usize:
+            while position < search_path.count |position: usize = start| -> position:
+                break position if search_path[position] == Toolchain::path_list_separator
+                position <- position + 1.usize()
+
         def report_uninstalled(name: darray[u8]&) -> void can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             can Global.Read:
                 CliOutput::write_ok("uninstalled ")
@@ -150,11 +212,7 @@ module LocalInstallCommand:
         # Every step after the journal is recoverable from it.
         def publish_new(lock_file_descriptor: i64, prefix: darray[u8]&, name: darray[u8]&, version: darray[u8]&, artifact_bytes: darray[u8]&, digest: darray[u8]&, paths: InstallPaths&) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             can Global.Read:
-                region occupied_scope:
-                    destination: mutable darray[u8] = fresh_copy(paths.destination)
-                    receipt_path: mutable darray[u8] = fresh_copy(paths.receipt)
-                    if ProjectFiles::path_occupied(&destination) or ProjectFiles::path_occupied(&receipt_path):
-                        return finish_error(lock_file_descriptor, "error: install destination or receipt already exists; refusing to overwrite\n")
+                return finish_error(lock_file_descriptor, "") if install_occupied(name, paths)
                 transaction_path: darray[u8] = InstallTransaction::local_install_transaction_path(prefix)
                 region transaction_scope:
                     transaction: mutable darray[u8] = []
@@ -188,6 +246,7 @@ module LocalInstallCommand:
                     CliStatus::operation_failed
                 else:
                     report_installed("installed ", name, paths.destination)
+                    warn_unless_on_path(paths.binary_directory)
                     CliStatus::success
 
         def uninstall_local(name: darray[u8]&) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:

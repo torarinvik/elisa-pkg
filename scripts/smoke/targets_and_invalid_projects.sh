@@ -13,15 +13,15 @@ mkdir -p "$LIB_CASE"
   test -f .elisapkg/build/app.o
   test ! -e .elisapkg/build/app
   "$BIN" build 2>&1 >/dev/null | grep -F '(cached)' >/dev/null
-  if "$BIN" run -- >/dev/null 2>"$LIB_CASE/run.err"; then
+  if "$BIN" run -- >/dev/null 2>"$TEST_TMP/library-run.err"; then
     echo "library target was executed as a binary" >&2
     exit 1
   else
     test "$?" -eq 6
   fi
   # The refusal says what is missing and how a library is used instead.
-  grep -F 'error: elisapkg.json declares no bin target' "$LIB_CASE/run.err" >/dev/null
-  grep -F 'elisapkg add NAME --path PATH' "$LIB_CASE/run.err" >/dev/null
+  grep -F 'error: elisapkg.json declares no bin target' "$TEST_TMP/library-run.err" >/dev/null
+  grep -F 'elisapkg add NAME --path PATH' "$TEST_TMP/library-run.err" >/dev/null
   if ELISAPKG_INSTALL_PREFIX="$LIB_PREFIX" "$BIN" install --local >/dev/null 2>&1; then
     echo "library target was installed as a binary" >&2
     exit 1
