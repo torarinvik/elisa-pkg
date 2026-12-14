@@ -15,7 +15,7 @@ module InitCommand:
         # `command` is the one that was given.
         def run(command: cstr, argument_count: i64, slots: cstr&&) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             can Global.Read:
-                request: mutable Request = Request{root: [46], library: false, name: [], path_given: false}
+                request: mutable Request = Request{root: [46], library: false, kind_given: false, adopted: false, name: [], path_given: false}
                 if read_arguments(command, argument_count, slots, &request) is early_status:
                     return early_status
                 return CliProblem::invalid_arguments(command, "PATH must be at most 4096 bytes") if request.root.count > 4096.usize()
@@ -24,6 +24,8 @@ module InitCommand:
                     return destination_exists(request.root) if ProjectFiles::path_occupied(request.root)
                 request.name <- directory_name(request.root) if request.name.count == 0.usize()
                 return unusable_name(request.name) if not PackageIdentity::valid_name(request.name)
+                # As `cargo init` does, a directory with only src/lib.elisa becomes a library.
+                request.library <- true if not request.kind_given and entry_state(request.root, "lib.elisa") == EntryState.Present and entry_state(request.root, "main.elisa") == EntryState.Missing
                 scaffold(request)
 
     private:
@@ -32,6 +34,10 @@ module InitCommand:
         struct Request:
             root: mutable darray[u8]
             library: mutable bool
+            # Whether --bin or --lib chose the kind.
+            kind_given: mutable bool
+            # Whether the entry file already existed and is kept as it is.
+            adopted: mutable bool
             name: mutable darray[u8]
             # Whether PATH was given rather than taken to be `.`.
             path_given: mutable bool
@@ -46,6 +52,7 @@ module InitCommand:
                     if Platform::c_string_equal(argument, "--lib") or Platform::c_string_equal(argument, "--bin"):
                         return conflicting_kinds(command) if kind_seen and request.library != Platform::c_string_equal(argument, "--lib")
                         request.library <- Platform::c_string_equal(argument, "--lib")
+                        request.kind_given <- true
                         kind_seen <- true
                     elif Platform::c_string_equal(argument, "--name"):
                         return CliProblem::invalid_arguments(command, "--name takes one package name") if name_seen or index >= argument_count
@@ -102,7 +109,7 @@ module InitCommand:
                 CliOutput::write_error("note: use `elisapkg init PATH` to create a package in an existing directory\n")
                 CliStatus::usage
 
-        def scaffold(request: Request&) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+        def scaffold(request: mutable Request&) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             can Global.Read:
                 manifest_path: darray[u8] = ProjectFiles::path_join(request.root, "elisapkg.json")
                 # Keep init consistent with normal project discovery: an existing
@@ -133,14 +140,34 @@ module InitCommand:
                         CliOutput::write_error("` cannot be checked safely: a directory above it is writable by other users\n")
                 CliStatus::usage
 
-        # Refuse an existing source file before creating any scaffold
+        # What is at a package's entry path: nothing, a regular file init can
+        # adopt, or something it must not touch (a link, a directory, or a
+        # path under a directory other users can write to).
+        enum EntryState:
+            Missing
+            Present
+            Unusable
+
+        def entry_state(root: darray[u8]&, leaf: cstr) -> EntryState can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            size: i64 =
+                path_c: darray[u8] = ProjectFiles::with_null_terminator(ProjectFiles::path_join(ProjectFiles::path_join(root, "src"), leaf))
+                Platform::package_file_size((&path_c[0]).cast[cstr] can Unsafe.PointerCast)
+            EntryState.Missing if size == -2 else EntryState.Present if size >= 0 else EntryState.Unusable
+
+        # Keep an existing entry file, as `cargo init` does, and refuse
+        # anything else at its path before creating any scaffold
         # directories, so a failed init leaves the destination untouched.
-        def create_scaffold(request: Request&, manifest_path: darray[u8]&) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+        def create_scaffold(request: mutable Request&, manifest_path: darray[u8]&) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             can Global.Read:
                 source: darray[u8] = ProjectFiles::path_join(request.root, "src")
                 entry_path: darray[u8] = ProjectFiles::path_join(source, "lib.elisa" if request.library else "main.elisa")
-                if ProjectFiles::path_occupied(entry_path):
-                    occupied(entry_path, "move it aside, or create the package in another directory")
+                state: EntryState = entry_state(request.root, "lib.elisa" if request.library else "main.elisa")
+                request.adopted <- state == EntryState.Present
+                if state == EntryState.Unusable:
+                    CliOutput::write_error("error: init cannot use `")
+                    CliOutput::write_bytes(2, entry_path)
+                    CliOutput::write_error("`: it is not a regular file, or a directory above it is writable by other users\nnote: init keeps an existing entry file only when it is a regular file you own\n")
+                    CliStatus::usage
                 elif not ProjectFiles::make_directory(request.root) or not ProjectFiles::make_directory(source):
                     CliOutput::write_error("error: could not create the package directories; check that the destination's parent exists and only you can write to it\n")
                     CliStatus::source_failed
@@ -154,9 +181,9 @@ module InitCommand:
             can Global.Read:
                 manifest: darray[u8] = ManifestEdits::initial_document(request.library, request.name)
                 entry: darray[u8] = library_entry(request.name) if request.library else ByteText::with_text([], binary_entry)
-                if ProjectFiles::path_occupied(entry_path):
+                if not request.adopted and ProjectFiles::path_occupied(entry_path):
                     occupied(entry_path, "move it aside, or create the package in another directory")
-                elif ProjectFiles::publish_file_exclusively(manifest_path, manifest) != 0 or ProjectFiles::publish_file_exclusively(entry_path, entry) != 0:
+                elif ProjectFiles::publish_file_exclusively(manifest_path, manifest) != 0 or (not request.adopted and ProjectFiles::publish_file_exclusively(entry_path, entry) != 0):
                     CliOutput::write_error("error: could not write elisapkg.json and the source file under src/\n")
                     CliStatus::source_failed
                 else:
@@ -192,5 +219,5 @@ module InitCommand:
                 CliOutput::write_bytes(1, request.name)
                 CliOutput::write_ok("` in ")
                 CliOutput::write_bytes(1, request.root)
-                CliOutput::write_ok("\n")
+                CliOutput::write_ok(", keeping the existing src/lib.elisa\n" if request.library and request.adopted else ", keeping the existing src/main.elisa\n" if request.adopted else "\n")
                 CliStatus::success

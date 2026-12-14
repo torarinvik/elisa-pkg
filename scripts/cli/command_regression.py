@@ -317,13 +317,27 @@ with tempfile.TemporaryDirectory(prefix='cli-review-', dir=ROOT / 'build') as di
                            timeout=120, check=False)
     assert again.returncode == 2, again
     assert 'elisapkg.json` already exists; this directory already holds a package' in again.stderr, again
+    # As `cargo init` does, init keeps an existing entry file, and a
+    # directory with only src/lib.elisa becomes a library.
     (work / 'adopted/src').mkdir(parents=True)
     (work / 'adopted/src/main.elisa').write_text('kept\n')
-    blocked = subprocess.run([BIN, 'init', work / 'adopted'], capture_output=True, text=True,
-                             timeout=120, check=False)
-    assert blocked.returncode == 2 and 'main.elisa` already exists' in blocked.stderr, blocked
+    adopted = subprocess.run([BIN, 'init', work / 'adopted'], capture_output=True, text=True,
+                             timeout=120, check=True)
+    assert 'keeping the existing src/main.elisa' in adopted.stdout, adopted
     assert (work / 'adopted/src/main.elisa').read_text() == 'kept\n'
-    assert not (work / 'adopted/elisapkg.json').exists()
+    assert json.loads((work / 'adopted/elisapkg.json').read_text())['targets'][0]['kind'] == 'bin'
+    (work / 'shapes/src').mkdir(parents=True)
+    (work / 'shapes/src/lib.elisa').write_text('kept\n')
+    run([BIN, 'init', work / 'shapes'], stdout=subprocess.DEVNULL)
+    assert json.loads((work / 'shapes/elisapkg.json').read_text())['targets'][0]['kind'] == 'lib'
+    assert not (work / 'shapes/src/main.elisa').exists()
+    # A link at the entry path is never followed or replaced.
+    (work / 'linked/src').mkdir(parents=True)
+    (work / 'linked/src/main.elisa').symlink_to(work / 'adopted/src/main.elisa')
+    linked = subprocess.run([BIN, 'init', work / 'linked'], capture_output=True, text=True,
+                            timeout=120, check=False)
+    assert linked.returncode == 2 and 'is not a regular file' in linked.stderr, linked
+    assert not (work / 'linked/elisapkg.json').exists()
 
     # `run` keeps standard output for the program: progress messages such
     # as `built ...` go to standard error, as Cargo's do.
