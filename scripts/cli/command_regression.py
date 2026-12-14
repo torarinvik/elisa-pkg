@@ -96,6 +96,7 @@ with tempfile.TemporaryDirectory(prefix='cli-review-', dir=ROOT / 'build') as di
     assert result.returncode == 3, result
     result = subprocess.run([BIN, 'test'], cwd=project, capture_output=True, text=True, timeout=120, check=False)
     assert result.returncode == 0 and result.stdout == 'no test targets in elisapkg.json; nothing to run\n', result
+    assert '"kind": "test"' in result.stderr, result
     lock = project / 'elisapkg.lock'
     before = lock.stat()
     run([BIN, 'resolve', '--frozen'], cwd=project, stdout=subprocess.DEVNULL)
@@ -278,6 +279,13 @@ with tempfile.TemporaryDirectory(prefix='cli-review-', dir=ROOT / 'build') as di
     assert created.stdout == f"created library package `fresh` in {work / 'fresh'}\n", created
     assert json.loads((work / 'fresh/elisapkg.json').read_text())['targets'] == [
         {'name': 'fresh', 'kind': 'lib', 'entry': 'src/lib.elisa'}]
+    # Like `cargo new`, no license or description is chosen for the user,
+    # and `publish --dry-run` warns that they are missing.
+    assert 'license' not in (work / 'fresh/elisapkg.json').read_text()
+    run([BIN, 'resolve'], cwd=work / 'fresh', stdout=subprocess.DEVNULL)
+    preview = subprocess.run([BIN, 'publish', '--dry-run'], cwd=work / 'fresh', capture_output=True,
+                             text=True, timeout=300, check=True)
+    assert 'warning: manifest has no description, license\n' in preview.stderr, preview
     # A library is a module named after the package, with no `main`.
     assert (work / 'fresh/src/lib.elisa').read_text().startswith('module Fresh:\n    public:\n')
     assert not (work / 'fresh/src/main.elisa').exists()

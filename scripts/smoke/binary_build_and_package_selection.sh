@@ -151,7 +151,7 @@ PY
   fi
   mv elisapkg.lock.good elisapkg.lock
   cp elisapkg.json elisapkg.root.good
-  sed 's/An Elisa application/Changed description/' elisapkg.root.good > elisapkg.json
+  sed 's/"elisa":/"description": "Changed description", "elisa":/' elisapkg.root.good > elisapkg.json
   if "$BIN" resolve --frozen >/dev/null 2>&1; then
     echo "frozen mode accepted a changed root manifest" >&2
     exit 1

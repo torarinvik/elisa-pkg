@@ -183,7 +183,7 @@ cd hello
 ```
 
 - `src/main.elisa` is the starter program. `"$ELISAPKG" run` builds it and prints `Hello, world!` through the standard library's `print`, which its first line, `include "std:elisacore_runtime.elisa"`, brings in.
-- `elisapkg.json` is the **manifest**. It describes the package, targets, and dependencies you want.
+- `elisapkg.json` is the **manifest**. It describes the package, targets, and dependencies you want. Add a `description` and a `license` under `package` before you publish; `package` and `publish --dry-run` warn when they are missing.
 - `elisapkg.lock` is the **lockfile**. It records the resolved inputs. Commit it alongside the manifest. After an intentional input change, run `resolve` and review the lockfile diff.
 - `.elisapkg/` holds generated state and artifacts. `new` and `init` write a `.gitignore` that excludes it, unless the directory already has one.
 

@@ -2,6 +2,7 @@
 # validate a release without publishing it.
 include "../../archive.elisa"
 include "../../integrity.elisa"
+include "../../json.elisa"
 include "../../package/assembly.elisa"
 include "../../package/model.elisa"
 include "../../package/targets.elisa"
@@ -48,7 +49,9 @@ module PackageCommand:
                 if not ProjectContext::manifest_exists():
                     return report_missing_manifest()
                 raw: mutable darray[u8] = []
-                CliStatus::usage if not ProjectFiles::read_project_document("elisapkg.json", &raw) else validate_release(start, options, raw)
+                return CliStatus::usage if not ProjectFiles::read_project_document("elisapkg.json", &raw)
+                report_missing_metadata(raw)
+                validate_release(start, options, raw)
 
         # Refuse publication until signing and authenticated transport exist.
         def publish() -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
@@ -59,8 +62,26 @@ module PackageCommand:
     private:
         def report_missing_manifest() -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             can Global.Read:
-                CliOutput::write_error("error: could not find elisapkg.json in the current directory\n")
+                CliOutput::write_error("error: could not find elisapkg.json in the current directory or any parent directory\n")
                 CliStatus::usage
+
+        # Warn, as `cargo publish` does, when the manifest leaves out the
+        # description or license that a registry shows for the package.
+        def report_missing_metadata(raw: darray[u8]&) -> void can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global.Read:
+                missing: darray[u8] =
+                    description_missing: bool = package_field_missing(raw, "description")
+                    license_missing: bool = package_field_missing(raw, "license")
+                    ByteText::with_text([], "description, license") if description_missing and license_missing else ByteText::with_text([], "description") if description_missing else ByteText::with_text([], "license") if license_missing else []
+                if missing.count > 0.usize():
+                    CliOutput::write_error("warning: manifest has no ")
+                    CliOutput::write_bytes(2, missing)
+                    CliOutput::write_error("\n  a registry shows these to people choosing a package; add them under \"package\" in elisapkg.json (see docs/manifest.md)\n")
+
+        # Whether the manifest's "package" object lacks `field`.
+        def package_field_missing(raw: darray[u8]&, field: cstr) -> bool:
+            package_start: usize = Json::root_value_offset(raw, "package")
+            not Json::object_has_key(raw, package_start, Json::object_end(raw, package_start), field)
 
         # Release archives carry no test-only dependencies yet (decision D-019).
         def report_development_dependencies() -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
@@ -96,6 +117,7 @@ module PackageCommand:
         # write the package archive and its metadata.
         def write_package(start: darray[u8]&, raw: darray[u8]&, entry: darray[u8]&, package_name: darray[u8]&, package_version: darray[u8]&) -> CliStatus::ExitStatus can[Global{Read,Write}, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             can Global{Read,Write}:
+                report_missing_metadata(raw)
                 if not ReleaseMetadata::optional_object_empty(raw, "dev-dependencies"):
                     return report_development_dependencies()
                 return CliStatus::resolution_failed if ResolutionCommand::resolve(start, frozen_lock_options(), false, false) != CliStatus::success
