@@ -84,7 +84,7 @@ using whatever compiler happens to be installed on the runner:
 
 | Input | Pinned identity |
 | --- | --- |
-| Elisa compiler | `a0fe756c11064d88d1f7f402ef9b1e38866d9f09` |
+| Elisa compiler | `7ff636754f255bb3ec69e0b01b1baa99991a4e1e` |
 | Elisa core / stage0 | `ffb9ba3661e4aa734cd780089b8d5cc036379522` |
 | Go | Newest stable release at run time (not pinned); the exact version is recorded in the build manifest |
 | LLVM | `23.1.7`, the version of Homebrew's `llvm` formula on the runner, checked after installation |
