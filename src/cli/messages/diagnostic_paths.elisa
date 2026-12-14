@@ -3,6 +3,10 @@
 # directory the person knows: nothing for the project's own files, so
 # `src/main.elisa:2:5` reads as it does in the project, and a dependency's own
 # directory for its files.
+#
+# After a successful compile, lines about files outside the project and its
+# dependencies, such as the Elisa standard library, are left out, as Cargo
+# leaves out warnings from code you do not edit. A note counts them.
 include "../../platform.elisa"
 include "../../text/bytes.elisa"
 include "../output.elisa"
@@ -16,7 +20,9 @@ module DiagnosticPaths:
         # `snapshot_roots` and `display_roots` are parallel lists of
         # NUL-terminated paths; an empty display root stands for the project.
         # When the log cannot be read whole, `descriptor` is forwarded as it is.
-        def forward(path: cstr, descriptor: i64, target: i64, snapshot_roots: darray[u8]&, display_roots: darray[u8]&) -> bool can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+        # With `hide_foreign`, lines about files outside the project and its
+        # dependencies are left out and a note on standard error counts them.
+        def forward(path: cstr, descriptor: i64, target: i64, snapshot_roots: darray[u8]&, display_roots: darray[u8]&, hide_foreign: bool) -> bool can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             can Global.Read:
                 log: mutable darray[u8] = []
                 loaded: bool =
@@ -24,10 +30,35 @@ module DiagnosticPaths:
                     ByteText::append_bounded_text(&path_bytes, path)
                     Platform::read_bounded_file(path_bytes, maximum_rewritten_bytes, &log)
                 if loaded:
-                    CliOutput::write_bytes(target, rewritten(log, snapshot_roots, display_roots))
+                    _ =
+                        shown: darray[u8] = rewritten(log, snapshot_roots, display_roots)
+                        if hide_foreign:
+                            kept: Kept = without_foreign_lines(shown, display_roots)
+                            CliOutput::write_bytes(target, kept.text)
+                            report_hidden(kept.hidden)
+                        else:
+                            CliOutput::write_bytes(target, shown)
                     true
                 else:
                     CliOutput::forward_descriptor(descriptor, target)
+
+        # What is left of a log after foreign lines are taken out.
+        struct Kept:
+            text: darray[u8]
+            hidden: u64
+
+        # `text` without the lines that start with an absolute path outside
+        # every display root. The project's own files are shown relative to
+        # it and a dependency's under its display root, so only files the
+        # person does not edit start with another absolute path.
+        def without_foreign_lines(text: darray[u8]&, display_roots: darray[u8]&) -> Kept can[Memory.Allocate, Abort.Panic]:
+            while start < text.count |kept: mutable darray[u8] = [], hidden: u64 = 0.u64(), start: usize = 0.usize()| -> Kept{text: kept, hidden: hidden}:
+                end: usize = line_end(text, start)
+                if foreign_line(text, start, display_roots):
+                    hidden <- hidden + 1.u64()
+                else:
+                    kept <- ByteText::with_range(kept, text, start, end)
+                start <- end
 
         # `text` with every snapshot root that is followed by a path separator
         # replaced by its display root.
@@ -48,6 +79,39 @@ module DiagnosticPaths:
                     cursor <- cursor + root_length + (1.usize() if display.count == 0.usize() else 0.usize())
 
     private:
+        # The index just past the line that starts at `start`, newline included.
+        def line_end(text: darray[u8]&, start: usize) -> usize:
+            while position < text.count |position: usize = start| -> position:
+                break position + 1.usize() if text[position] == 10
+                position <- position + 1.usize()
+
+        # Whether the line at `start` names an absolute path, on Unix or
+        # Windows, that lies under no display root.
+        def foreign_line(text: darray[u8]&, start: usize, display_roots: darray[u8]&) -> bool can[Memory.Allocate, Abort.Panic]:
+            unix_absolute: bool = start < text.count and text[start] == 47
+            windows_absolute: bool = start + 2.usize() < text.count and text[start + 1.usize()] == 58 and (text[start + 2.usize()] == 92 or text[start + 2.usize()] == 47)
+            (unix_absolute or windows_absolute) and not under_display_root(text, start, display_roots)
+
+        def under_display_root(text: darray[u8]&, start: usize, display_roots: darray[u8]&) -> bool can[Memory.Allocate, Abort.Panic]:
+            for index in 0..<entry_count(display_roots) |found: bool = false| -> found:
+                found <-
+                    root: darray[u8] = list_entry(display_roots, index)
+                    found or (root.count > 0.usize() and start + root.count <= text.count and ByteText::range_equals(text, start, start + root.count, root))
+
+        # Tell the person how many lines were left out and how to see them.
+        def report_hidden(hidden: u64) -> void can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global.Read:
+                if hidden > 0.u64():
+                    CliOutput::write_error("note: hid ")
+                    _ =
+                        digits: darray[u8] =
+                            count: mutable darray[u8] = []
+                            ByteText::append_decimal(&count, hidden)
+                            count
+                        CliOutput::write_bytes(2, digits)
+                    CliOutput::write_error(" compiler message" if hidden == 1.u64() else " compiler messages")
+                    CliOutput::write_error(" about the Elisa standard library and other code outside this project; `--verbose` shows them\n")
+
         # The index of the snapshot root that starts at `cursor` and is
         # followed by `/` or `\`, or -1.
         def matching_root(text: darray[u8]&, cursor: usize, snapshot_roots: darray[u8]&) -> i64 can[Memory.Allocate, Abort.Panic]:

@@ -319,6 +319,16 @@ with tempfile.TemporaryDirectory(prefix='cli-review-', dir=ROOT / 'build') as di
                              text=True, timeout=300, check=True)
     assert greeted.stdout == 'Hello, world!\n', greeted
     assert 'built .elisapkg/build/hello-world' in greeted.stderr, greeted
+    # A successful `check` leaves out compiler messages about the standard
+    # library, which the person does not edit, and says how many it hid;
+    # `--verbose` shows them. This holds only while the compiler emits any.
+    verbose_check = subprocess.run([BIN, 'check', '--verbose'], cwd=work / 'hello-world',
+                                   capture_output=True, text=True, timeout=300, check=True)
+    if '/elisacore_std/' in verbose_check.stdout + verbose_check.stderr:
+        quiet_check = subprocess.run([BIN, 'check'], cwd=work / 'hello-world',
+                                     capture_output=True, text=True, timeout=300, check=True)
+        assert '/elisacore_std/' not in quiet_check.stdout + quiet_check.stderr, quiet_check
+        assert 'note: hid ' in quiet_check.stderr and '`--verbose` shows them' in quiet_check.stderr, quiet_check
     # Project commands find the manifest in a parent directory, and `run`
     # starts the program in the directory elisapkg was started in.
     nested = work / 'hello-world/src/nested'
