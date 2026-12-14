@@ -243,7 +243,7 @@ PY
   test ! -e "$SYMLINK_TARGET/nested-prefix"
   # The shell finds installed programs only through PATH, so install warns
   # when the prefix's bin directory is not on it, and only then.
-  ELISAPKG_INSTALL_PREFIX="$PREFIX" PATH="/usr/bin:/bin:$PATH" "$BIN" install --local >/dev/null 2>"$CASE/install.err"
+  ELISAPKG_INSTALL_PREFIX="$PREFIX" "$BIN" install --local >/dev/null 2>"$CASE/install.err"
   grep -F "$PREFIX/bin is not on your PATH" "$CASE/install.err" >/dev/null
   test -x "$PREFIX/bin/app"
   ELISAPKG_INSTALL_PREFIX="$PREFIX" "$PREFIX/bin/app"
