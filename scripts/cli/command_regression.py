@@ -312,6 +312,18 @@ with tempfile.TemporaryDirectory(prefix='cli-review-', dir=ROOT / 'build') as di
                                  timeout=120, check=False)
         assert refused.returncode == 2 and 'error:' in refused.stderr, (arguments, refused)
     assert not (work / 'Bad_Name').exists() and not (work / 'other').exists()
+    # Running init again names the file that is in the way and writes nothing.
+    again = subprocess.run([BIN, 'init'], cwd=work / 'here', capture_output=True, text=True,
+                           timeout=120, check=False)
+    assert again.returncode == 2, again
+    assert 'elisapkg.json` already exists; this directory already holds a package' in again.stderr, again
+    (work / 'adopted/src').mkdir(parents=True)
+    (work / 'adopted/src/main.elisa').write_text('kept\n')
+    blocked = subprocess.run([BIN, 'init', work / 'adopted'], capture_output=True, text=True,
+                             timeout=120, check=False)
+    assert blocked.returncode == 2 and 'main.elisa` already exists' in blocked.stderr, blocked
+    assert (work / 'adopted/src/main.elisa').read_text() == 'kept\n'
+    assert not (work / 'adopted/elisapkg.json').exists()
 
     # `run` keeps standard output for the program: progress messages such
     # as `built ...` go to standard error, as Cargo's do.
@@ -320,15 +332,16 @@ with tempfile.TemporaryDirectory(prefix='cli-review-', dir=ROOT / 'build') as di
     assert greeted.stdout == 'Hello, world!\n', greeted
     assert 'built .elisapkg/build/hello-world' in greeted.stderr, greeted
     # A successful `check` leaves out compiler messages about the standard
-    # library, which the person does not edit, and says how many it hid;
-    # `--verbose` shows them. This holds only while the compiler emits any.
+    # library, which the person does not edit, without a word, as Cargo does
+    # for dependencies; `--verbose` shows them. This holds only while the
+    # compiler emits any.
     verbose_check = subprocess.run([BIN, 'check', '--verbose'], cwd=work / 'hello-world',
                                    capture_output=True, text=True, timeout=300, check=True)
     if '/elisacore_std/' in verbose_check.stdout + verbose_check.stderr:
         quiet_check = subprocess.run([BIN, 'check'], cwd=work / 'hello-world',
                                      capture_output=True, text=True, timeout=300, check=True)
         assert '/elisacore_std/' not in quiet_check.stdout + quiet_check.stderr, quiet_check
-        assert 'note: hid ' in quiet_check.stderr and '`--verbose` shows them' in quiet_check.stderr, quiet_check
+        assert 'note:' not in quiet_check.stderr, quiet_check
     # Project commands find the manifest in a parent directory, and `run`
     # starts the program in the directory elisapkg was started in.
     nested = work / 'hello-world/src/nested'

@@ -59,6 +59,15 @@ EOF
   test ! -e .elisapkg/build/app
   "$BIN" build --lib util >/dev/null
   test -f .elisapkg/build/util.o
+  # A misspelled target name is a usage error that lists the real names.
+  if "$BIN" run --bin tol >/dev/null 2>"$TEST_TMP/unknown-target.err"; then
+    echo "run accepted an unknown target name" >&2
+    exit 1
+  else
+    test "$?" -eq 2
+  fi
+  grep -F 'error: elisapkg.json has no bin target named `tol`' "$TEST_TMP/unknown-target.err" >/dev/null
+  grep -F 'note: its bin targets are: app, tool' "$TEST_TMP/unknown-target.err" >/dev/null
   "$BIN" test --test checks >/dev/null
   test -x .elisapkg/build/checks
   # Without --test, every test target runs, a failure does not stop the
@@ -101,7 +110,7 @@ EOF
     echo "unknown named target was accepted" >&2
     exit 1
   else
-    test "$?" -eq 6
+    test "$?" -eq 2
   fi
 )
 
