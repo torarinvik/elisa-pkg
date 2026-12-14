@@ -358,7 +358,10 @@ application-run filesystem or network isolation.
 
 Every package build additionally sets `ELISA_STAGE1_SEMANTIC_GATE=1` in the
 controlled child environment. A semantic diagnostic therefore stops the build
-before an artifact can be reported as successful.
+before an artifact can be reported as successful. It also sets
+`ELISA_DIAGNOSTIC_FORMAT=human`, which asks the compiler to label each
+diagnostic `error:` or `warning:` and show the source line it points at; a
+compiler that predates that format ignores it.
 
 Local installation uses a persistent regular lock file and an exclusive
 nonblocking kernel `flock` shared by install and uninstall. The lock inode is
