@@ -39,8 +39,11 @@ elisapkg does not do yet.
 | Shell completions | `rustup completions` | `pip completion` | `elisapkg completions bash\|zsh\|fish` |
 
 Shared options work as in Cargo: `--manifest-path`, `--locked`, `--offline`,
-`--frozen`, `--quiet`, `--verbose`, `--color` and `--workspace`. Misspelled
-commands and options get a "did you mean" suggestion. As with Cargo, commands
+`--frozen`, `--quiet`, `--verbose`, `--color` and `--workspace`. The short
+forms `-q`, `-v` and `-r` (for `--release`) work too, and `--quiet`,
+`--verbose` and `--color` may come before the command, as in
+`elisapkg -q build`. Misspelled commands and options get a "did you mean"
+suggestion. As with Cargo, commands
 work from any directory inside a project.
 
 ## Concepts
