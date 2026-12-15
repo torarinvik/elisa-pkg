@@ -101,6 +101,16 @@ def check_help(work, home):
         assert f'unknown command `{spelled}`' in result.stderr, result
         assert f'did you mean `{meant}`?' in result.stderr, result
     assert 'did you mean' not in elisapkg(['frobnicate'], work, home).stderr
+    # Commands known from other tools point to elisapkg's own.
+    for familiar, advice in (('list', 'elisapkg install --list'), ('freeze', 'elisapkg resolve'),
+                             ('rm', 'elisapkg remove NAME'), ('lint', 'elisapkg check'),
+                             ('yank', 'needs a network registry')):
+        result = elisapkg([familiar], work, home)
+        assert result.returncode == 2 and f'unknown command `{familiar}`' in result.stderr, result
+        assert advice in result.stderr and 'did you mean' not in result.stderr, result
+    for command in ('toolchain', 'agent'):
+        result = elisapkg([command, 'link'], work, home)
+        assert result.returncode == 2 and f'Usage: elisapkg {command} ' in result.stderr, result
     rejected = elisapkg(['build', '--nope'], work / 'app', home)
     assert 'unexpected argument `--nope` for `elisapkg build`' in rejected.stderr, rejected
     assert 'Usage: elisapkg build' in rejected.stderr, rejected
