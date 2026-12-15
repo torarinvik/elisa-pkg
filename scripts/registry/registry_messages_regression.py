@@ -74,11 +74,21 @@ def main() -> None:
         check(fixture, app, ["add", "base", "--version", "^9.0.0"], 3,
               "no registry release of `base` satisfies ^9.0.0\n", "elisapkg info base")
         # `middle` already recorded `base` 2.0.0 in the trust state they share.
-        check(fixture, app, ["add", "base", "--version", "^1.0.0"], 0)
+        # `NAME@RANGE` is short for `NAME --version RANGE`.
+        check(fixture, app, ["add", "base@^9.0.0"], 3, "no registry release of `base` satisfies ^9.0.0\n")
+        check(fixture, app, ["add", "base@one"], 2, "`one` is not a stable version range")
+        check(fixture, app, ["add", "base@"], 2, "is not a")
+        check(fixture, app, ["add", "base@^1.0.0", "--version", "^1.0.0"], 2, "is not a")
+        check(fixture, app, ["add", "base@^1.0.0"], 0, "added registry dependency base with requirement ^1.0.0")
         check(fixture, app, ["fetch"], 0, "base 1.1.0")
         check(fixture, work / "middle", ["fetch"], 0, "base 2.0.0")
         check(fixture, app, ["outdated"], 0, "base 1.1.0 -> 2.0.0", "your version requirements allow")
         check(fixture, app, ["add", "middle"], 3, "no registry release of `base` satisfies both ^1.0.0 and ^2.0.0\n")
+        # A registry directory that does not exist is named.
+        missing = str(work / "no-registry")
+        fixture.environment["ELISAPKG_REGISTRY_DIR"] = missing
+        check(fixture, app, ["info", "base"], 5, f"ELISAPKG_REGISTRY_DIR is set to {missing}, which is not a directory")
+        check(fixture, app, ["search", "base"], 3, f"ELISAPKG_REGISTRY_DIR is set to {missing}, which is not a directory")
     print("registry messages regression passed")
 
 
