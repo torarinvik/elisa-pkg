@@ -55,6 +55,7 @@ orchestration short and delegates each phase to a focused module:
 | `BuildInputs`, `BuildSources` | Resolves the lock without contacting a registry, verifies a registry lock's cached evidence offline, fingerprints the inputs bound to a build receipt, and prepares the private source tree |
 | `BuildToolchainSetup` | Selects the compiler from `ELISAPKG_COMPILER` or the default toolchain, and fingerprints every component |
 | `BuildWorkspace` | Owns the private scratch files of one build and removes them on every path |
+| `BuildLeftovers` | Removes the private files of builds that were interrupted, unless a build is running |
 | `BuildExecution`, `CompilerProcess` | Runs the sandboxed compiler and verifies and publishes its output |
 | `DiagnosticPaths` (`src/cli/messages/`) | Shows the compiler's messages with each private source snapshot replaced by the directory it was copied from: project files relative to the project, dependency files at their own path |
 | `FetchCommand`, `FetchRelease`, `FetchOffline` | Fetches registry releases online, or verifies a registry lock against the authenticated offline cache; builds run the same offline verification quietly |

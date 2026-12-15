@@ -1,0 +1,77 @@
+# Remove what interrupted builds left behind.
+#
+# A build copies its sources into `.source-snapshots-XXXXXX` and gives the
+# compiler a `.sandbox-XXXXXX` directory, both next to the built programs. It
+# removes them when it ends, unless it is stopped first, for example with
+# Ctrl-C. Every build holds a shared lock while it runs, so whoever gets the
+# lock for itself knows that the directories it finds belong to nobody.
+include "../platform.elisa"
+include "../project/files.elisa"
+include "../text/bytes.elisa"
+
+module BuildLeftovers:
+    private:
+        const lock_path: cstr = ".elisapkg/build.flock"
+        const build_directory: cstr = ".elisapkg/build"
+        const release_directory: cstr = ".elisapkg/build/release"
+        const snapshots_prefix: cstr = ".source-snapshots-"
+        const sandbox_prefix: cstr = ".sandbox-"
+        const listing_bytes: usize = 65536.usize()
+
+        # The shared lock of this process's latest build. It is released when
+        # the next build begins or the process ends.
+        global mutable build_lock_file_descriptor: i64 = -1
+
+    public:
+        # Announce a build in the current project, after removing what earlier
+        # ones left. A build does not depend on either, so failures are ignored.
+        def begin_build() -> void can[Global{Read,Write}, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global{Read,Write}:
+                if build_lock_file_descriptor >= 0:
+                    _ = Platform::close_file_descriptor(build_lock_file_descriptor)
+                remove_abandoned()
+                build_lock_file_descriptor <- Platform::acquire_shared_build_lock(lock_path)
+
+        # Remove the directories of interrupted builds, unless a build runs.
+        def remove_abandoned() -> void can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            lock: i64 = Platform::try_exclusive_build_lock(lock_path)
+            if lock >= 0:
+                remove_below(build_directory)
+                remove_below(release_directory)
+                _ = Platform::close_file_descriptor(lock)
+
+    private:
+        def remove_below(directory: cstr) -> void can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            root: mutable darray[u8] = []
+            if ProjectFiles::canonical_existing_path(ByteText::with_text([], directory), &root):
+                for name in entry_names(root):
+                    if ByteText::starts_with_text(name, snapshots_prefix):
+                        # Each package was copied into a directory of its own.
+                        container: darray[u8] = ProjectFiles::path_join_bytes(root, name)
+                        for copied in entry_names(container):
+                            remove_tree(ProjectFiles::path_join_bytes(container, copied))
+                        remove_tree(container)
+                    elif ByteText::starts_with_text(name, sandbox_prefix):
+                        remove_tree(ProjectFiles::path_join_bytes(root, name))
+
+        # Remove a private directory of this user and the files in it, without
+        # following links.
+        def remove_tree(path: darray[u8]) -> void can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            terminated: darray[u8] = ProjectFiles::with_null_terminator(path)
+            name: cstr = (&terminated[0]).cast[cstr] can Unsafe.PointerCast
+            if Platform::cleanup_package_snapshot(name) == 0:
+                _ = Platform::remove_directory(name)
+
+        # The names in the directory at `path`, or none when it cannot be read.
+        def entry_names(path: darray[u8]&) -> darray[darray[u8]] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            listing: mutable darray[u8] = []
+            listing <- listing.resize(listing_bytes)
+            used: i64 =
+                terminated: darray[u8] = ProjectFiles::with_null_terminator(path)
+                Platform::list_entry_names(((&terminated[0]).cast[cstr] can Unsafe.PointerCast), ((&listing[0]).cast[mutable u8&] can Unsafe.PointerCast), listing.count)
+            while cursor.i64() < used |names: mutable darray[darray[u8]] = [], cursor: usize = 0.usize()| -> names:
+                finish: usize =
+                    while listing[position] != 0 |position: usize = cursor| -> position:
+                        position <- position + 1.usize()
+                names <- names.push([listing[index] for index in cursor..<finish])
+                cursor <- finish + 1.usize()

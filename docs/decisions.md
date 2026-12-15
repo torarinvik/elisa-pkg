@@ -628,3 +628,18 @@ of the package.
   to see. A `*` is refused, since it would otherwise match nothing.
 
 Fixture: `scripts/cli/ignore_regression.py`.
+
+## D-024: what interrupted builds leave
+
+A build copies its sources into a private directory below `.elisapkg/build` and
+removes it when it ends. Stopping it with Ctrl-C skips that, and each copy can be
+as large as the project. Catching the signal would not cover a crash or a lost
+terminal, so the next build cleans up instead, as `clean` does.
+
+A directory may also belong to a build that is still running. Every build
+therefore holds a shared `flock` on `.elisapkg/build.flock` until its process
+ends, and directories are removed only by a process that gets the lock
+exclusively without waiting. Only the directories' own names are removed, below
+`.elisapkg/build`, and links are not followed. A failure to lock or remove is
+ignored, since a build does not depend on it. Fixture:
+`scripts/cli/interrupted_build_regression.py`.
