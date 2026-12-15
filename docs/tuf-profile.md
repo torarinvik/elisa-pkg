@@ -14,7 +14,8 @@ No command uses any of this yet, and remote operations stay disabled.
 | Canonical signed bytes | Built (`CanonicalJson`) |
 | Key IDs, Ed25519 signatures and role thresholds | Built (`TufSignatures`) |
 | Durable rollback protection for accepted versions | Built (`Registry`) |
-| Root trust and root rotation | Missing |
+| Checking a root, and replacing it with the next version | Built (`TufRoot`) |
+| Saving accepted roots, and refreshing them in order | Missing |
 | Timestamp, snapshot and targets, with expiry and version links | Missing |
 | Package delegations and release targets | Missing |
 | Downloads over HTTPS | Missing |

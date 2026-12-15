@@ -1,0 +1,63 @@
+# Which keys may sign for a TUF role, and whether each key is usable.
+include "../integrity.elisa"
+include "../json.elisa"
+include "../text/bytes.elisa"
+include "../trust.elisa"
+include "../tuf.elisa"
+include "./canonical_json.elisa"
+include "./members.elisa"
+
+module TufRoleKeys:
+    public:
+        const key_identifier_size: usize = 64.usize()
+
+        # Who may sign for a role: key IDs of 64 characters each, and how many
+        # of those keys must sign. Either is empty when the role is malformed.
+        struct RoleKeys:
+            identifiers: darray[u8]
+            threshold: u64
+
+        # The keys of the role object at `role_start`.
+        def of_role(authority: darray[u8]&, role_start: usize) -> RoleKeys can[Memory.Allocate, Abort.Panic]:
+            RoleKeys{identifiers: role_key_identifiers(authority, role_start), threshold: TufMembers::positive_number(authority, role_start, "threshold")}
+
+        # One of the equally long items in `items`.
+        def item(items: darray[u8]&, index: usize, size: usize) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            ByteText::with_range([], items, index * size, (index + 1.usize()) * size)
+
+        # Whether `wanted` is one of the equally long items in `items`.
+        def listed(items: darray[u8]&, wanted: darray[u8]&) -> bool:
+            requires wanted.count > 0.usize()
+            for index in 0..<(items.count / wanted.count) |found: bool = false| -> found:
+                break true if ByteText::range_equals(items, index * wanted.count, (index + 1.usize()) * wanted.count, wanted)
+
+        # Where the key named `identifier` starts, or `missing`.
+        def key_value(authority: darray[u8]&, keys: darray[Json::Entry]&, identifier: darray[u8]&) -> usize:
+            for index in 0..<keys.count |found: usize = TufMembers::missing| -> found:
+                break keys[index].value_start if ByteText::range_equals(authority, keys[index].name_start, keys[index].name_end, identifier)
+
+        # A key is usable when it is an Ed25519 key and its ID is the SHA-256
+        # of its own canonical form.
+        def key_problem(authority: darray[u8]&, key_start: usize, identifier: darray[u8]&) -> Tuf::ValidationCode can[Memory.Allocate, Abort.Panic]:
+            return Tuf::ValidationCode.MalformedKey if key_start == TufMembers::missing or authority[key_start] != 123
+            return Tuf::ValidationCode.UnsupportedKeyAlgorithm if not ByteText::equal_text(TufMembers::text(authority, key_start, "keytype"), "ed25519") or not ByteText::equal_text(TufMembers::text(authority, key_start, "scheme"), "ed25519")
+            return Tuf::ValidationCode.MalformedKey if key_bytes(authority, key_start).count != Trust::ed25519_public_key_bytes
+            expected: mutable darray[u8] = []
+            hashed: bool = Integrity::sha256_hex(CanonicalJson::render(authority, key_start), &expected)
+            Tuf::ValidationCode.WellFormed if hashed and ByteText::equal(expected, identifier) else Tuf::ValidationCode.WrongKeyId
+
+        def key_bytes(authority: darray[u8]&, key_start: usize) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            TufMembers::hexadecimal_bytes(authority, TufMembers::start_of(authority, key_start, "keyval", 123), "public")
+
+    private:
+        # The key IDs a role authorizes, 64 characters each, or nothing when
+        # the role lists none or a malformed one.
+        def role_key_identifiers(authority: darray[u8]&, role_start: usize) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            elements: darray[Json::Entry] =
+                start: usize = TufMembers::start_of(authority, role_start, "keyids", 91)
+                return [] if start == TufMembers::missing
+                Json::entries(authority, start)
+            for index in 0..<elements.count |identifiers: mutable darray[u8] = []| -> identifiers:
+                element: Json::Entry = elements[index]
+                break [] if authority[element.value_start] != 34 or not Integrity::valid_sha256_hex_range(authority, element.value_start + 1.usize(), element.value_end - 1.usize())
+                identifiers <- ByteText::with_range(identifiers, authority, element.value_start + 1.usize(), element.value_end - 1.usize())

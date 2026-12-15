@@ -36,8 +36,9 @@ test "$("$BIN" --version)" = "elisapkg $ELISAPKG_VERSION"
 grep -F "## $ELISAPKG_VERSION" "$ROOT/CHANGELOG.md" >/dev/null
 "$BIN" doctor | grep -F 'build sandbox: ' >/dev/null
 python3 "$ROOT/scripts/ffi_boundary_test.py"
-python3 "$ROOT/scripts/security/tuf_policy_regression.py"
-python3 "$ROOT/scripts/security/tuf_signature_regression.py"
+python3 "$ROOT/scripts/tuf/policy_regression.py"
+python3 "$ROOT/scripts/tuf/signature_regression.py"
+python3 "$ROOT/scripts/tuf/root_regression.py"
 python3 "$ROOT/scripts/security/linux_acl_regression.py"
 python3 "$ROOT/scripts/macos_toolchain_path_regression.py"
 python3 "$ROOT/scripts/toolchain/bootstrap_regression.py"
