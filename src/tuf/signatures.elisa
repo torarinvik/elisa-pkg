@@ -1,0 +1,153 @@
+# Whether a TUF metadata file carries enough valid signatures for its role.
+#
+# This authenticates one file against keys the caller already trusts. It
+# does not check versions, expiry, or what the role may say.
+include "../integrity.elisa"
+include "../json.elisa"
+include "../text/bytes.elisa"
+include "../trust.elisa"
+include "../tuf.elisa"
+include "./canonical_json.elisa"
+
+module TufSignatures:
+    public:
+        # Check `metadata` against the role object at `role_start`, whose keys
+        # are in the key map at `keys_start`. Both belong to `authority`, the
+        # already authenticated metadata that delegates to the role.
+        #
+        # Signatures by unknown keys never count, and neither do malformed or
+        # wrong ones. A public key counts once, even under several key IDs.
+        def verify_role(metadata: darray[u8]&, authority: darray[u8]&, keys_start: usize, role_start: usize) -> Tuf::ValidationCode can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            requires keys_start < authority.count and role_start < authority.count
+            syntax: Tuf::ValidationCode = Tuf::precheck_metadata_json(metadata)
+            if syntax != Tuf::ValidationCode.WellFormed:
+                syntax
+            else:
+                signatures: darray[Json::Entry] =
+                    signatures_start: usize = member_value(metadata, Json::root_start(metadata), "signatures", 91)
+                    return Tuf::ValidationCode.MalformedSignature if signatures_start == missing or member_value(metadata, Json::root_start(metadata), "signed", 123) == missing
+                    Json::entries(metadata, signatures_start)
+                return Tuf::ValidationCode.ResourceLimit if signatures.count > Tuf::maximum_signatures_per_metadata
+                role: RoleKeys = RoleKeys{identifiers: role_key_identifiers(authority, role_start), threshold: role_threshold(authority, role_start)}
+                supplied: darray[u8] = signature_key_identifiers(metadata, signatures)
+                keys: darray[Json::Entry] = Json::entries(authority, keys_start)
+                problem: Tuf::ValidationCode =
+                    listing: Tuf::ValidationCode = listing_problem(signatures.count, supplied, role)
+                    signer_key_problem(supplied, role, authority, keys) if listing == Tuf::ValidationCode.WellFormed else listing
+                verify_signatures(metadata, signatures, supplied, role, authority, keys) if problem == Tuf::ValidationCode.WellFormed else problem
+
+    private:
+        const key_identifier_size: usize = 64.usize()
+        # No metadata file is this long, so no value starts here.
+        const missing: usize = Tuf::maximum_metadata_file_bytes + 1.usize()
+
+        # Who may sign for a role: key IDs of 64 characters each, and how many
+        # of those keys must sign. Either is empty when the role is malformed.
+        struct RoleKeys:
+            identifiers: darray[u8]
+            threshold: u64
+
+        # What is wrong with the key IDs before any signature is checked.
+        def listing_problem(signature_count: usize, supplied: darray[u8]&, role: RoleKeys&) -> Tuf::ValidationCode:
+            return Tuf::ValidationCode.MalformedSignature if supplied.count != signature_count * key_identifier_size
+            return Tuf::ValidationCode.MalformedRole if role.identifiers.count == 0.usize() or role.threshold == 0.u64()
+            Tuf::precheck_signature_key_identifiers(role.identifiers, supplied, role.threshold)
+
+        # Count the role's distinct keys with a valid signature until there are
+        # enough. `supplied` holds the key ID of each signature in order.
+        def verify_signatures(metadata: darray[u8]&, signatures: darray[Json::Entry]&, supplied: darray[u8]&, role: RoleKeys&, authority: darray[u8]&, keys: darray[Json::Entry]&) -> Tuf::ValidationCode can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            signed: darray[u8] = CanonicalJson::render(metadata, member_value(metadata, Json::root_start(metadata), "signed", 123))
+            for index in 0..<signatures.count |verified_keys: mutable darray[u8] = []| -> Tuf::ValidationCode.ThresholdInsufficient:
+                verified_keys <-
+                    newly_verified: darray[u8] =
+                        public_key: darray[u8] =
+                            identifier: darray[u8] = item(supplied, index, key_identifier_size)
+                            key_bytes(authority, key_value(authority, keys, identifier)) if listed(role.identifiers, identifier) else []
+                        public_key if public_key.count > 0.usize() and not listed(verified_keys, public_key) and signs(metadata, signatures[index].value_start, signed, public_key) else []
+                    ByteText::with_bytes(verified_keys, newly_verified)
+                return Tuf::ValidationCode.WellFormed if (verified_keys.count / Trust::ed25519_public_key_bytes).u64() >= role.threshold
+
+        # What is wrong with the first unusable key among those that signed.
+        def signer_key_problem(supplied: darray[u8]&, role: RoleKeys&, authority: darray[u8]&, keys: darray[Json::Entry]&) -> Tuf::ValidationCode can[Memory.Allocate, Abort.Panic]:
+            for index in 0..<(supplied.count / key_identifier_size) |problem: Tuf::ValidationCode = Tuf::ValidationCode.WellFormed| -> problem:
+                break problem if problem != Tuf::ValidationCode.WellFormed
+                problem <-
+                    identifier: darray[u8] = item(supplied, index, key_identifier_size)
+                    key_problem(authority, key_value(authority, keys, identifier), identifier) if listed(role.identifiers, identifier) else Tuf::ValidationCode.WellFormed
+
+        # Whether the signature entry at `signature_start` is this key's
+        # signature of `signed`.
+        def signs(metadata: darray[u8]&, signature_start: usize, signed: darray[u8]&, public_key: darray[u8]&) -> bool can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            signature: darray[u8] = hexadecimal_member(metadata, signature_start, "sig")
+            Trust::verify_detached("ed25519", public_key, signed, signature) == Trust::VerificationCode.Valid
+
+        # One of the equally long items in `items`.
+        def item(items: darray[u8]&, index: usize, size: usize) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            ByteText::with_range([], items, index * size, (index + 1.usize()) * size)
+
+        # Where the value of a member starts, or `missing` when the object has
+        # no such member or its value does not begin with `opening`.
+        def member_value(raw: darray[u8]&, object_start: usize, wanted: cstr, opening: u8) -> usize can[Memory.Allocate, Abort.Panic]:
+            return missing if object_start >= raw.count or raw[object_start] != 123
+            members: darray[Json::Entry] = Json::entries(raw, object_start)
+            for index in 0..<members.count |found: usize = missing| -> found:
+                break members[index].value_start if raw[members[index].value_start] == opening and ByteText::range_equals_text(raw, members[index].name_start, members[index].name_end, wanted)
+
+        # The content of a string member, or nothing when there is none.
+        def text_member(raw: darray[u8]&, object_start: usize, wanted: cstr) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            start: usize = member_value(raw, object_start, wanted, 34)
+            [] if start == missing else Json::unescaped(raw, start + 1.usize(), Json::value_end(raw, start) - 1.usize())
+
+        # The bytes a lowercase hexadecimal member stands for, or nothing.
+        def hexadecimal_member(raw: darray[u8]&, object_start: usize, wanted: cstr) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            Integrity::decoded_hex(text_member(raw, object_start, wanted))
+
+        # Every signature's key ID in order, 64 characters each. The result is
+        # shorter than that when an entry has no well-formed one.
+        def signature_key_identifiers(metadata: darray[u8]&, signatures: darray[Json::Entry]&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            for index in 0..<signatures.count |identifiers: mutable darray[u8] = []| -> identifiers:
+                identifier: darray[u8] = text_member(metadata, signatures[index].value_start, "keyid")
+                break [] if not Integrity::valid_sha256_hex(identifier)
+                identifiers <- ByteText::with_bytes(identifiers, identifier)
+
+        # The key IDs a role authorizes, 64 characters each, or nothing when
+        # the role lists none or a malformed one.
+        def role_key_identifiers(authority: darray[u8]&, role_start: usize) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            elements: darray[Json::Entry] =
+                start: usize = member_value(authority, role_start, "keyids", 91)
+                return [] if start == missing
+                Json::entries(authority, start)
+            for index in 0..<elements.count |identifiers: mutable darray[u8] = []| -> identifiers:
+                element: Json::Entry = elements[index]
+                break [] if authority[element.value_start] != 34 or not Integrity::valid_sha256_hex_range(authority, element.value_start + 1.usize(), element.value_end - 1.usize())
+                identifiers <- ByteText::with_range(identifiers, authority, element.value_start + 1.usize(), element.value_end - 1.usize())
+
+        # How many keys must sign, or zero when the role does not say.
+        def role_threshold(authority: darray[u8]&, role_start: usize) -> u64:
+            threshold: mutable u64 = 0.u64()
+            finish: usize = Json::object_end(authority, role_start)
+            threshold if finish < authority.count and Json::object_unsigned_value(authority, role_start, finish, "threshold", &threshold) else 0.u64()
+
+        # Whether `wanted` is one of the equally long items in `items`.
+        def listed(items: darray[u8]&, wanted: darray[u8]&) -> bool:
+            requires wanted.count > 0.usize()
+            for index in 0..<(items.count / wanted.count) |found: bool = false| -> found:
+                break true if ByteText::range_equals(items, index * wanted.count, (index + 1.usize()) * wanted.count, wanted)
+
+        # Where the key named `identifier` starts, or `missing`.
+        def key_value(authority: darray[u8]&, keys: darray[Json::Entry]&, identifier: darray[u8]&) -> usize:
+            for index in 0..<keys.count |found: usize = missing| -> found:
+                break keys[index].value_start if ByteText::range_equals(authority, keys[index].name_start, keys[index].name_end, identifier)
+
+        # A key is usable when it is an Ed25519 key and its ID is the SHA-256
+        # of its own canonical form.
+        def key_problem(authority: darray[u8]&, key_start: usize, identifier: darray[u8]&) -> Tuf::ValidationCode can[Memory.Allocate, Abort.Panic]:
+            return Tuf::ValidationCode.MalformedKey if key_start == missing or authority[key_start] != 123
+            return Tuf::ValidationCode.UnsupportedKeyAlgorithm if not ByteText::equal_text(text_member(authority, key_start, "keytype"), "ed25519") or not ByteText::equal_text(text_member(authority, key_start, "scheme"), "ed25519")
+            return Tuf::ValidationCode.MalformedKey if key_bytes(authority, key_start).count != Trust::ed25519_public_key_bytes
+            expected: mutable darray[u8] = []
+            hashed: bool = Integrity::sha256_hex(CanonicalJson::render(authority, key_start), &expected)
+            Tuf::ValidationCode.WellFormed if hashed and ByteText::equal(expected, identifier) else Tuf::ValidationCode.WrongKeyId
+
+        def key_bytes(authority: darray[u8]&, key_start: usize) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            hexadecimal_member(authority, member_value(authority, key_start, "keyval", 123), "public")

@@ -4,6 +4,22 @@ This document is the selected production registry metadata profile referenced
 by decision D-013. It is an implementation contract, not evidence that network
 registry support is implemented or ready to enable.
 
+## What is built so far
+
+No command uses any of this yet, and remote operations stay disabled.
+
+| Part | State |
+| --- | --- |
+| Metadata syntax, resource limits, `spec_version` and SHA-256 hash maps | Built (`Tuf`) |
+| Canonical signed bytes | Built (`CanonicalJson`) |
+| Key IDs, Ed25519 signatures and role thresholds | Built (`TufSignatures`) |
+| Durable rollback protection for accepted versions | Built (`Registry`) |
+| Root trust and root rotation | Missing |
+| Timestamp, snapshot and targets, with expiry and version links | Missing |
+| Package delegations and release targets | Missing |
+| Downloads over HTTPS | Missing |
+| Official conformance suite and independent security review | Missing |
+
 ## Specification and interoperability
 
 - Implement
