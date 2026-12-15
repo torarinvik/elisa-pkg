@@ -51,7 +51,7 @@ FAILURES = [
     (['package', '--nope'], 2), (['package', 'extra'], 2),
     (['publish', 'extra'], 2),
     (['install'], 2), (['install', '--local', '--local'], 2), (['install', '--bin', 'app'], 2),
-    (['uninstall'], 2), (['uninstall', 'app'], 7), (['uninstall', 'app', 'b'], 2), (['install', '--path'], 2), (['install', '--path', '/no/such/project'], 2), (['uninstall', '--local'], 2),
+    (['uninstall'], 2), (['uninstall', 'app'], 7), (['uninstall', 'app', 'b'], 7), (['uninstall', 'app', 'INVALID'], 2), (['install', '--path'], 2), (['install', '--path', '/no/such/project'], 2), (['uninstall', '--local'], 2),
     (['uninstall', '--local', 'INVALID'], 2),
     (['init', '--wat'], 2), (['init', 'a', 'b'], 2), (['init', '--bin', '--lib'], 2),
     (['init', '--color', 'purple'], 2), (['init', '.'], 2),

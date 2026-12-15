@@ -223,7 +223,9 @@ with tempfile.TemporaryDirectory(prefix='cli-review-', dir=ROOT / 'build') as di
         assert subprocess.run([work / 'install-prefix/bin' / name], check=False).returncode == status, name
     run([BIN, 'uninstall', 'first'], env=install_environment, stdout=subprocess.DEVNULL)
     assert [path.name for path in (work / 'install-prefix/bin').iterdir()] == ['second']
-    run([BIN, 'uninstall', 'second'], env=install_environment, stdout=subprocess.DEVNULL)
+    # One program that is not installed does not stop the others.
+    partial = subprocess.run([BIN, 'uninstall', 'first', 'second', 'second'], env=install_environment, capture_output=True, text=True, check=False)
+    assert partial.returncode == 7 and partial.stdout == 'uninstalled second\n' and 'note: `first` was not uninstalled' in partial.stderr, partial
 
     external = work / 'external'
     external.mkdir()
