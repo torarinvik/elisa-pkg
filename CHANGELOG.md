@@ -83,6 +83,8 @@ change behaviour.
 - `--manifest-path` can also come before the command.
 - `ignore` in `elisapkg.json` leaves files and folders such as `node_modules`
   or large data sets out of builds and packages.
+- `publish --dry-run` refuses a package with a local dependency, which nobody
+  else could build, and `package` warns about it.
 - Commands started side by side in one project wait for each other instead of
   failing, and `build` no longer rewrites a lockfile that is already current.
 - An `include` that cannot be read is reported at the project's own file, also in

@@ -206,6 +206,13 @@ def check_lock_and_clean(work):
     for command in (['package'], ['publish', '--dry-run']):
         result = subprocess.run([BIN, *command], cwd=unlocked, capture_output=True, text=True, timeout=120, check=False)
         assert result.returncode == 3 and 'elisapkg.lock is missing or no longer matches' in result.stderr and '--frozen' not in result.stderr, (command, result)
+    # Nobody else has a dependency that is a folder here: packaging warns, publishing refuses.
+    run([BIN, 'new', '--lib', 'neighbour'], cwd=work, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    run([BIN, 'new', 'sharing'], cwd=work, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    run([BIN, 'add', '--path', '../neighbour'], cwd=work / 'sharing', stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    for command, status, label in ((['package'], 0, 'warning'), (['publish', '--dry-run'], 2, 'error')):
+        result = subprocess.run([BIN, *command], cwd=work / 'sharing', capture_output=True, text=True, timeout=120, check=False)
+        assert result.returncode == status and f'{label}: the dependency `neighbour` is a folder on this machine' in result.stderr, (command, result)
     # clean says whether there was anything to remove.
     cleaned = subprocess.run([BIN, 'clean'], cwd=unlocked, capture_output=True, text=True, timeout=120, check=True)
     assert cleaned.stdout == 'nothing to clean\n', cleaned
