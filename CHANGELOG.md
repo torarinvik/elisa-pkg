@@ -36,6 +36,8 @@ change behaviour.
 - `tree`, `why` and `outdated` bring the lockfile up to date first.
 - `why` shows the whole chain of dependencies.
 - `--json` is accepted only by commands that print JSON.
+- `check` checks every `bin` and `lib` target, as `build` compiles them, instead
+  of only the default one. `check --all-targets` adds the tests.
 - An invalid `elisapkg.json` gives exit status 2 from every command. Some gave
   3, 5 or 6.
 - `install` in a package without a `bin` target exits with 6 instead of 7.
