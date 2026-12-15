@@ -8,6 +8,9 @@ change behaviour.
 
 ### Added
 
+- A project can have local and registry dependencies together, and its local
+  packages can use registry packages. Such projects get lockfile version 4,
+  which older versions of elisapkg cannot read.
 - `install --list` shows the programs elisapkg installed.
 - Cargo's short flags `-q`, `-v` and `-r`, and `--quiet`, `--verbose` and
   `--color` before the command.
@@ -38,6 +41,8 @@ change behaviour.
 
 ### Fixed
 
+- Editing `elisapkg.json` without changing dependencies no longer stops builds
+  of a project with registry packages until you run `elisapkg resolve`.
 - Editing your own sources no longer makes `elisapkg.lock` out of date, so
   `--locked` and `--frozen` fail only when the manifest or a dependency
   changed. Run `elisapkg resolve` once to update a lock from an older version.

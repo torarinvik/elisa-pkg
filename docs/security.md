@@ -239,7 +239,7 @@ malformed, mismatched, expired, or untrusted evidence is a security failure; a
 cache pathname alone is never evidence.
 
 Registry dependency builds (D-020) cross this boundary only after the same
-offline verification runs over the whole version 3 lock; builds never contact
+offline verification runs over every registry record of the lock; builds never contact
 a provider. Each archive is then re-read from the cache and accepted only when
 those in-memory bytes hash to the locked digest, so a cache file swapped after
 verification is caught. Those bytes, not a pathname, are extracted into a

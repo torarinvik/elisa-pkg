@@ -1,0 +1,75 @@
+# Verify every package a lock names and order the ones a target compiles.
+include "../json.elisa"
+include "../package/manifest.elisa"
+include "../resolution/local_build_graph.elisa"
+include "./files.elisa"
+include "./local_build_plan.elisa"
+include "./lockfile.elisa"
+include "./registry_build_plan.elisa"
+
+module BuildPlan:
+    public:
+        # Verify every locked package, then order the ones the target
+        # compiles: all of them for a test target, otherwise only those the
+        # root manifest's `dependencies` reach. Local packages are read from
+        # their directories under `start` and registry releases from the
+        # cache the caller has already verified the lock against.
+        def read_ordered_includes[@r](lock: darray[u8]&, start: darray[u8]&, root_manifest: darray[u8]&, include_development: bool, root_entry: cstr, source_byte_budget: usize, aggregate: mutable darray[u8]&, has_dependencies: mutable bool&, packages: mutable darray[LocalBuildGraph::Package]& @r, order: mutable darray[usize]& @r) -> bool can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            aggregate.resize(0)
+            has_dependencies <- false
+            packages.resize(0)
+            order.resize(0)
+            sections: mutable Sections = Sections{local_starts: [], registry_starts: []}
+            root_path: mutable darray[u8] = []
+            return false if not:
+                read_sections(lock, &sections)
+                ProjectFiles::canonical_existing_path(start, &root_path)
+            read_packages(lock, sections, root_path, source_byte_budget, packages) and (include_development or selected_dependency_graph(root_manifest, packages)) and published_includes(packages, order, root_entry, aggregate, has_dependencies)
+
+    private:
+        # Where each package record of a lock starts, by source, in name order.
+        struct Sections:
+            local_starts: mutable darray[usize]
+            registry_starts: mutable darray[usize]
+
+        def read_sections(lock: darray[u8]&, out: mutable Sections&) -> bool can[Memory.Allocate, Abort.Panic]:
+            Lockfile::readable(lock) and (not Lockfile::has_local_packages(lock) or read_section(lock, Lockfile::local_section(lock), &out.local_starts)) and (not Lockfile::has_registry_packages(lock) or read_section(lock, "packages", &out.registry_starts)) and out.local_starts.count + out.registry_starts.count <= LocalBuildPlan::maximum_packages
+
+        # Find the records of the array under `section`, which may be empty.
+        def read_section(lock: darray[u8]&, section: cstr, out: mutable darray[usize]&) -> bool can[Memory.Allocate, Abort.Panic]:
+            section_start: usize = Json::root_value_offset(lock, section)
+            section_end: usize = Json::array_end(lock, section_start)
+            section_start < lock.count and section_end > section_start and section_end < lock.count and (Json::skip_whitespace(lock, section_start + 1.usize(), section_end) == section_end or Lockfile::registry_record_starts(lock, section_start, section_end, out))
+
+        # Verify the records of both sections, merged into one name order.
+        # A name listed under both sources is refused.
+        def read_packages[@r](lock: darray[u8]&, sections: Sections&, root_path: darray[u8]&, source_byte_budget: usize, packages: mutable darray[LocalBuildGraph::Package]& @r) -> bool can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            while local + registry < sections.local_starts.count + sections.registry_starts.count |packages, local: usize = 0.usize(), registry: usize = 0.usize(), totals: LocalBuildPlan::PlanTotals = LocalBuildPlan::PlanTotals{graph_edges: 0.usize(), source_bytes: 0.usize()}| -> true:
+                from_local: bool = registry == sections.registry_starts.count or (local < sections.local_starts.count and record_precedes(lock, sections.local_starts[local], sections.registry_starts[registry]))
+                return false if not from_local and local < sections.local_starts.count and not record_precedes(lock, sections.registry_starts[registry], sections.local_starts[local])
+                if from_local:
+                    return false if not LocalBuildPlan::read_package_record(lock, sections.local_starts[local], root_path, source_byte_budget, &totals, packages)
+                    local <- local + 1.usize()
+                else:
+                    return false if not RegistryBuildPlan::read_package_record(lock, sections.registry_starts[registry], source_byte_budget, &totals, packages)
+                    registry <- registry + 1.usize()
+
+        # Whether the record at `left` has a name that sorts before the one at `right`.
+        def record_precedes(lock: darray[u8]&, left: usize, right: usize) -> bool:
+            left_start: mutable usize = 0.usize()
+            left_end: mutable usize = 0.usize()
+            right_start: mutable usize = 0.usize()
+            right_end: mutable usize = 0.usize()
+            Json::object_string_span(lock, left, Json::object_end(lock, left), "name", &left_start, &left_end) and Json::object_string_span(lock, right, Json::object_end(lock, right), "name", &right_start, &right_end) and Lockfile::name_precedes(lock, left_start, left_end, right_start, right_end)
+
+        # Include only the packages reachable from the root's `dependencies`.
+        def selected_dependency_graph(root_manifest: darray[u8]&, packages: mutable darray[LocalBuildGraph::Package]&) -> bool can[Memory.Allocate, Abort.Panic]:
+            root_names: mutable darray[u8] = []
+            Manifest::dependency_names(root_manifest, LocalBuildPlan::maximum_packages, &root_names) >= 0 and LocalBuildGraph::select_reachable(packages, root_names)
+
+        # Order the included packages, prerequisites first, and write their
+        # include aggregate. A graph that includes nothing needs no aggregate.
+        def published_includes[@r](packages: mutable darray[LocalBuildGraph::Package]& @r, order: mutable darray[usize]& @r, root_entry: cstr, aggregate: mutable darray[u8]&, has_dependencies: mutable bool&) -> bool can[Memory.Allocate, Abort.Panic]:
+            return true if LocalBuildGraph::included_count(packages) == 0.usize()
+            has_dependencies <- true
+            LocalBuildGraph::write_ordered_includes(packages, order, root_entry, aggregate)

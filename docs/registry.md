@@ -11,7 +11,7 @@ target metadata and exact bytes.
 `elisapkg fetch PACKAGE VERSION` accepts an exact stable version such as
 `1.2.3` and reads a deterministic file-backed registry
 when `ELISAPKG_REGISTRY_DIR` is set. `elisapkg fetch` with no package arguments
-walks every registry record in a validated lockfile v3 and verifies/caches the
+walks every registry record in a validated lockfile and verifies/caches the
 exact locked bytes. This provider is an isolated local test seam: metadata is
 read with bounded Elisa FFI file operations and verified before archive bytes
 are returned. A future network provider must implement the selected TUF profile
@@ -42,7 +42,7 @@ the lockfile, receipt, metadata snapshot and signature, archive bytes, expiry,
 dependency edges, and previously persisted trust-state record all agree; it does
 not contact a provider or rewrite the lockfile.
 
-`build`, `run`, `test`, and `check` compile a version 3 graph from this cache
+`build`, `run`, `test`, and `check` compile registry packages from this cache
 alone (D-020). They replay the existing lock without contacting a provider, and
 report ``error: registry dependency NAME VERSION is not fetched; run
 `elisapkg fetch` `` (exit 6) when a release's receipt, metadata, or archive is

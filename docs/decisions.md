@@ -319,7 +319,8 @@ cycle, registry record, or mixed source graph fails closed. The receipt binds
 the ordered logical dependency target paths along with the lock and source
 digests. The separately emitted aggregate of verified snapshot paths is
 compared byte-for-byte after the compiler exits and before publication.
-Version 3 registry graphs reach the same adapter through D-020. Fixture:
+Version 3 registry graphs reach the same adapter through D-020, and version 4
+graphs with both kinds through D-022. Fixture:
 `scripts/local_dependency_build_regression.py`.
 
 ## D-015: toolchain management
@@ -504,8 +505,8 @@ producing an archive the registry would reject. Fixture:
 only what `elisapkg fetch` verified and cached. A build never contacts a
 registry provider: resolution runs in offline mode, so a registry graph must
 replay its existing lock, and a missing or stale lock fails with a request to
-run `resolve` and `fetch`. A manifest that mixes local and registry
-dependencies stays rejected, as resolution rejects it.
+run `resolve` and `fetch`. D-022 extends this to projects that also have local
+dependencies.
 
 Before any cached byte is used, the build checks that every locked release
 has a receipt, a signed metadata snapshot, and an archive in the cache; the
@@ -562,3 +563,34 @@ format stays version 4; an elisapkg from before this change rejects a state
 that records an older release after a newer one, rather than misreading it.
 Fixtures: `scripts/smoke/registry_trust_state.sh` and
 `scripts/registry/registry_messages_regression.py`.
+
+## D-022: local and registry dependencies in one project
+
+A project could depend on local packages or on registry packages, not both, and
+a local package could not use a registry one. That ruled out an ordinary
+project: an application with its own library beside it and a few published ones.
+
+Lock version 4 holds both. Registry records stay under `packages`, where every
+check of signed evidence already looks, and local records go under
+`local-packages`. Projects with one kind of dependency keep versions 2 and 3,
+byte for byte, so their locks do not change.
+
+- **One solution.** The registry requirements of the project and of all its
+  local packages are solved together, so a build never holds two releases of a
+  package.
+- **One name, one source.** A registry package may not have the name of the
+  project or of a local package. This is checked against the requirements
+  before a registry is read, against the solution before the lock is written,
+  and whenever a lock is validated. Letting a local package silently replace a
+  registry one would hide which code a build uses.
+- **Neither check is weaker.** The local section must equal a fresh reading of
+  the local packages, as in version 2. The registry section goes through the
+  offline verification of D-020, whose starting points now include the local
+  packages' requirements.
+- **Local edits work offline.** A local package's digest is in the lock, so each
+  edit to one changes the lock. Builds never contact a registry and would have
+  had to stop at every such edit. They may instead rewrite the manifest digest
+  and the local section while keeping the registry records, provided the cached,
+  signed metadata shows those records are exactly what the project still needs.
+
+Fixture: `scripts/registry/mixed_dependency_build_regression.py`.

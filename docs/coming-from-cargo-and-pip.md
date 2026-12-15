@@ -86,8 +86,8 @@ directory inside a project.
   `build`, `run`, `test` and `install` then use only what `fetch` verified and
   stop with "run `elisapkg fetch`" when something is missing, like
   `cargo build --offline` would.
-- **A dependency graph is either all local or all registry.** A manifest that
-  mixes path and registry dependencies is rejected for now.
+- **Package names are unique in a project.** A local package and a registry
+  package may not share a name, not even deep in the graph.
 - **`install` installs from the current project only.** Installing a program
   by name from the registry (`cargo install name`) needs a network registry.
 

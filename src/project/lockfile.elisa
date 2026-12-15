@@ -12,36 +12,65 @@ module Lockfile:
         const enum Format of u8:
             Local
             Registry
+            # Registry packages under `packages` and local ones under `local-packages`.
+            Mixed
 
         const local_version: u64 = 2
         const registry_version: u64 = 3
-        const registry_resolver: cstr = "elisapkg-registry-v1"
+        const mixed_version: u64 = 4
 
         # Leave room for the closing array, object, and line endings.
         const maximum_body_bytes: usize = Json::maximum_document_bytes - 7.usize()
 
+        # A lock's opening, through the bracket that starts `packages`, for the
+        # project whose manifest is `raw`. Empty when its digest is unavailable.
         # The project's own sources are not part of its lock, so editing them
         # never makes the lock out of date; build receipts record them.
-        def append_header(out: mutable darray[u8]&, format: Format, name: darray[u8]&, version: darray[u8]&, manifest_digest: darray[u8]&) -> void can[Memory.Allocate, Abort.Panic]:
-            ByteText::append_text(out, "{\n  \"lock-version\": ")
-            ByteText::append_decimal(out, local_version if format == Format.Local else registry_version)
-            ByteText::append_text(out, ",\n  \"resolver\": \"")
-            ByteText::append_text(out, "elisapkg-v2" if format == Format.Local else registry_resolver)
-            ByteText::append_text(out, "\",\n  \"package\": {\n    \"name\": \"")
-            ByteText::append(out, name)
-            ByteText::append_text(out, "\",\n    \"version\": \"")
-            ByteText::append(out, version)
-            ByteText::append_text(out, "\",\n    \"manifest-digest\": \"sha256:")
-            ByteText::append(out, manifest_digest)
-            ByteText::append_text(out, "\"\n  },\n  \"packages\": [")
+        def header(format: Format, name: darray[u8]&, version: darray[u8]&, raw: darray[u8]&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            manifest_digest: mutable darray[u8] = []
+            return [] if not Integrity::sha256_hex(raw, &manifest_digest)
+            out: mutable darray[u8] = ByteText::with_text([], "{\n  \"lock-version\": ")
+            out <- ByteText::with_decimal(out, version_of(format))
+            out <- ByteText::with_text(out, ",\n  \"resolver\": \"")
+            out <- ByteText::with_text(out, resolver_of(format))
+            out <- ByteText::with_text(out, "\",\n  \"package\": {\n    \"name\": \"")
+            out <- ByteText::with_bytes(out, name)
+            out <- ByteText::with_text(out, "\",\n    \"version\": \"")
+            out <- ByteText::with_bytes(out, version)
+            out <- ByteText::with_text(out, "\",\n    \"manifest-digest\": \"sha256:")
+            ByteText::with_text(ByteText::with_bytes(out, manifest_digest), "\"\n  },\n  \"packages\": [")
 
-        def append_footer(out: mutable darray[u8]&) -> void can[Memory.Allocate, Abort.Panic]:
-            ByteText::append_text(out, "\n  ]\n}\n")
+        def version_of(format: Format) -> u64:
+            local_version if format == Format.Local else registry_version if format == Format.Registry else mixed_version
+
+        def resolver_of(format: Format) -> cstr:
+            "elisapkg-v2" if format == Format.Local else "elisapkg-registry-v1" if format == Format.Registry else "elisapkg-mixed-v1"
+
+        # End the registry packages of a mixed lock and add its local ones.
+        def with_local_section(out: mutable darray[u8], records: darray[u8]&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            ByteText::with_bytes(ByteText::with_text(out, "\n  ],\n  \"local-packages\": ["), records)
+
+        # Whether a mixed lock's local section holds exactly `records`.
+        def local_section_equals(raw: darray[u8]&, records: darray[u8]&) -> bool can[Memory.Allocate, Abort.Panic]:
+            start: usize = Json::root_value_offset(raw, "local-packages")
+            finish: usize = Json::array_end(raw, start)
+            expected: darray[u8] = ByteText::with_text(ByteText::with_bytes([91], records), "\n  ")
+            start < raw.count and finish > start and finish < raw.count and ByteText::range_equals(raw, start, finish, expected)
+
+        # The root field that lists the local packages of a lock.
+        def local_section(raw: darray[u8]&) -> cstr can[Memory.Allocate, Abort.Panic]:
+            "local-packages" if version_is(raw, mixed_version) else "packages"
+
+        def has_local_packages(raw: darray[u8]&) -> bool can[Memory.Allocate, Abort.Panic]:
+            version_is(raw, local_version) or version_is(raw, mixed_version)
+
+        def has_registry_packages(raw: darray[u8]&) -> bool can[Memory.Allocate, Abort.Panic]:
+            version_is(raw, registry_version) or version_is(raw, mixed_version)
 
         # Whether `raw` is a JSON lockfile of a version this elisapkg reads.
         # A readable lock can still be out of date.
         def readable(raw: darray[u8]&) -> bool can[Memory.Allocate, Abort.Panic]:
-            Json::valid_document(raw) and (version_is(raw, local_version) or version_is(raw, registry_version))
+            Json::valid_document(raw) and (has_local_packages(raw) or has_registry_packages(raw))
 
         def version_is(raw: darray[u8]&, wanted: u64) -> bool can[Memory.Allocate, Abort.Panic]:
             start: usize = Json::root_start(raw)
@@ -136,9 +165,13 @@ module Lockfile:
             requirement: mutable SemVer::Requirement = SemVer::Requirement{lower: Model::Version{major: 0, minor: 0, patch: 0, prerelease: false}, upper: Model::Version{major: 0, minor: 0, patch: 0, prerelease: false}, has_lower: false, has_upper: false, include_lower: false, include_upper: false}
             record_index.i64() if record_end > record_start and record_end < lock.count and read_registry_version(lock, record_start, record_end, &version) and SemVer::parse_requirement(wanted.requirement, &requirement) and SemVer::matches(requirement, version) else -1
 
-        # Match only direct records in the packages array.
+        # Whether the lock holds a package named `wanted` from any source.
         def contains_package(raw: darray[u8]&, wanted: darray[u8]&) -> bool:
-            start: usize = Json::root_value_offset(raw, "packages")
+            section_contains(raw, "packages", wanted) or section_contains(raw, "local-packages", wanted)
+
+        # Match only direct records in the array under `section`.
+        def section_contains(raw: darray[u8]&, section: cstr, wanted: darray[u8]&) -> bool:
+            start: usize = Json::root_value_offset(raw, section)
             return false if start >= raw.count or raw[start] != 91
             finish: usize = Json::array_end(raw, start)
             if finish <= start or finish >= raw.count:

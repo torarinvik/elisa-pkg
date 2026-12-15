@@ -7,6 +7,7 @@ does not stop it with SIGTTIN.
 """
 import os
 import select
+import signal
 import subprocess
 import tempfile
 import time
@@ -14,6 +15,10 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 BIN = ROOT / 'build/elisapkg'
+
+# A shell starts background jobs with Ctrl-C ignored, and programs inherit
+# that. Undo it, so that the signal checks below hold there too.
+signal.signal(signal.SIGINT, signal.default_int_handler)
 
 # Exits with the byte it reads from standard input, plus 100 when
 # ELISAPKG_RUN_PROBE is set, or 99 when nothing can be read.

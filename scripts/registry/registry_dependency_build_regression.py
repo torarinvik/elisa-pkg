@@ -5,8 +5,9 @@ Two library releases are published into a file-backed fixture registry signed
 with an ephemeral Ed25519 key: `base`, and `greeting`, which depends on `base`
 through the registry. An application depends on `greeting`. The regression
 proves that a build uses only what `elisapkg fetch` verified and cached, that
-it never reads the provider, and that missing or tampered cache evidence and
-mixed local and registry graphs fail closed.
+it never reads the provider, and that missing or tampered cache evidence
+fails closed. mixed_dependency_build_regression.py covers projects that also
+have local dependencies.
 """
 
 from __future__ import annotations
@@ -311,23 +312,6 @@ def check_tampered_archive(fixture: Fixture, application: Path) -> None:
     require(cli(fixture, application, "build", "--frozen"), 0, "build after restoring the cached archive")
 
 
-def check_mixed_graph(fixture: Fixture, application: Path) -> None:
-    """A manifest naming local and registry dependencies together stays unsupported."""
-    helper = application / "deps" / "helper"
-    write_package(helper, "helper", "lib", "src/lib.elisa",
-                  "module Helper:\n"
-                  "    public:\n"
-                  "        def answer() -> i64:\n"
-                  "            return 1\n", {})
-    manifest_path = application / "elisapkg.json"
-    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-    manifest["dependencies"]["helper"] = {"path": "deps/helper"}
-    manifest_path.write_text(json.dumps(manifest) + "\n", encoding="utf-8")
-    mixed = cli(fixture, application, "build")
-    require(mixed, 3, "build a mixed local and registry graph")
-    require_text(mixed, "cannot depend on local and registry packages together", "build a mixed local and registry graph")
-
-
 def main() -> int:
     if not BIN.is_file():
         raise SystemExit(f"error: build elisapkg before running this regression: {BIN}")
@@ -348,7 +332,6 @@ def main() -> int:
         check_clean_removes_extracted_releases(fixture, application)
         check_install(fixture, application)
         check_tampered_archive(fixture, application)
-        check_mixed_graph(fixture, application)
     print("registry dependency build regression passed")
     return 0
 

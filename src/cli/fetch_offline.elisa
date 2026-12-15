@@ -7,7 +7,6 @@ include "../platform.elisa"
 include "../project/lockfile.elisa"
 include "../registry.elisa"
 include "../resolution/dependency_graph.elisa"
-include "../resolution/registry_roots.elisa"
 include "../resolution/solver.elisa"
 include "../text/bytes.elisa"
 include "./fetch_release.elisa"
@@ -16,22 +15,30 @@ include "./status.elisa"
 
 module FetchOffline:
     public:
-        def fetch_registry_lock(manifest: darray[u8]&, lock: darray[u8]&) -> i64 can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+        def fetch_registry_lock(requirements: darray[Solver::Constraint]&, lock: darray[u8]&) -> i64 can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             can Global.Read:
-                verify_registry_lock(manifest, lock, true)
+                verify_registry_lock(requirements, lock, true)
 
-        # Verify a registry lock entirely from the cache: its signed graph,
+        # Verify a lock's registry packages entirely from the cache: the signed
+        # graph the project's and its local packages' `requirements` reach,
         # then each release's receipt, signed metadata, archive, and trust
         # state. With `announce`, each verified release is reported on
         # standard output; failures are always reported.
-        def verify_registry_lock(manifest: darray[u8]&, lock: darray[u8]&, announce: bool) -> i64 can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+        def verify_registry_lock(requirements: darray[Solver::Constraint]&, lock: darray[u8]&, announce: bool) -> i64 can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             can Global.Read:
                 records: mutable LockRecords =
                     read: mutable LockRecords = LockRecords{starts: [], packages_end: 0.usize()}
                     return CliStatus::resolution_failed if not read_lock_records(lock, &read)
                     read
-                closure_status: i64 = verify_graph_closure(manifest, lock, records.starts)
+                closure_status: i64 = verify_graph_closure(requirements, lock, records.starts)
                 verify_records_now(lock, records, announce) if closure_status == CliStatus::success else report_closure_failure(closure_status)
+
+        # Whether the lock's registry packages are exactly those its cached,
+        # signed metadata says `requirements` reach.
+        def matches_signed_graph(requirements: darray[Solver::Constraint]&, lock: darray[u8]&) -> bool can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global.Read:
+                records: mutable LockRecords = LockRecords{starts: [], packages_end: 0.usize()}
+                read_lock_records(lock, &records) and verify_graph_closure(requirements, lock, records.starts) == CliStatus::success
 
     private:
         # The offsets of the registry records in a lock, and where its `packages` array ends.
@@ -95,20 +102,15 @@ module FetchOffline:
             edges: mutable darray[usize]
             edge_offsets: mutable darray[usize]
 
-        # Every locked record must be reachable from the manifest's registry
-        # roots through cached, authenticated metadata, exactly once, and the
+        # Every locked record must be reachable from the registry
+        # `requirements` through cached, authenticated metadata, exactly once, and the
         # resulting dependency graph must be acyclic.
-        def verify_graph_closure(manifest: darray[u8]&, lock: darray[u8]&, starts: darray[usize]&) -> i64 can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+        def verify_graph_closure(requirements: darray[Solver::Constraint]&, lock: darray[u8]&, starts: darray[usize]&) -> i64 can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             can Global.Read:
                 walk: mutable GraphWalk =
                     started: mutable GraphWalk = GraphWalk{queue_positions: [starts.count for _record in 0..<starts.count], pending: [], edges: [], edge_offsets: [0.usize()]}
                     region status_scope:
-                        status: i64 = |started|
-                            roots: mutable darray[Solver::Constraint] = []
-                            collected: bool =
-                                has_local: mutable bool = false
-                                RegistryRoots::collect(manifest, &roots, &has_local) and not has_local and roots.count != 0.usize()
-                            enqueue_matches(lock, starts, roots, &started.queue_positions, &started.pending, null) if collected else CliStatus::resolution_failed
+                        status: i64 = enqueue_matches(lock, starts, requirements, &started.queue_positions, &started.pending, null) if requirements.count != 0.usize() else CliStatus::resolution_failed
                         return status if status != CliStatus::success
                     started
                 while processed < walk.pending.count |processed: usize = 0.usize()|:
