@@ -165,6 +165,10 @@ PY
   fi
   rm src/linked-main
   "$BIN" resolve --frozen >/dev/null
+  # The digest comes from the publish check, which refuses local dependencies.
+  cp elisapkg.json "$TEST_TMP/digest-manifest.json"
+  cp elisapkg.lock "$TEST_TMP/digest-lock.json"
+  "$BIN" remove local-util >/dev/null
   for SOURCE_STATE_DIR in src/.elisapkg src/build src/target; do
     mkdir -p "$SOURCE_STATE_DIR"
     SOURCE_STATE_FILE="$SOURCE_STATE_DIR/fingerprinted-input.elisa"
@@ -177,6 +181,8 @@ PY
     fi
   done
   rm -rf src/.elisapkg src/build src/target
+  cp "$TEST_TMP/digest-manifest.json" elisapkg.json
+  cp "$TEST_TMP/digest-lock.json" elisapkg.lock
   "$BIN" resolve >/dev/null
   "$BIN" resolve --frozen >/dev/null
   printf '%s' junk >> .elisapkg/package.receipt
