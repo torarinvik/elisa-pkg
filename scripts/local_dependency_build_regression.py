@@ -72,6 +72,16 @@ def check_diagnostic_paths(root: Path, bridge: Path) -> None:
         if "error: could not compile `root-app` (bin)" not in failed.stdout:
             raise SystemExit(f"failed compile did not say so:\n{failed.stdout}")
         broken.write_text(sources[broken], encoding="utf-8")
+    # Including a dependency by its name fails at the file that does it, with the way to use one.
+    main_source = root / "src" / "main.elisa"
+    main_source.write_text('include "bridge"\n' + sources[main_source], encoding="utf-8")
+    require(cli(root, "resolve"), 0, "resolve with an include that names a dependency")
+    failed = cli(root, "build", "--frozen")
+    require(failed, 6, "reject an include that names a dependency")
+    for text in ("from src/main.elisa: cannot read src/bridge", "a dependency can be used without one"):
+        if text not in failed.stdout or ".elisapkg" in failed.stdout:
+            raise SystemExit(f"a failed include was not explained with {text!r}:\n{failed.stdout}")
+    main_source.write_text(sources[main_source], encoding="utf-8")
     require(cli(root, "resolve"), 0, "resolve after restoring the sources")
 
 

@@ -27,13 +27,22 @@ module DiagnosticPaths:
         # A longer log is forwarded unchanged rather than read into memory.
         const maximum_rewritten_bytes: usize = 16777216.usize()
 
-        # Copy the log at `path` to `target`, rewriting snapshot directories.
-        # `snapshot_roots` and `display_roots` are parallel lists of
-        # NUL-terminated paths; an empty display root stands for the project.
+        # The private paths a build compiles, and what to show for them.
+        struct SourceNames:
+            # Parallel lists of NUL-terminated paths; an empty display root
+            # stands for the project.
+            snapshot_roots: darray[u8]
+            display_roots: darray[u8]
+            # The file given to the compiler, which for a project with
+            # dependencies is a private one that includes them and the entry.
+            compiled: darray[u8]
+            entry: darray[u8]
+
+        # Copy the log at `path` to `target`, showing files by `names`.
         # When the log cannot be read whole, `descriptor` is forwarded as it is.
         # `foreign` says whether lines about files outside the project and its
         # dependencies are left out.
-        def forward(path: cstr, descriptor: i64, target: i64, snapshot_roots: darray[u8]&, display_roots: darray[u8]&, foreign: ForeignDiagnostics) -> bool can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+        def forward(path: cstr, descriptor: i64, target: i64, names: SourceNames&, foreign: ForeignDiagnostics) -> bool can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             can Global.Read:
                 log: mutable darray[u8] = []
                 loaded: bool =
@@ -42,10 +51,13 @@ module DiagnosticPaths:
                     Platform::read_bounded_file(path_bytes, maximum_rewritten_bytes, &log)
                 if loaded:
                     _ =
-                        shown: darray[u8] = rewritten(log, snapshot_roots, display_roots)
-                        kept: darray[u8] = without_foreign_lines(shown, display_roots)
-                        hidden: bool = foreign == ForeignDiagnostics.Hidden or (foreign == ForeignDiagnostics.HiddenBesideOwn and has_located_line(kept))
-                        CliOutput::write_bytes(target, kept if hidden else shown)
+                        output: darray[u8] =
+                            shown: darray[u8] = with_entry_named(rewritten(log, names.snapshot_roots, names.display_roots), names.compiled, names.entry)
+                            kept: darray[u8] = without_foreign_lines(shown, names.display_roots)
+                            hidden: bool = foreign == ForeignDiagnostics.Hidden or (foreign == ForeignDiagnostics.HiddenBesideOwn and has_located_line(kept))
+                            kept if hidden else shown
+                        CliOutput::write_bytes(target, output)
+                        CliOutput::write_error(include_note if ByteText::count_text(output, "could not read source or included file") > 0.usize() else "")
                     true
                 else:
                     CliOutput::forward_descriptor(descriptor, target)
@@ -82,7 +94,20 @@ module DiagnosticPaths:
                     # separator after its snapshot root goes too.
                     cursor <- cursor + root_length + (1.usize() if display.count == 0.usize() else 0.usize())
 
+        # `text` with `entry` in place of `compiled` where the compiler says
+        # which source could not include a file. Other mentions stay: a line
+        # number in the private file is none of the entry's.
+        def with_entry_named(text: darray[u8], compiled: darray[u8]&, entry: darray[u8]&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            return text if compiled.count == 0.usize()
+            while cursor < text.count |out: mutable darray[u8] = [], cursor: usize = 0.usize()| -> out:
+                finish: usize = cursor + compiled.count
+                named: bool = text[cursor] == compiled[0] and finish + 1.usize() < text.count and text[finish] == 58 and text[finish + 1.usize()] == 32 and ByteText::range_equals(text, cursor, finish, compiled)
+                out <- ByteText::with_bytes(out, entry) if named else out.push(text[cursor])
+                cursor <- finish if named else cursor + 1.usize()
+
     private:
+        const include_note: cstr = "note: `include` names a file, relative to the file it is written in; the public\n  functions of a dependency can be used without one\n"
+
         # The index just past the line that starts at `start`, newline included.
         def line_end(text: darray[u8]&, start: usize) -> usize:
             while position < text.count |position: usize = start| -> position:
