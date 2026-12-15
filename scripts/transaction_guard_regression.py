@@ -24,6 +24,48 @@ def run(*args: str, cwd: Path, expected: int) -> subprocess.CompletedProcess[str
     return result
 
 
+def check_parallel_first_resolves(work: Path) -> None:
+    """The first commands in a fresh project create its state at the same moment."""
+    for attempt in range(40):
+        project = work / f"fresh{attempt}"
+        run("init", str(project), "--name", "fresh", cwd=ROOT, expected=0)
+        started = [
+            subprocess.Popen([str(BIN), "resolve"], cwd=project, stdout=subprocess.PIPE,
+                             stderr=subprocess.PIPE, text=True)
+            for _ in range(8)
+        ]
+        for process in started:
+            output = process.communicate(timeout=60)
+            if process.returncode != 0:
+                raise SystemExit(f"first parallel resolve returned {process.returncode}: {output}")
+
+
+def check_replacement_files_are_not_sources(work: Path) -> None:
+    """A lockfile that is being replaced does not change what the lock records."""
+    library = work / "replacing"
+    project = work / "user"
+    run("init", str(library), "--lib", "--name", "replacing", cwd=ROOT, expected=0)
+    run("init", str(project), "--name", "user", cwd=ROOT, expected=0)
+    run("add", "--path", "../replacing", cwd=project, expected=0)
+    for name in ("elisapkg.lock.tmp.aB3dE6", "elisapkg.json.tmp.aB3dE6"):
+        (library / name).write_text("partial")
+    run("resolve", "--frozen", cwd=project, expected=0)
+    (library / "src" / "elisapkg.lock.tmp.aB3dE6").write_text("an ordinary file")
+    run("resolve", "--frozen", cwd=project, expected=3)
+
+
+def check_unreadable_journal_is_kept(work: Path) -> None:
+    """A journal entry that is not a regular file is refused, not removed."""
+    project = work / "unreadable"
+    run("init", str(project), "--name", "unreadable", cwd=ROOT, expected=0)
+    run("resolve", cwd=project, expected=0)
+    entry = project / ".elisapkg" / "transaction.lock"
+    entry.symlink_to(project / "elisapkg.json")
+    run("resolve", cwd=project, expected=5)
+    if not entry.is_symlink():
+        raise SystemExit("recovery removed a journal entry it could not read")
+
+
 def check_parallel_commands(work: Path) -> None:
     """Commands started side by side in one project take turns instead of failing."""
     project = work / "parallel"
@@ -56,6 +98,9 @@ def main() -> int:
     build.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="elisapkg-transaction-", dir=build) as raw:
         check_parallel_commands(Path(raw))
+        check_parallel_first_resolves(Path(raw))
+        check_replacement_files_are_not_sources(Path(raw))
+        check_unreadable_journal_is_kept(Path(raw))
         project = Path(raw) / "project"
         run("init", str(project), "--name", "app", cwd=ROOT, expected=0)
         run("resolve", cwd=project, expected=0)
