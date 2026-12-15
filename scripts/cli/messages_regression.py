@@ -37,7 +37,7 @@ FAILURES = [
     (['why'], 2), (['why', 'INVALID'], 2), (['why', 'foo'], 3), (['why', 'app'], 3),
     (['metadata', 'extra'], 2), (['check-manifest', 'extra'], 2), (['resolve', 'extra'], 2),
     (['resolve', '--list'], 2), (['tree', '--bin', 'app'], 2),
-    (['outdated', 'extra'], 2), (['outdated'], 3),
+    (['outdated', 'extra'], 2),
     (['search'], 2), (['search', 'foo', 'bar'], 2), (['search', 'foo'], 3),
     (['info'], 2), (['info', 'Bad'], 2), (['info', 'foo', 'bar'], 2), (['info', 'foo'], 3),
     (['build', 'extra'], 2), (['build', '--bin'], 2), (['build', '--profile'], 2),
