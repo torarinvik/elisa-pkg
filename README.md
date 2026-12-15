@@ -295,7 +295,7 @@ Run project commands from anywhere inside the project; elisapkg finds `elisapkg.
 | Check a target without building it | `check` | Type-checks and verifies the default target, or the one `--bin`, `--lib` or `--test` names, in the build sandbox. It writes no artifact. |
 | Build and run a program | `run`, or `run --bin app -- ARGS` | Builds the default binary target, then runs it in the directory you ran `elisapkg` from, passing the arguments after `--`. The command exits with the program's status. |
 | Build a release binary | `build --bin app --release` | Places the binary under `.elisapkg/build/release/`. |
-| Run the tests | `test`, or `test --test app-tests` for one | Builds and runs every test target declared in the manifest, then prints `test result: ok. 2 passed; 0 failed`. A failing target does not stop the others, and the command exits with the first failure's status. |
+| Run the tests | `test`, or `test --test app-tests` for one | Builds and runs every test target declared in the manifest, printing `test NAME ... ok` or `FAILED` for each, then `test result: ok. 2 passed; 0 failed`. A failing target does not stop the others, and the command exits with the first failure's status. |
 | Install a local binary | `install --local --bin app` | Installs under `$HOME/.elisapkg/bin` by default. The destination uses the package name. |
 | List installed binaries | `install --list` | Shows each installed program with its version and path. |
 | Remove that installation | `uninstall --local app` | Removes the binary only if it matches its installation receipt. |

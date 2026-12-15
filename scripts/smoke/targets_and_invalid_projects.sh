@@ -86,9 +86,12 @@ EOF
     test "$?" -eq 3
   fi
   grep -qx 'test result: FAILED. 2 passed; 1 failed' "$TEST_TMP/test-all.out"
+  grep -qx 'test broken ... FAILED' "$TEST_TMP/test-all.out"
+  grep -qx 'test more ... ok' "$TEST_TMP/test-all.out"
   grep -qx 'error: test target broken failed' "$TEST_TMP/test-all.err"
   test -x .elisapkg/build/more
-  "$BIN" test --test more >/dev/null
+  "$BIN" test --test more >"$TEST_TMP/test-one.out"
+  printf '%s\n' 'test more ... ok' 'test result: ok. 1 passed; 0 failed' | cmp -s - "$TEST_TMP/test-one.out"
   "$BIN" run --bin tool -- >/dev/null
   # Short flags before `--` are elisapkg's; after it they are the program's.
   "$BIN" run -q -r --bin tool -- -q -v >/dev/null
