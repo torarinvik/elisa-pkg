@@ -249,7 +249,7 @@ export ELISAPKG_INSTALL_PREFIX="$HOME/.elisapkg-example"
 unset ELISAPKG_INSTALL_PREFIX
 ```
 
-The install destination uses the manifest's package name. Without a custom prefix, the binary goes under `$HOME/.elisapkg/bin` in the [elisapkg home](docs/elisapkg-home.md). On Windows, `HOME` falls back to `USERPROFILE`. Use the full path to run it if that directory is missing from your `PATH`. Keep the same prefix for uninstall so it can find the receipt and check that the installed file still matches.
+A program is installed under the name of its `bin` target, so a package with several programs can have them all installed. Without a custom prefix, the binary goes under `$HOME/.elisapkg/bin` in the [elisapkg home](docs/elisapkg-home.md). On Windows, `HOME` falls back to `USERPROFILE`. Use the full path to run it if that directory is missing from your `PATH`. Keep the same prefix for uninstall so it can find the receipt and check that the installed file still matches.
 
 ### 6. Work on several packages at once
 
@@ -296,7 +296,7 @@ Run project commands from anywhere inside the project; elisapkg finds `elisapkg.
 | Build and run a program | `run`, or `run --bin app -- ARGS` | Builds the default binary target, then runs it in the directory you ran `elisapkg` from, passing the arguments after `--`. The command exits with the program's status. |
 | Build a release binary | `build --bin app --release` | Places the binary under `.elisapkg/build/release/`. |
 | Run the tests | `test`, or `test --test app-tests` for one | Builds and runs every test target declared in the manifest, printing `test NAME ... ok` or `FAILED` for each, then `test result: ok. 2 passed; 0 failed`. A failing target does not stop the others, and the command exits with the first failure's status. |
-| Install a local binary | `install --local`, or `install --local --bin app` for one of several | Builds the first `bin` target, or the named one, and installs it under `$HOME/.elisapkg/bin` by default. The destination uses the package name. `install --path PATH` installs the project at PATH. Installing again replaces the earlier version. |
+| Install a local binary | `install --local`, or `install --local --bin app` for one of several | Builds the first `bin` target, or the named one, and installs it under `$HOME/.elisapkg/bin` by default. The program gets the target's name. `install --path PATH` installs the project at PATH. Installing again replaces the earlier version. |
 | List installed binaries | `install --list` | Shows each installed program with its version and path. |
 | Remove that installation | `uninstall app` | Removes the binary only if it matches its installation receipt. |
 | Use the Elisa agent | `agent install`, then `agent ARGS` | Installs a released Elisa agent core, or with `agent link PATH` uses a local checkout, and runs its `elisa-agent` command. See [the elisapkg home](docs/elisapkg-home.md#the-elisa-agent). |

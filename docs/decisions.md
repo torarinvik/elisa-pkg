@@ -197,7 +197,12 @@ cover swapped inodes, writable prefixes and ancestors, symlinked components,
 writable binary or receipt directories, journal recovery states, and macOS ACL
 cases in `scripts/test.sh`.
 
-Installing a package again replaces it, as Cargo and pip do, by running the
+A program is installed under the name of its `bin` target, as with Cargo, so one
+package can have several programs installed. `install --list` and `uninstall` use
+the same name. Earlier versions used the package's name; where the two differ,
+`uninstall PACKAGE` removes the old copy.
+
+Installing a program again replaces it, as Cargo and pip do, by running the
 verified removal above and then a new installation under the same lock. A file
 without a receipt, or one that no longer matches its receipt, is never
 replaced. The new binary is built and verified before the old one is removed,
