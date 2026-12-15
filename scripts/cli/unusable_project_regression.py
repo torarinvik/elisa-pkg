@@ -60,6 +60,15 @@ def check_unwritable_project(app):
     names = ('elisapkg.json', 'elisapkg.lock')
     before = [(app / name).read_bytes() for name in names]
     edits = (['remove', 'util'], ['update'], ['resolve'])
+    # A lock that is up to date needs no writing.
+    try:
+        app.chmod(0o555)
+        assert elisapkg(app, 'resolve').returncode == 0 and elisapkg(app, 'tree').returncode == 0
+    finally:
+        app.chmod(0o755)
+    # Change the dependency, so that every command has something to write.
+    with (app.parent / 'util/src/lib.elisa').open('a') as library:
+        library.write('# changed\n')
     try:
         app.chmod(0o555)
         expect_failure(app, edits[0], 4, 'could not write elisapkg.json; check that the project directory is writable')
