@@ -123,6 +123,11 @@ def check_help(work, home):
             (['test', '--bin', 'app'], 'unexpected argument `--bin` for `elisapkg test`')):
         result = elisapkg(arguments, work / 'app', home)
         assert result.returncode == 2 and f'error: {expected}\n' in result.stderr, (arguments, result)
+    # An unusable directory name comes with a usable --name when one is clear.
+    for directory, suggestion in (('My App', 'did you mean `--name my-app`?'), ('Hello.World__2', 'did you mean `--name hello-world-2`?'), ('2fast', None)):
+        result = elisapkg(['new', directory], work, home)
+        assert result.returncode == 2 and not (work / directory).exists(), (directory, result)
+        assert (suggestion in result.stderr) if suggestion else 'did you mean' not in result.stderr, (directory, result)
     # --json is refused where it would print text, and listed only there.
     for command in ('build', 'clean', 'doctor'):
         result = elisapkg([command, '--json'], work / 'app', home)
