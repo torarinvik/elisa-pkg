@@ -605,3 +605,22 @@ byte for byte, so their locks do not change.
   signed metadata shows those records are exactly what the project still needs.
 
 Fixture: `scripts/registry/mixed_dependency_build_regression.py`.
+
+## D-023: an `ignore` list in the manifest
+
+Every file below a package's root is build input, so a `node_modules` folder or
+a large data set beside the sources could stop every build: by its links, its
+size or its number of files. `ignore` in `elisapkg.json` names what is not part
+of the package.
+
+- **Not `.gitignore`.** Generated sources are often kept out of Git and still
+  needed by the build. Following `.gitignore` would break those projects, and
+  the result of a build would depend on a file that is not about builds.
+- **Nothing is hidden from a build.** The compiler only sees the private copy,
+  which lacks the ignored files. A source that uses one fails to compile, rather
+  than building from a file that the lock and the build receipt do not cover.
+- **Exact paths, no wildcards.** An entry is compared while the tree is walked,
+  so an ignored folder is never opened. The list is short and its effect is easy
+  to see. A `*` is refused, since it would otherwise match nothing.
+
+Fixture: `scripts/cli/ignore_regression.py`.

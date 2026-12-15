@@ -8,7 +8,11 @@ include "./path_order.elisa"
 
 module NativeFileCollection:
     public:
-        def collect_files(root: cstr, output: mutable u8&, capacity: usize) -> i64 can[Memory.Allocate, Unsafe.PointerCast]:
+        # Write the files below `root` to `output` in a fixed order, as
+        # NUL-terminated paths. `ignored` lists NUL-terminated paths below
+        # `root` that are passed over without being opened. Returns the bytes
+        # written or a negative status.
+        def collect_files(root: cstr, ignored: darray[u8]&, output: mutable u8&, capacity: usize) -> i64 can[Memory.Allocate, Unsafe.PointerCast]:
             return -22 if native_strlen(root) == 0.usize() or native_strlen(root) > 4096.usize() or capacity == 0.usize()
             used: mutable usize = 0.usize()
             region output_scope:
@@ -22,7 +26,7 @@ module NativeFileCollection:
                         # relative to its open directory, so no path is
                         # walked twice and none can be swapped in between.
                         root_descriptor: i64 = PlatformNative::open_package_directory_path(root)
-                        if root_descriptor < 0 or not collect_directory(root, root, root_descriptor, &paths, 0.usize(), &visited_nodes):
+                        if root_descriptor < 0 or not collect_directory(root, ignored, root, root_descriptor, &paths, 0.usize(), &visited_nodes):
                             return -75 if visited_nodes > maximum_collect_traversal_nodes
                             return -5
                     while cursor < paths.count |cursor: usize = 0.usize(), split_rows: darray[darray[u8]] = []| -> split_rows:
@@ -85,13 +89,13 @@ module NativeFileCollection:
 
         # Collect the files below the open directory at `path`. Closes the
         # descriptor.
-        def collect_directory(root: cstr, path: cstr, directory_file_descriptor: i64, out: mutable darray[u8]&, depth: usize, visited_nodes: mutable usize&) -> bool can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+        def collect_directory(root: cstr, ignored: darray[u8]&, path: cstr, directory_file_descriptor: i64, out: mutable darray[u8]&, depth: usize, visited_nodes: mutable usize&) -> bool can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             requires directory_file_descriptor >= 0
-            collected: bool = depth <= 64.usize() and collect_open_directory(root, path, directory_file_descriptor, out, depth, visited_nodes)
+            collected: bool = depth <= 64.usize() and collect_open_directory(root, ignored, path, directory_file_descriptor, out, depth, visited_nodes)
             native_close(directory_file_descriptor) == 0 and collected
 
         # Enumerate through a duplicate, which closing the stream closes.
-        def collect_open_directory(root: cstr, path: cstr, directory_file_descriptor: i64, out: mutable darray[u8]&, depth: usize, visited_nodes: mutable usize&) -> bool can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+        def collect_open_directory(root: cstr, ignored: darray[u8]&, path: cstr, directory_file_descriptor: i64, out: mutable darray[u8]&, depth: usize, visited_nodes: mutable usize&) -> bool can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             duplicate: i64 = native_dup(directory_file_descriptor)
             return false if duplicate < 0
             directory: mutable heap void&? = native_fdopendir(duplicate)
@@ -111,7 +115,7 @@ module NativeFileCollection:
                             # exclusions must therefore not depend on d_type.
                             child: darray[u8] = child_path(path, raw, name_length)
                             child_name: cstr = (&child[0]).cast[cstr] can Unsafe.PointerCast
-                            return directory_failure(stream) if not collect_entry(root, directory_file_descriptor, child_name, out, depth, visited_nodes)
+                            return directory_failure(stream) if not collect_entry(root, ignored, directory_file_descriptor, child_name, out, depth, visited_nodes)
                     else:
                         return directory_failure(stream) if NativeErrors::current_errno() != 0
                         break
@@ -133,10 +137,10 @@ module NativeFileCollection:
             child <- child.push(0)
             child
 
-        # Collect one directory entry: skip policy-excluded paths, recurse into
+        # Collect one directory entry: skip policy-excluded and ignored paths, recurse into
         # directories, and record regular files. Returns false when the entry
         # is unsafe, changed while probed, or exceeds a bound.
-        def collect_entry(root: cstr, directory_file_descriptor: i64, child_name: cstr, out: mutable darray[u8]&, depth: usize, visited_nodes: mutable usize&) -> bool can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+        def collect_entry(root: cstr, ignored: darray[u8]&, directory_file_descriptor: i64, child_name: cstr, out: mutable darray[u8]&, depth: usize, visited_nodes: mutable usize&) -> bool can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             child_length: usize = native_strlen(child_name)
             return false if child_length == 0 or child_length > 4096.usize()
             region relative_policy_path_scope:
@@ -144,12 +148,13 @@ module NativeFileCollection:
                 return false if not relative_path_under(root, child_name, &relative_policy_path)
                 return true if PackagePathPolicy::credential_path_forbidden(relative_policy_path)
                 return true if PackagePathPolicy::reserved_source_path_forbidden(relative_policy_path)
+                return true if ByteText::contains_null_terminator_field(ignored, relative_policy_path)
             file_probe: i64 = |out, visited_nodes|
                 leaf: cstr = (&child_name[leaf_offset(child_name, child_length)]).cast[cstr] can Unsafe.PointerCast
                 region nested_directory_scope:
                     nested_directory: i64 = PlatformNative::open_package_directory_component(directory_file_descriptor, leaf)
                     if nested_directory >= 0:
-                        return collect_directory(root, child_name, nested_directory, out, depth + 1.usize(), visited_nodes)
+                        return collect_directory(root, ignored, child_name, nested_directory, out, depth + 1.usize(), visited_nodes)
                 # The directory probe already ruled out a stable directory. Any
                 # failed file open means the entry changed or was unsafe; skipping
                 # it would produce an incomplete source digest.

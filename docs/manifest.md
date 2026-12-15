@@ -45,6 +45,23 @@ breaks this rule: rename it, or leave it out with `exclude`. Files that are not
 selected can have any name, and so can every file of a project you only build.
 A package holds at most 512 files and 64 MiB.
 
+`ignore` lists files and folders that are not part of the package at all, such
+as `node_modules` or a large data set:
+
+```json
+"ignore": ["web/node_modules", "data"]
+```
+
+elisapkg does not open them: they are not copied for builds, a change in them
+does not cause a rebuild, they are never packaged, and they do not count
+towards the limit of 4096 files and 256 MiB (64 MiB per file) for a project you
+build. The program being compiled cannot use them either. Each entry is a path
+from the package root, without wildcards or a final `/`; there can be at most
+256. Write letters such as `å` directly, since JSON escapes are refused. A target's entry file, `elisapkg.json` and `elisapkg.lock` cannot be
+ignored. Use `exclude` instead for files that the build needs but the published
+package does not. Versions of elisapkg before `ignore` was added refuse a
+manifest that has it.
+
 Include/exclude evaluation shares a fixed budget of 16,777,216 work units and
 65,536 dynamic-programming rows across one package walk. Exceeding either bound
 fails packaging with an explicit error instead of silently omitting files.

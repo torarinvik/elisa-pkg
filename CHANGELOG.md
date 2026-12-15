@@ -79,6 +79,8 @@ change behaviour.
   passed over, so a project in a parent directory could be used instead.
 - `add`, `remove` and `build` say which file they could not write in a
   read-only project. They used to fail without a message.
+- `ignore` in `elisapkg.json` leaves files and folders such as `node_modules`
+  or large data sets out of builds and packages.
 - A project can have up to 4096 files. Building one with more than 512 failed
   with an unrelated message.
 - A project can hold files with any name, such as `blåbær.txt`. One with a
