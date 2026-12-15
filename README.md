@@ -317,7 +317,8 @@ For scripts, elisapkg uses exit status `0` for success, `2` for usage errors
 `3` for resolution failures, `4` for source failures, `5` for verification or
 security failures, `6` for build failures, `7` for operation failures, and
 `130` for cancellation. Once a program starts through `run` or `test`, a
-normal exit returns the program's status.
+normal exit returns the program's status, and a program stopped by a signal
+returns 128 plus the signal number, such as `139` for a segmentation fault.
 
 ## Troubleshooting
 

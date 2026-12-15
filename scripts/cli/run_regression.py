@@ -81,6 +81,21 @@ with tempfile.TemporaryDirectory(prefix='run-regression-', dir=ROOT / 'build') a
                              env={k: v for k, v in os.environ.items() if k != 'ELISAPKG_RUN_PROBE'})
     assert without.returncode == 1, without
 
+    # The program `elisapkg new` writes runs and succeeds.
+    fresh = Path(directory) / 'fresh'
+    subprocess.run([BIN, 'new', fresh], check=True, timeout=120, stdout=subprocess.DEVNULL)
+    greeted = subprocess.run([BIN, 'run'], cwd=fresh, capture_output=True, text=True, timeout=600, check=False)
+    assert greeted.returncode == 0 and greeted.stdout == 'Hello, world!\n', greeted
+
+    # A program stopped by a signal is reported, with 128 plus the signal as
+    # the status. Ctrl-C (2) needs no message.
+    for signal_number, message in ((6, 'stopped by signal 6 (aborted)'), (11, 'stopped by signal 11 (segmentation fault)'), (2, None)):
+        (fresh / 'src/main.elisa').write_text(
+            f'@link_name("raise")\nextern native_raise(signal: i32) -> i32\n\ndef main() -> i64:\n    _ = native_raise({signal_number})\n    0\n')
+        stopped = subprocess.run([BIN, 'run'], cwd=fresh, capture_output=True, text=True, timeout=600, check=False)
+        assert stopped.returncode == 128 + signal_number, stopped
+        assert (message in stopped.stderr) if message else 'stopped by signal' not in stopped.stderr, stopped
+
     # A read from the terminal returns what was typed instead of stopping
     # the program, which a background process group would do.
     if os.name == 'posix':

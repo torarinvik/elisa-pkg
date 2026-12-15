@@ -65,12 +65,48 @@ module ProgramCommand:
                     if waited < 0:
                         CliStatus::build_failed
                     else:
-                        # waitpid returns the platform wait status. Preserve a normal child's exit
-                        # code for `run`, and map signal termination to the documented cancellation
-                        # status instead of exposing the platform-specific wait encoding.
-                        status.i64() / 256.i64() if status % 256 == 0 else CliStatus::cancelled
+                        # A wait status holds the terminating signal in its low seven bits,
+                        # or zero there and the exit code in the next byte.
+                        status.i64() / 256.i64() if status % 256 == 0 else stopped_by_signal(status.i64() % 128.i64())
 
     private:
+        # Say that a signal ended the program, and return 128 plus the signal
+        # number, as shells do. Ctrl-C needs no message: whoever pressed it
+        # knows, and 128 + 2 is the documented cancellation status.
+        def stopped_by_signal(signal: i64) -> i64 can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global.Read:
+                static if ELISA_TARGET_OS_WINDOWS:
+                    # Every abnormal end reads as signal 9 there, so it names no cause.
+                    CliOutput::write_error("error: the program ended abnormally\n")
+                    return CliStatus::cancelled
+                if signal != 2:
+                    CliOutput::write_error("error: the program was stopped by signal ")
+                    _ =
+                        number: darray[u8] = ByteText::with_decimal([], signal.u64())
+                        CliOutput::write_bytes(2, number)
+                    CliOutput::write_error(signal_meaning(signal))
+                    CliOutput::write_error("\n")
+                128.i64() + signal
+
+        # What a signal means, for those numbered alike on macOS and Linux.
+        def signal_meaning(signal: i64) -> cstr:
+            if signal == 4:
+                " (illegal instruction)"
+            elif signal == 5:
+                " (trap)"
+            elif signal == 6:
+                " (aborted)"
+            elif signal == 8:
+                " (arithmetic error)"
+            elif signal == 9:
+                " (killed)"
+            elif signal == 11:
+                " (segmentation fault)"
+            elif signal == 15:
+                " (terminated)"
+            else:
+                ""
+
         # Fork the program child. `artifact_path` backs the argument vector's
         # program name, so the caller keeps it alive until the fork copies it.
         def fork_program(artifact_path: darray[u8]&, arguments: mutable darray[cstr]&) -> i64 can[Global.Read, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
