@@ -1,4 +1,4 @@
-# Build a deterministic lockfile for the transitive local dependency graph.
+# Read a project's local dependency graph and render it for the lockfile.
 include "../integrity.elisa"
 include "../json.elisa"
 include "../package/manifest.elisa"
@@ -6,6 +6,8 @@ include "../package/dependency_entry.elisa"
 include "../package/package_identity.elisa"
 include "../platform.elisa"
 include "../resolution/dependency_graph.elisa"
+include "../resolution/registry_roots.elisa"
+include "../resolution/solver.elisa"
 include "../source/fingerprint.elisa"
 include "../text/bytes.elisa"
 include "./files.elisa"
@@ -15,16 +17,85 @@ include "./manifest.elisa"
 
 module LocalLock:
     public:
-        def canonical(name: darray[u8]&, version: darray[u8]&, raw: darray[u8]&, root: darray[u8]&) -> darray[u8] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+        # A project's local packages, and what it asks of a registry.
+        struct Graph:
+            # The lock records of the local packages in name order, separated
+            # by commas; empty when there are none.
+            records: mutable darray[u8]
+            # The project's name and those of its local packages, each
+            # followed by a null byte.
+            names: mutable darray[u8]
+            # The registry requirements of the project and its local packages.
+            requirements: mutable darray[Solver::Constraint]
+
+        def empty_graph() -> Graph:
+            Graph{records: [], names: [], requirements: []}
+
+        # Read the local packages reachable from the manifest `raw` at `root`
+        # and bind each one's manifest and sources. Fails when a package is
+        # unreadable, a source tree is not one a build accepts, or the
+        # packages form a cycle.
+        def read_graph(name: darray[u8]&, raw: darray[u8]&, root: darray[u8]&, out: mutable Graph&) -> bool can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             graph_source_bytes: mutable usize = 0.usize()
-            out: darray[u8] = local_lock_header(name, version, raw, root, &graph_source_bytes)
-            return [] if out.count == 0.usize()
-            graph: mutable DependencyQueue = DependencyQueue{queue: [], record_starts: [], sorted_records: [], edges: [], edge_count: 0.usize(), total: 0.usize()}
-            # The root locks its dev-dependencies too, so tests build from the
-            # same verified graph; queued packages contribute only `dependencies`.
-            [] if not append_local_dependency_records(raw, "dependencies", root, &graph, root_parent) or not append_local_dependency_records(raw, "dev-dependencies", root, &graph, root_parent) else finished_lock(name, &graph, graph_source_bytes, out)
+            root_readable: bool =
+                root_source_digest: mutable darray[u8] = []
+                SourceFingerprint::at_bounded(root, &root_source_digest, SourceFingerprint::maximum_snapshot_bytes, &graph_source_bytes)
+            if root_readable and traversed_project(name, raw, root) is queue:
+                if append_sorted_records(queue.queue, queue.record_starts, queue.sorted_records, queue.total, queue.manifest_digests, graph_source_bytes, []) is records:
+                    ByteText::append(&out.records, records)
+                    append_names(name, queue, &out.names)
+                    append_requirements(queue.requirements, &out.requirements)
+                    true
+                else:
+                    false
+            else:
+                false
+
+        # What the project and its local packages ask of a registry, without
+        # reading their sources.
+        def registry_requirements(name: darray[u8]&, raw: darray[u8]&, root: darray[u8]&, out: mutable darray[Solver::Constraint]&) -> bool can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            if traversed_project(name, raw, root) is queue:
+                append_requirements(queue.requirements, out)
+                return true
+            false
+
+        # The lock of a project without registry requirements, or an empty
+        # array when it would exceed the document limit.
+        def canonical(name: darray[u8]&, version: darray[u8]&, raw: darray[u8]&, graph: Graph&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            header: darray[u8] = Lockfile::header(Lockfile::Format.Local, name, version, raw)
+            if header.count == 0.usize() or graph.records.count > Lockfile::maximum_body_bytes - header.count:
+                []
+            elif graph.records.count == 0.usize():
+                ByteText::with_text(header, "]\n}\n")
+            else:
+                ByteText::with_text(ByteText::with_bytes(header, graph.records), "\n  ]\n}\n")
 
     private:
+        def empty_queue() -> DependencyQueue:
+            DependencyQueue{queue: [], record_starts: [], sorted_records: [], edges: [], edge_count: 0.usize(), total: 0.usize(), manifest_digests: [], requirements: []}
+
+        # Every local package of the project, queued and read, or null when one
+        # cannot be. The root contributes its dev-dependencies too, so tests
+        # build from the same verified graph; queued packages contribute only
+        # `dependencies`.
+        def traversed_project(name: darray[u8]&, raw: darray[u8]&, root: darray[u8]&) -> DependencyQueue? can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            graph: mutable DependencyQueue = empty_queue()
+            graph if append_dependencies(raw, "dependencies", root, &graph, root_parent) and append_dependencies(raw, "dev-dependencies", root, &graph, root_parent) and traverse_dependencies(name, &graph) and graph.sorted_records.count == graph.total else null
+
+        # Queue the local packages under `key` and note its registry requirements.
+        def append_dependencies(raw: darray[u8]&, key: cstr, root: darray[u8]&, graph: mutable DependencyQueue&, parent: usize) -> bool can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            append_local_dependency_records(raw, key, root, graph, parent) and RegistryRoots::append(raw, key, &graph.requirements)
+
+        def append_names(name: darray[u8]&, graph: DependencyQueue&, out: mutable darray[u8]&) -> void can[Memory.Allocate, Abort.Panic]:
+            ByteText::append_terminated(out, name)
+            for record in 0..<graph.total |graph, out|:
+                package: mutable QueuedPackage = empty_queued_package()
+                ByteText::append_terminated(out, package.name) if read_queued_package(graph.queue, graph.record_starts, record, &package)
+
+        def append_requirements(requirements: darray[Solver::Constraint]&, out: mutable darray[Solver::Constraint]&) -> void can[Memory.Allocate, Abort.Panic]:
+            for index in 0..<requirements.count |requirements, out|:
+                out.push(Solver::Constraint{package: requirements[index].package.clone(), requirement: requirements[index].requirement.clone()})
+
         # The breadth-first queue of local packages: NUL-separated
         # path/name/version records, their offsets, the record indexes in
         # name order, and the dependency edges between records.
@@ -35,6 +106,10 @@ module LocalLock:
             edges: mutable darray[usize]
             edge_count: mutable usize
             total: mutable usize
+            # The digest of each queued package's manifest, as it was read.
+            manifest_digests: mutable darray[u8]
+            # The registry requirements of every package read so far.
+            requirements: mutable darray[Solver::Constraint]
 
         # The three fields of one queued package record.
         struct QueuedPackage:
@@ -50,50 +125,23 @@ module LocalLock:
         def empty_queued_package() -> QueuedPackage:
             QueuedPackage{path: [], name: [], version: []}
 
-        # The lock header binding the root manifest, or an empty array when its
-        # digest is unavailable or the root source tree is not one a build
-        # accepts. Adds the root source size to `graph_source_bytes`.
-        def local_lock_header(name: darray[u8]&, version: darray[u8]&, raw: darray[u8]&, root: darray[u8]&, graph_source_bytes: mutable usize&) -> darray[u8] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
-            root_digest: mutable darray[u8] = []
-            root_source_digest: mutable darray[u8] = []
-            [] if not Integrity::sha256_hex(raw, &root_digest) or not SourceFingerprint::at_bounded(root, &root_source_digest, SourceFingerprint::maximum_snapshot_bytes, graph_source_bytes) else lock_header(name, version, root_digest)
-
-        def lock_header(name: darray[u8]&, version: darray[u8]&, root_digest: darray[u8]&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
-            header: mutable darray[u8] = []
-            Lockfile::append_header(&header, Lockfile::Format.Local, name, version, root_digest)
-            header
-
-        # Traverse the queued dependencies and append their records and the footer.
-        def finished_lock(name: darray[u8]&, graph: mutable DependencyQueue&, graph_source_bytes: usize, out: darray[u8]&) -> darray[u8] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
-            return ByteText::with_text(out, "]\n}\n") if graph.total == 0.usize()
-            traversed_manifest_digests: mutable darray[u8] = []
-            [] if not traverse_dependencies(name, graph, &traversed_manifest_digests) or graph.sorted_records.count != graph.total else with_footer(append_sorted_records(graph.queue, graph.record_starts, graph.sorted_records, graph.total, traversed_manifest_digests, graph_source_bytes, out))
-
-        # `body` followed by the lock footer, or an empty array without a body.
-        def with_footer(body: darray[u8]?) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
-            if body is records:
-                footed: mutable darray[u8] = records
-                Lockfile::append_footer(&footed)
-                return footed
-            []
-
         # Breadth-first traversal of the local dependency graph. Each queued
         # package's manifest must name the queued package and version; its
         # own local dependencies join the queue. The graph must be acyclic.
-        def traverse_dependencies(name: darray[u8]&, graph: mutable DependencyQueue&, traversed_manifest_digests: mutable darray[u8]&) -> bool can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+        def traverse_dependencies(name: darray[u8]&, graph: mutable DependencyQueue&) -> bool can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             edge_offsets: mutable darray[usize] = [0.usize()]
             while processed < graph.total |edge_offsets, processed: usize = 0.usize()|:
-                return false if not traverse_queued_package(name, graph, processed, traversed_manifest_digests)
+                return false if not traverse_queued_package(name, graph, processed)
                 processed <- processed + 1.usize()
                 edge_offsets <- edge_offsets.push(graph.edges.count)
             DependencyGraph::is_acyclic(graph.total, graph.edges, edge_offsets)
 
         # Read queued package `processed`, queue its dependencies, and record
         # the digest of the manifest the traversal used.
-        def traverse_queued_package(name: darray[u8]&, graph: mutable DependencyQueue&, processed: usize, traversed_manifest_digests: mutable darray[u8]&) -> bool can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+        def traverse_queued_package(name: darray[u8]&, graph: mutable DependencyQueue&, processed: usize) -> bool can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             package_root: mutable darray[u8] = []
             child_raw: mutable darray[u8] = []
-            read_queued_manifest(name, graph.queue, graph.record_starts, processed, &package_root, &child_raw) and append_local_dependency_records(child_raw, "dependencies", package_root, graph, processed) and append_manifest_digest(child_raw, traversed_manifest_digests)
+            read_queued_manifest(name, graph.queue, graph.record_starts, processed, &package_root, &child_raw) and append_dependencies(child_raw, "dependencies", package_root, graph, processed) and append_manifest_digest(child_raw, &graph.manifest_digests)
 
         def append_manifest_digest(manifest: darray[u8]&, out: mutable darray[u8]&) -> bool can[Memory.Allocate, Abort.Panic]:
             digest: mutable darray[u8] = []
@@ -256,7 +304,7 @@ module LocalLock:
             dependency_start: usize = Json::root_value_offset(raw, key)
             dependency_start >= raw.count or append_dependency_object(raw, dependency_start, Json::object_end(raw, dependency_start), package_root, graph, parent)
 
-        # Queue every entry of the dependency object `start..finish`.
+        # Queue every local entry of the dependency object `start..finish`.
         def append_dependency_object(raw: darray[u8]&, start: usize, finish: usize, package_root: darray[u8]&, graph: mutable DependencyQueue&, parent: usize) -> bool can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             return false if finish <= start or finish >= raw.count or raw[start] != 123
             # The loop returns once the entries end exactly at the object close.
@@ -266,7 +314,7 @@ module LocalLock:
                 return false if graph.edge_count >= LocalBuildPlan::maximum_edges or not DependencyEntry::read(raw, cursor, finish, &entry)
                 graph.edge_count <- graph.edge_count + 1.usize()
                 cursor <- DependencyEntry::next_start(raw, entry.object_end, finish)
-                return false if cursor > finish or not add_dependency_entry(raw, entry, package_root, graph, parent)
+                return false if cursor > finish or (Json::object_has_key(raw, entry.object_start, entry.object_end, "path") and not add_dependency_entry(raw, entry, package_root, graph, parent))
 
         # Load the package one entry names, require it to declare the entry's
         # name, and queue it or link the record already queued.

@@ -1,6 +1,6 @@
-# `elisapkg.lock` schemas version 2 and 3
+# `elisapkg.lock` schemas version 2, 3 and 4
 
-The lockfile records the exact resolution policy and selected package bytes. It is generated but intended to be committed. `--locked` and `--frozen` never edit it; a missing or byte-different lock is an error. Normal `resolve` writes the file only after validation succeeds. `fetch` validates the root manifest fingerprint first; for registry lock v3 it then checks every exact record against freshly authenticated metadata before caching the archive.
+The lockfile records the exact resolution policy and selected package bytes. It is generated but intended to be committed. `--locked` and `--frozen` never edit it; a missing or byte-different lock is an error. Normal `resolve` writes the file only after validation succeeds. `fetch` validates the root manifest fingerprint first; for a lock with registry packages (v3 and v4) it then checks every exact record against freshly authenticated metadata before caching the archive.
 
 Use `fetch --locked` without package arguments to select releases from
 `elisapkg.lock`. A named `fetch PACKAGE VERSION` selects a release independently
@@ -11,7 +11,19 @@ Package version strings in both local and registry lock records use the same
 input and are rejected when their version text is malformed or exceeds that
 bound.
 
-The first local release emits:
+The version says which kinds of dependency the project has, counting those of
+its local packages:
+
+| Version | `packages` holds | `local-packages` holds |
+| --- | --- | --- |
+| 2 | local packages | not present |
+| 3 | registry packages | not present |
+| 4 | registry packages | local packages |
+
+`resolve` picks the version, so adding the first dependency of the other kind
+changes it. An older elisapkg refuses a version 4 lock as one it cannot read.
+
+A lock without registry packages looks like this:
 
 ```json
 {
@@ -32,9 +44,24 @@ direct version constraints without contacting a registry. `fetch` revalidates
 registry records against freshly authenticated metadata and can cache their
 signed metadata and archives. Offline and frozen `fetch` operations can
 validate matching cached signature and archive evidence. `build`, `run`,
-`test`, and `check` compile a v3 graph only from that cached evidence, after
+`test`, and `check` compile registry packages only from that cached evidence, after
 running the same offline verification (D-020); they never contact a registry,
 so a release that has not been fetched fails the build.
+
+A version 4 lock uses the resolver identifier `elisapkg-mixed-v1`. Its
+`packages` records are those of version 3 and its `local-packages` records
+those of version 2. One solution covers the registry requirements of the
+project and of every local package, so they share one release of each registry
+package. Package names are unique across both lists and the project itself: a
+registry package with the name of a local one is refused, since source code
+could not tell them apart.
+
+Offline commands, including builds, may update a lock that has registry
+packages when only `elisapkg.json` or a local package changed. The registry
+records are kept as they are, and the update happens only if the cached,
+signed metadata shows they are still exactly the releases the project needs.
+Otherwise the lock is left alone and the command asks for `elisapkg resolve`.
+`--locked` and `--frozen` never update it.
 
 During a normal registry refresh, versions in the previous lock are soft
 candidate-order preferences: a still-valid locked version is tried first, but

@@ -1,4 +1,4 @@
-# Reconstruct the build graph of a registry lock from its verified cached archives.
+# Extract one registry release of a lock from its verified cached archive, for BuildPlan.
 include "../archive.elisa"
 include "../cache.elisa"
 include "../json.elisa"
@@ -14,23 +14,14 @@ include "./manifest.elisa"
 
 module RegistryBuildPlan:
     public:
-        # Extract every release the registry lock selects, then order the ones
-        # the target compiles exactly as a local plan does: all of them for a
-        # test target, otherwise only those the root manifest's
-        # `dependencies` reach. The caller has already verified the lock's
-        # cached evidence offline. Each archive is read from the cache again
+        # Extract the release whose lock record starts at `record_start` and
+        # add it to `packages`. The caller has already verified the lock's
+        # cached evidence offline. The archive is read from the cache again
         # and used only when those bytes hash to the locked digest, so no
         # cached path is trusted on its own.
-        def read_ordered_includes[@r](lock: darray[u8]&, root_manifest: darray[u8]&, include_development: bool, root_entry: cstr, source_byte_budget: usize, aggregate: mutable darray[u8]&, has_dependencies: mutable bool&, packages: mutable darray[LocalBuildGraph::Package]& @r, order: mutable darray[usize]& @r) -> bool can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
-            aggregate.resize(0)
-            has_dependencies <- false
-            packages.resize(0)
-            order.resize(0)
-            record_starts: mutable darray[usize] = []
-            return false if not:
-                Lockfile::version_is(lock, Lockfile::registry_version)
-                read_record_starts(lock, &record_starts)
-            read_packages(lock, record_starts, source_byte_budget, packages) and (include_development or selected_dependency_graph(root_manifest, packages)) and LocalBuildPlan::published_includes(packages, order, root_entry, aggregate, has_dependencies)
+        def read_package_record[@r](lock: darray[u8]&, record_start: usize, source_byte_budget: usize, totals: mutable LocalBuildPlan::PlanTotals&, packages: mutable darray[LocalBuildGraph::Package]& @r) -> bool can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            package: mutable LocalBuildGraph::Package @r = LocalBuildGraph::Package{name: [], root: [], entry: [], relative_entry: [], source_digest: [], snapshot_entry: [], dependency_names: [], dependents: [], remaining_dependencies: 0, included: true}
+            read_package_fields(lock, record_start, source_byte_budget, totals, &package) and pushed_package(packages, package)
 
     private:
         # The archive a lock record selects.
@@ -38,21 +29,6 @@ module RegistryBuildPlan:
             version: mutable darray[u8]
             digest: mutable darray[u8]
             size: mutable u64
-
-        def read_record_starts(lock: darray[u8]&, record_starts: mutable darray[usize]&) -> bool can[Memory.Allocate, Abort.Panic]:
-            packages_start: usize = Json::root_value_offset(lock, "packages")
-            packages_end: usize = Json::array_end(lock, packages_start)
-            packages_start < lock.count and packages_end > packages_start and Lockfile::registry_record_starts(lock, packages_start, packages_end, record_starts) and record_starts.count <= LocalBuildPlan::maximum_packages
-
-        # Records arrive in strictly increasing name order, as the lock
-        # validation already required.
-        def read_packages[@r](lock: darray[u8]&, record_starts: darray[usize]&, source_byte_budget: usize, packages: mutable darray[LocalBuildGraph::Package]& @r) -> bool can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
-            for record_index in 0..<record_starts.count |packages, totals: LocalBuildPlan::PlanTotals = LocalBuildPlan::PlanTotals{graph_edges: 0.usize(), source_bytes: 0.usize()}| -> true:
-                return false if not read_package_record(lock, record_starts[record_index], source_byte_budget, &totals, packages)
-
-        def read_package_record[@r](lock: darray[u8]&, record_start: usize, source_byte_budget: usize, totals: mutable LocalBuildPlan::PlanTotals&, packages: mutable darray[LocalBuildGraph::Package]& @r) -> bool can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
-            package: mutable LocalBuildGraph::Package @r = LocalBuildGraph::Package{name: [], root: [], entry: [], relative_entry: [], source_digest: [], snapshot_entry: [], dependency_names: [], dependents: [], remaining_dependencies: 0, included: true}
-            read_package_fields(lock, record_start, source_byte_budget, totals, &package) and pushed_package(packages, package)
 
         # The package's buffers live in the caller's region, so it is pushed here
         # rather than in a nested scope.
@@ -107,14 +83,6 @@ module RegistryBuildPlan:
                 ByteText::append(&package.dependency_names, constraint_names(dependencies))
                 totals.graph_edges + dependencies.count
             true
-
-        # Include only the releases reachable from the root's `dependencies`.
-        def selected_dependency_graph(root_manifest: darray[u8]&, packages: mutable darray[LocalBuildGraph::Package]&) -> bool can[Memory.Allocate, Abort.Panic]:
-            roots: mutable darray[Solver::Constraint] = []
-            region has_local_dependency_scope:
-                has_local_dependency: mutable bool = false
-                return false if not RegistryRoots::collect_dependencies(root_manifest, &roots, &has_local_dependency) or has_local_dependency
-            LocalBuildGraph::select_reachable(packages, constraint_names(roots))
 
         # Each constraint's package name followed by a NUL.
         def constraint_names(constraints: darray[Solver::Constraint]&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:

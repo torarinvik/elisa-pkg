@@ -8,6 +8,7 @@ include "../package/model.elisa"
 include "../package/package_identity.elisa"
 include "../platform.elisa"
 include "../project/files.elisa"
+include "../project/local_lock.elisa"
 include "../project/lock_resolution.elisa"
 include "../project/lock_validation.elisa"
 include "../project/lockfile.elisa"
@@ -16,10 +17,10 @@ include "../project/manifest_diagnosis.elisa"
 include "./commands/tree_command.elisa"
 include "../project/transaction.elisa"
 include "../registry.elisa"
-include "../resolution/registry_roots.elisa"
 include "../resolution/semver.elisa"
 include "../resolution/solver.elisa"
 include "../text/bytes.elisa"
+include "./fetch_offline.elisa"
 include "./output.elisa"
 include "./project_context.elisa"
 include "./messages/problems.elisa"
@@ -351,10 +352,9 @@ module ResolutionCommand:
 
         def resolve_against_lock(start: darray[u8]&, run: ResolveRun, manifest: ManifestDocument&, reported: ManifestDocument&, lock_state: i64, preferred_lock: darray[u8]&) -> CliStatus::ExitStatus can[Global{Read,Write}, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             can Global{Read,Write}:
-                mode: i64 = lock_replay_mode(manifest.raw, run.options)
-                CliProblem::invalid_manifest(CliStatus::resolution_failed) if mode == replay_unavailable else replay_lock(start, run, manifest, reported, lock_state, preferred_lock) if mode == replay_existing else resolve_new_lock(start, run, manifest, reported, lock_state, preferred_lock)
+                mode: i64 = lock_replay_mode(start, manifest, run.options)
+                replay_lock(start, run, manifest, reported, lock_state, preferred_lock) if mode == replay_existing else resolve_new_lock(start, run, manifest, reported, lock_state, preferred_lock)
 
-        const replay_unavailable: i64 = -1
         const resolve_fresh: i64 = 0
         const replay_existing: i64 = 1
 
@@ -363,26 +363,37 @@ module ResolutionCommand:
         # never consults a provider or refreshes signed metadata, so a registry
         # graph without a lock is unavailable offline; local graphs resolve
         # normally and use the same canonical byte comparison.
-        # Returns `replay_unavailable` when the manifest's registry roots
-        # cannot be read.
-        def lock_replay_mode(raw: darray[u8]&, options: Model::CommandOptions) -> i64 can[Memory.Allocate, Abort.Panic]:
-            replay_existing if options.locked or options.frozen else resolve_fresh if not options.offline else offline_replay_mode(raw)
+        def lock_replay_mode(start: darray[u8]&, manifest: ManifestDocument&, options: Model::CommandOptions) -> i64 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            replay_existing if options.locked or options.frozen else resolve_fresh if not options.offline else offline_replay_mode(start, manifest)
 
-        def offline_replay_mode(raw: darray[u8]&) -> i64 can[Memory.Allocate, Abort.Panic]:
+        # An unreadable local graph is left for the resolution to report, which
+        # stops before it would contact a registry.
+        def offline_replay_mode(start: darray[u8]&, manifest: ManifestDocument&) -> i64 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             registry_roots: mutable darray[Solver::Constraint] = []
-            has_local_dependency: mutable bool = false
-            (replay_existing if registry_roots.count > 0.usize() else resolve_fresh) if RegistryRoots::collect(raw, &registry_roots, &has_local_dependency) else replay_unavailable
+            replay_existing if LocalLock::registry_requirements(manifest.name, manifest.raw, start, &registry_roots) and registry_roots.count > 0.usize() else resolve_fresh
 
-        def replay_lock(start: darray[u8]&, run: ResolveRun, manifest: ManifestDocument&, reported: ManifestDocument&, lock_state: i64, preferred_lock: darray[u8]&) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
-            can Global.Read:
+        def replay_lock(start: darray[u8]&, run: ResolveRun, manifest: ManifestDocument&, reported: ManifestDocument&, lock_state: i64, preferred_lock: darray[u8]&) -> CliStatus::ExitStatus can[Global{Read,Write}, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global{Read,Write}:
                 if lock_state == -2:
                     lock_refused(run.options, "elisapkg.lock does not exist", "write")
                 elif not Lockfile::readable(preferred_lock):
                     lock_refused(run.options, "elisapkg.lock is not a lockfile this version of elisapkg can read", "replace")
-                elif not LockValidation::matches_manifest(manifest.raw, preferred_lock, manifest.name, manifest.version, start):
-                    lock_refused(run.options, "elisapkg.lock no longer matches elisapkg.json or a dependency's sources", "update")
-                else:
+                elif LockValidation::matches_manifest(manifest.raw, preferred_lock, manifest.name, manifest.version, start):
                     report_resolved(reported, run)
+                else:
+                    # Offline mode alone may still bring the local part up to date.
+                    refreshed: darray[u8] = [] if run.options.locked or run.options.frozen else refreshed_lock(start, manifest, preferred_lock)
+                    publish_and_report(refreshed, manifest.raw, lock_state, preferred_lock, run, reported) if refreshed.count > 0.usize() else lock_refused(run.options, "elisapkg.lock no longer matches elisapkg.json or a dependency's sources", "update")
+
+        # The lock with the project's manifest and local packages brought up to
+        # date, so editing one does not need a registry. Empty when the locked
+        # releases are not exactly what the project now asks for, or their
+        # signed metadata is not cached to tell.
+        def refreshed_lock(start: darray[u8]&, manifest: ManifestDocument&, lock: darray[u8]&) -> darray[u8] can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global.Read:
+                refreshed: darray[u8] = LockResolution::with_current_local_packages(manifest.name, manifest.version, manifest.raw, start, lock)
+                requirements: mutable darray[Solver::Constraint] = []
+                refreshed if refreshed.count > 0.usize() and LockValidation::matches_manifest(manifest.raw, refreshed, manifest.name, manifest.version, start) and LocalLock::registry_requirements(manifest.name, manifest.raw, start, &requirements) and FetchOffline::matches_signed_graph(requirements, refreshed) else []
 
         # Say why a lock-preserving mode stopped and how to bring the lock up
         # to date, as Cargo does for `--locked`.
@@ -391,10 +402,12 @@ module ResolutionCommand:
                 CliOutput::write_error("error: ")
                 CliOutput::write_error(problem)
                 CliOutput::write_error(", and ")
-                CliOutput::write_error("--frozen" if options.frozen else "--offline" if options.offline and not options.locked else "--locked")
-                CliOutput::write_error(" does not let elisapkg ")
+                # Builds work offline without being asked to, so do not blame
+                # an option the user may not have given.
+                CliOutput::write_error("--frozen does not let elisapkg " if options.frozen else "--locked does not let elisapkg " if options.locked else "elisapkg cannot ")
                 CliOutput::write_error(change)
-                CliOutput::write_error(" it\n\n  run `elisapkg resolve`, review the change to elisapkg.lock, then run the command again\n")
+                CliOutput::write_error(" it\n" if options.locked or options.frozen else " it without the registry\n")
+                CliOutput::write_error("\n  run `elisapkg resolve`, review the change to elisapkg.lock, then run the command again\n")
                 CliStatus::resolution_failed
 
         def resolve_new_lock(start: darray[u8]&, run: ResolveRun, manifest: ManifestDocument&, reported: ManifestDocument&, lock_state: i64, preferred_lock: darray[u8]&) -> CliStatus::ExitStatus can[Global{Read,Write}, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
