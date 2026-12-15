@@ -18,7 +18,8 @@ No command uses any of this yet, and remote operations stay disabled.
 | Saving accepted roots, and refreshing them in order | Missing |
 | Timestamp, snapshot and targets, with expiry, exact bytes and version links | Built (`TufChain`) |
 | Refusing a snapshot that drops a package or moves one back | Built (`TufChain`) |
-| Package delegations and release targets | Missing |
+| Which keys may publish a package, and the package's own signed file | Built (`TufDelegations`) |
+| The releases listed in that file | Missing |
 | Downloads over HTTPS | Missing |
 | Official conformance suite and independent security review | Missing |
 

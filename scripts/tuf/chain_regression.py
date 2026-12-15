@@ -3,16 +3,11 @@
 
 from __future__ import annotations
 
-import calendar
-import hashlib
 from pathlib import Path
 import tempfile
 
-from fixtures import ROOT, Checks, Signer, compile_probe, root_for
+from fixtures import NOW, ROOT, Checks, Repository, compile_probe, described, signed
 
-
-# 2026-12-15T12:00:00Z; the fixtures expire a day later unless a case says so.
-NOW = calendar.timegm((2026, 12, 15, 12, 0, 0))
 
 PROBE = f'''include "{ROOT / "src/tuf/chain.elisa"}"
 
@@ -35,34 +30,6 @@ def main(argument_count: i64, argument_vector: mutable void&) -> i64 can[Memory.
     return TufChain::verify_snapshot(file, parent, root, now).i64() if Platform::c_string_equal(arguments[1].cast[cstr], "snapshot")
     TufChain::verify_targets(file, parent, root, now).i64()
 '''
-
-
-def described(path: Path, version: int, **changes: object) -> dict[str, object]:
-    content = path.read_bytes()
-    entry = {"version": version, "length": len(content), "hashes": {"sha256": hashlib.sha256(content).hexdigest()}, **changes}
-    return {name: value for name, value in entry.items() if value != "absent"}
-
-
-def signed(role: str, version: int, **content: object) -> dict[str, object]:
-    return {"_type": role, "spec_version": "1.0.31", "version": version, "expires": "2026-12-16T12:00:00Z", **content}
-
-
-class Repository:
-    """One valid chain whose roles each have a key of their own."""
-
-    def __init__(self, checks: Checks, work: Path) -> None:
-        self.checks = checks
-        self.signers = {name: Signer(work, name) for name in ("root", "timestamp", "snapshot", "targets")}
-        self.root_content = root_for(list(self.signers.values()), 1)
-        for name, signer in self.signers.items():
-            self.root_content["roles"][name]["keyids"] = [signer.identifier]
-        self.root = self.write("root", self.root_content)
-        self.targets = self.write("targets", signed("targets", 5, targets={}))
-        self.snapshot = self.write("snapshot", signed("snapshot", 4, meta={"targets.json": described(self.targets, 5)}))
-        self.timestamp = self.write("timestamp", signed("timestamp", 3, meta={"snapshot.json": described(self.snapshot, 4)}))
-
-    def write(self, role: str, content: object, name: str | None = None, signer: str | None = None) -> Path:
-        return self.checks.write(f"{name or role}.json", content, [self.signers[signer or role]])
 
 
 def check_timestamp(repository: Repository) -> None:

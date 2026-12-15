@@ -1,0 +1,135 @@
+# Which keys may publish each package.
+#
+# The top-level targets file publishes no package itself. It gives each package
+# a role of its own, whose keys can sign releases of that package and no other.
+include "../json.elisa"
+include "../package/package_identity.elisa"
+include "../platform/path_order.elisa"
+include "../text/bytes.elisa"
+include "../tuf.elisa"
+include "./header.elisa"
+include "./members.elisa"
+include "./references.elisa"
+include "./role_keys.elisa"
+include "./signatures.elisa"
+
+module TufDelegations:
+    public:
+        # What keeps a checked targets file from being a list of package roles.
+        def problem(targets: darray[u8]&) -> Tuf::ValidationCode can[Memory.Allocate, Abort.Panic]:
+            return Tuf::ValidationCode.MalformedMetadata if not publishes_no_package(targets)
+            # A registry without packages needs no delegations.
+            if not has_member(targets, TufHeader::signed_start(targets), "delegations"):
+                Tuf::ValidationCode.WellFormed
+            else:
+                keys_start: usize = TufMembers::start_of(targets, delegations_start(targets), "keys", 123)
+                if keys_start == TufMembers::missing or TufMembers::start_of(targets, delegations_start(targets), "roles", 91) == TufMembers::missing:
+                    Tuf::ValidationCode.MalformedDelegation
+                elif Json::entries(targets, keys_start).count > Tuf::maximum_delegation_keys:
+                    Tuf::ValidationCode.ResourceLimit
+                else:
+                    roles_problem(targets, package_roles(targets))
+
+        # Check the release file of `package` against checked targets, which
+        # must have passed `problem`, and the snapshot that describes both.
+        def verify_package(metadata: darray[u8]&, package: darray[u8]&, snapshot: darray[u8]&, targets: darray[u8]&, now: u64) -> Tuf::ValidationCode can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            role_start: usize = role_of(targets, package)
+            return Tuf::ValidationCode.UnknownPackage if role_start == TufMembers::missing
+            file_name: darray[u8] =
+                name: mutable darray[u8] = ByteText::with_text(ByteText::with_bytes(ByteText::with_text([], role_prefix), package), ".json")
+                name <- name.push(0)
+                name
+            listed_name: cstr = (&file_name[0]).cast[cstr] can Unsafe.PointerCast
+            return Tuf::ValidationCode.WrongReference if not TufReferences::describes(snapshot, listed_name, metadata)
+            header: Tuf::ValidationCode = TufHeader::problem(metadata, "targets")
+            if header != Tuf::ValidationCode.WellFormed:
+                header
+            else:
+                signatures: Tuf::ValidationCode = TufSignatures::verify_role(metadata, targets, TufMembers::start_of(targets, delegations_start(targets), "keys", 123), role_start)
+                if signatures != Tuf::ValidationCode.WellFormed:
+                    signatures
+                elif TufHeader::expired(metadata, now):
+                    Tuf::ValidationCode.ExpiredMetadata
+                elif TufHeader::version(metadata) != TufReferences::listed_version(snapshot, listed_name):
+                    Tuf::ValidationCode.WrongReference
+                else:
+                    # A package role may not pass its rights on.
+                    Tuf::ValidationCode.MalformedDelegation if has_member(metadata, TufHeader::signed_start(metadata), "delegations") else Tuf::ValidationCode.WellFormed
+
+    private:
+        const role_prefix: cstr = "package-"
+        const path_prefix: cstr = "packages/"
+        const path_suffix: cstr = "/*/*.tar"
+
+        def delegations_start(targets: darray[u8]&) -> usize can[Memory.Allocate, Abort.Panic]:
+            TufMembers::start_of(targets, TufHeader::signed_start(targets), "delegations", 123)
+
+        def has_member(raw: darray[u8]&, object_start: usize, wanted: cstr) -> bool:
+            Json::object_has_key(raw, object_start, Json::object_end(raw, object_start), wanted)
+
+        # Every delegated role, in the order listed.
+        def package_roles(targets: darray[u8]&) -> darray[Json::Entry] can[Memory.Allocate, Abort.Panic]:
+            start: usize = TufMembers::start_of(targets, delegations_start(targets), "roles", 91)
+            [] if start == TufMembers::missing else Json::entries(targets, start)
+
+        # Whether there is a list of targets, none of them below `packages/`.
+        def publishes_no_package(targets: darray[u8]&) -> bool can[Memory.Allocate, Abort.Panic]:
+            listed: darray[Json::Entry] =
+                start: usize = TufMembers::start_of(targets, TufHeader::signed_start(targets), "targets", 123)
+                return false if start == TufMembers::missing
+                Json::entries(targets, start)
+            for index in 0..<listed.count |outside: bool = true| -> outside:
+                break false if ByteText::starts_with_text(ByteText::with_range([], targets, listed[index].name_start, listed[index].name_end), path_prefix)
+
+        def roles_problem(targets: darray[u8]&, roles: darray[Json::Entry]) -> Tuf::ValidationCode can[Memory.Allocate, Abort.Panic]:
+            return Tuf::ValidationCode.ResourceLimit if roles.count > Tuf::maximum_delegated_roles
+            first_problem: Tuf::ValidationCode =
+                for index in 0..<roles.count |problem: Tuf::ValidationCode = Tuf::ValidationCode.WellFormed| -> problem:
+                    break problem if problem != Tuf::ValidationCode.WellFormed
+                    problem <- role_problem(targets, roles[index].value_start)
+            # Two roles for one package would leave it unclear whose keys count.
+            first_problem if first_problem != Tuf::ValidationCode.WellFormed or not has_repeated_name(targets, roles) else Tuf::ValidationCode.MalformedDelegation
+
+        # A role must cover exactly its own package and end the search there.
+        def role_problem(targets: darray[u8]&, role_start: usize) -> Tuf::ValidationCode can[Memory.Allocate, Abort.Panic]:
+            if not covers_only(targets, role_start, package_of(targets, role_start)):
+                Tuf::ValidationCode.MalformedDelegation
+            else:
+                keys: TufRoleKeys::RoleKeys = TufRoleKeys::of_role(targets, role_start)
+                # With every key signing, only the list itself can be at fault.
+                Tuf::ValidationCode.MalformedRole if keys.identifiers.count == 0.usize() or keys.threshold == 0.u64() else Tuf::precheck_signature_key_identifiers(keys.identifiers, keys.identifiers, keys.threshold)
+
+        # The package a role is named after, or nothing for another name.
+        def package_of(targets: darray[u8]&, role_start: usize) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            return [] if targets[role_start] != 123
+            package: darray[u8] =
+                name: darray[u8] = TufMembers::text(targets, role_start, "name")
+                return [] if not ByteText::starts_with_text(name, role_prefix)
+                ByteText::with_range([], name, ByteText::text_length(role_prefix), name.count)
+            package if PackageIdentity::valid_name(package) else []
+
+        # Whether the role is named after `package`, stops the search, and has
+        # the package's own path as its only one.
+        def covers_only(targets: darray[u8]&, role_start: usize, package: darray[u8]&) -> bool can[Memory.Allocate, Abort.Panic]:
+            # Only `true` starts with `t`.
+            return false if package.count == 0.usize() or TufMembers::start_of(targets, role_start, "terminating", 116) == TufMembers::missing or has_member(targets, role_start, "path_hash_prefixes")
+            paths: darray[Json::Entry] =
+                start: usize = TufMembers::start_of(targets, role_start, "paths", 91)
+                return false if start == TufMembers::missing
+                Json::entries(targets, start)
+            return false if paths.count != 1.usize() or targets[paths[0].value_start] != 34
+            expected: darray[u8] = ByteText::with_text(ByteText::with_bytes(ByteText::with_text([], path_prefix), package), path_suffix)
+            ByteText::equal(expected, Json::unescaped(targets, paths[0].value_start + 1.usize(), paths[0].value_end - 1.usize()))
+
+        def has_repeated_name(targets: darray[u8]&, roles: darray[Json::Entry]&) -> bool can[Memory.Allocate, Abort.Panic]:
+            names: darray[darray[u8]] = [package_of(targets, roles[index].value_start) for index in 0..<roles.count]
+            order: mutable darray[usize] = [index.usize() for index in 0..<roles.count]
+            CollectedPathOrder::sort_indices(&order, names)
+            for position in 1..<order.count |repeated: bool = false| -> repeated:
+                break true if ByteText::equal(names[order[position - 1]], names[order[position]])
+
+        # Where the role of `package` starts, or `missing`.
+        def role_of(targets: darray[u8]&, package: darray[u8]&) -> usize can[Memory.Allocate, Abort.Panic]:
+            roles: darray[Json::Entry] = package_roles(targets)
+            for index in 0..<roles.count |found: usize = TufMembers::missing| -> found:
+                break roles[index].value_start if package.count > 0.usize() and ByteText::equal(package_of(targets, roles[index].value_start), package)
