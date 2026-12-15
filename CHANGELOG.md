@@ -24,6 +24,10 @@ change behaviour.
   folder. Other commands do not use signed registries yet.
 - `registry release`, `yank`, `unyank`, `revoke` and `sign` prepare and sign a
   package's next release list. elisapkg never sees the private key.
+- `registry add-key` and `remove-key` change the keys of a signed registry or of
+  a package in it, `keys` lists them, and `root` renews the root file.
+- `registry renew` renews a release list without changing a release, also after
+  it has expired.
 - `registry create`, `sign-root` and `targets` create a signed registry and add
   packages to it.
 - `registry snapshot`, `timestamp` and `update` accept signed releases into a

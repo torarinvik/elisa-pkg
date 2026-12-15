@@ -732,3 +732,21 @@ the list of packages name a package that the snapshot does not.
   registry before.** Otherwise a wrong path would start its versions over.
 
 Fixture: `scripts/tuf/commands/creation_regression.py`.
+
+## D-029: keys are added before others are removed
+
+A client refuses a file that is not signed by the keys its root names. If one
+root swapped a key, every file signed with the old key would be refused until
+new ones were in place. elisapkg therefore changes one key at a time: add the
+new one, sign with it, then remove the old one.
+
+- **`update` checks the files in use.** It refuses a root or a list of packages
+  under which a current file would lack signatures, whatever tool made it.
+- **A root is stored by itself.** The files that depend on it can then be
+  checked against a root that clients already see.
+- **The number of signatures that a role needs stays the same.** A key cannot
+  be removed if too few would remain.
+- **Publishers can replace an expired list.** Only they can sign it, and the
+  files above it are still checked as for any client.
+
+Fixture: `scripts/tuf/commands/keys_regression.py`.

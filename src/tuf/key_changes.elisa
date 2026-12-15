@@ -1,0 +1,158 @@
+# Adding keys to a role and removing them, in a registry's root file or in its
+# list of packages.
+#
+# Files that are in use must keep enough valid signatures. A new key is
+# therefore added first, then the role's file is signed with it, and only then
+# is an old key removed. Clients accept the registry at every step.
+include "../json.elisa"
+include "../text/bytes.elisa"
+include "../tuf.elisa"
+include "./authority.elisa"
+include "./canonical_json.elisa"
+include "./delegations.elisa"
+include "./header.elisa"
+include "./members.elisa"
+include "./refresh.elisa"
+include "./role_keys.elisa"
+include "./root.elisa"
+include "./signatures.elisa"
+include "./signing.elisa"
+include "./timestamp.elisa"
+
+module TufKeyChanges:
+    public:
+        const enum Code of u8:
+            Ok
+            AlreadyListed
+            NotListed
+            # The role asks for signatures by more keys than would remain.
+            TooFewKeys
+
+        # One key more or less for a role.
+        struct Change:
+            # `root`, `targets`, `snapshot` or `timestamp`, or `package-NAME`
+            # for the role of a package. Empty to change no role.
+            role: darray[u8]
+            # The key's ID, of 64 hexadecimal digits.
+            identifier: darray[u8]
+            # The 32 bytes of a key to add, or nothing for one to remove.
+            key: darray[u8]
+
+        def no_change() -> Change can[Memory.Allocate, Abort.Panic]:
+            Change{role: [], identifier: [], key: []}
+
+        # What keeps `change` from being made to the role at `role_start`.
+        def problem(authority: darray[u8]&, role_start: usize, change: Change&) -> Code can[Memory.Allocate, Abort.Panic]:
+            requires change.identifier.count == TufRoleKeys::key_identifier_size
+            before: TufRoleKeys::RoleKeys = TufRoleKeys::of_role(authority, role_start)
+            listed: bool = TufRoleKeys::listed(before.identifiers, change.identifier)
+            if change.key.count > 0.usize():
+                Code.AlreadyListed if listed else Code.Ok
+            elif not listed:
+                Code.NotListed
+            else:
+                Code.TooFewKeys if (before.identifiers.count / TufRoleKeys::key_identifier_size).u64() <= before.threshold else Code.Ok
+
+        # Where the role named `name` starts in a checked root, or `missing`.
+        def root_role(root: darray[u8]&, name: darray[u8]&) -> usize can[Memory.Allocate, Abort.Panic]:
+            roles: darray[Json::Entry] = Json::entries(root, member_start(root, "roles", 123))
+            for index in 0..<roles.count |found: usize = TufMembers::missing| -> found:
+                break roles[index].value_start if ByteText::range_equals(root, roles[index].name_start, roles[index].name_end, name)
+
+        # The root after `current`, with `change` made. `signed` is empty when
+        # clients would refuse it.
+        def next_root(current: darray[u8]&, change: Change&, expires: u64, signed: mutable darray[u8]&) -> Tuf::ValidationCode can[Memory.Allocate, Abort.Panic]:
+            signed.resize(0)
+            out: mutable darray[u8] = ByteText::with_text(TufAuthority::opened("root", expires), ",\"consistent_snapshot\":true,\"keys\":{")
+            out <-
+                roles: darray[Json::Entry] = Json::entries(current, member_start(current, "roles", 123))
+                changed: usize = root_role(current, change.role)
+                keys: darray[u8] = keys_text(current, member_start(current, "keys", 123), roles, changed, change)
+                for index in 0..<roles.count |text: darray[u8] = ByteText::with_text(ByteText::with_bytes(out, keys), "},\"roles\":{")| -> text:
+                    opening: darray[u8] = ByteText::with_range(text if index == 0 else ByteText::with_text(text, ","), current, roles[index].name_start - 1.usize(), roles[index].name_end)
+                    text <- ByteText::with_bytes(ByteText::with_text(opening, "\":"), role_text(current, roles[index].value_start, changed, change))
+            out <- ByteText::with_decimal(ByteText::with_text(out, "},\"version\":"), TufHeader::version(current) + 1.u64())
+            TufAuthority::finished(TufSigning::unsigned(ByteText::with_text(out, "}")), signed)
+
+        # The list of packages after `current`, with `change` made to the role
+        # of one package.
+        def next_targets(current: darray[u8]&, change: Change&, changed: usize, expires: u64, signed: mutable darray[u8]&) -> Tuf::ValidationCode can[Memory.Allocate, Abort.Panic]:
+            signed.resize(0)
+            out: mutable darray[u8] = ByteText::with_text(TufAuthority::opened("targets", expires), ",\"delegations\":{\"keys\":{")
+            out <-
+                roles: darray[Json::Entry] = Json::entries(current, TufMembers::start_of(current, member_start(current, "delegations", 123), "roles", 91))
+                keys: darray[u8] = keys_text(current, TufDelegations::keys_start(current), roles, changed, change)
+                for index in 0..<roles.count |text: darray[u8] = ByteText::with_text(ByteText::with_bytes(out, keys), "},\"roles\":[")| -> text:
+                    text <- ByteText::with_bytes(text if index == 0 else ByteText::with_text(text, ","), role_text(current, roles[index].value_start, changed, change))
+            out <- ByteText::with_bytes(ByteText::with_text(out, "]},\"targets\":"), TufAuthority::other_targets(current))
+            out <- ByteText::with_decimal(ByteText::with_text(out, ",\"version\":"), TufHeader::version(current) + 1.u64())
+            TufAuthority::finished(TufSigning::unsigned(ByteText::with_text(out, "}")), signed)
+
+        # The first file in use that would not have enough signatures under
+        # `root`, or nothing. A new registry has no files yet.
+        def file_without_signatures(current: TufRefresh::Files&, root: darray[u8]&) -> darray[u8] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            if lacks_signatures(current.timestamp, root, "timestamp"):
+                ByteText::with_text([], "timestamp.json")
+            elif lacks_signatures(current.snapshot, root, "snapshot"):
+                ByteText::with_text([], "snapshot.json")
+            else:
+                ByteText::with_text([], "targets.json") if lacks_signatures(current.targets, root, "targets") else []
+
+        # Whether a package's release list has enough signatures by the keys
+        # that `targets` gives the package.
+        def signs_package(list: darray[u8]&, package: darray[u8]&, targets: darray[u8]&) -> bool can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            role_start: usize = TufDelegations::role_of(targets, package)
+            role_start != TufMembers::missing and TufSignatures::verify_role(list, targets, TufDelegations::keys_start(targets), role_start) == Tuf::ValidationCode.WellFormed
+
+    private:
+        def member_start(metadata: darray[u8]&, name: cstr, opening: u8) -> usize can[Memory.Allocate, Abort.Panic]:
+            TufMembers::start_of(metadata, TufHeader::signed_start(metadata), name, opening)
+
+        def lacks_signatures(metadata: darray[u8]&, root: darray[u8]&, role: cstr) -> bool can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            metadata.count > 0.usize() and TufRoot::verify_role(metadata, root, role) != Tuf::ValidationCode.WellFormed
+
+        # The IDs of the keys of the role at `role_start`, 64 characters each.
+        # Only the role at `changed` gets the change.
+        def identifiers_after(authority: darray[u8]&, role_start: usize, changed: usize, change: Change&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            before: darray[u8] = TufRoleKeys::of_role(authority, role_start).identifiers
+            return before if role_start != changed
+            return ByteText::with_bytes(before, change.identifier) if change.key.count > 0.usize()
+            for index in 0..<(before.count / TufRoleKeys::key_identifier_size) |kept: darray[u8] = []| -> kept:
+                identifier: darray[u8] = TufRoleKeys::item(before, index, TufRoleKeys::key_identifier_size)
+                continue if ByteText::equal(identifier, change.identifier)
+                kept <- ByteText::with_bytes(kept, identifier)
+
+        # What stands between the braces of the keys. Only keys that a role
+        # still lists are kept, and each once.
+        def keys_text(authority: darray[u8]&, keys_start: usize, roles: darray[Json::Entry]&, changed: usize, change: Change&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            keys: darray[Json::Entry] = Json::entries(authority, keys_start)
+            for index in 0..<roles.count |text: darray[u8] = []| -> text:
+                text <- with_keys(text, authority, keys, identifiers_after(authority, roles[index].value_start, changed, change), change)
+
+        def with_keys(text: darray[u8], authority: darray[u8]&, keys: darray[Json::Entry]&, identifiers: darray[u8], change: Change&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            for index in 0..<(identifiers.count / TufRoleKeys::key_identifier_size) |complete: darray[u8] = text| -> complete:
+                complete <- with_key(complete, authority, keys, TufRoleKeys::item(identifiers, index, TufRoleKeys::key_identifier_size), change)
+
+        def with_key(text: darray[u8], authority: darray[u8]&, keys: darray[Json::Entry]&, identifier: darray[u8], change: Change&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            opening: darray[u8] =
+                name: darray[u8] = ByteText::with_text(ByteText::with_bytes(ByteText::with_text([], "\""), identifier), "\":")
+                return text if ByteText::contains(text, name)
+                ByteText::with_bytes(text if text.count == 0.usize() else ByteText::with_text(text, ","), name)
+            listed: usize = TufRoleKeys::key_value(authority, keys, identifier)
+            ByteText::with_bytes(opening, TufAuthority::key_text(change.key) if listed == TufMembers::missing else CanonicalJson::render(authority, listed))
+
+        # A role as it was, apart from the IDs of its keys.
+        def role_text(authority: darray[u8]&, role_start: usize, changed: usize, change: Change&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            complete: darray[u8] =
+                members: darray[Json::Entry] = Json::entries(authority, role_start)
+                for index in 0..<members.count |text: darray[u8] = identifiers_text(identifiers_after(authority, role_start, changed, change))| -> text:
+                    continue if ByteText::range_equals_text(authority, members[index].name_start, members[index].name_end, "keyids")
+                    text <- ByteText::with_range(ByteText::with_text(text, ","), authority, members[index].name_start - 1.usize(), members[index].value_end)
+            ByteText::with_text(complete, "}")
+
+        # The start of a role, with the list of its key IDs.
+        def identifiers_text(identifiers: darray[u8]) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            listed: darray[u8] = for index in 0..<(identifiers.count / TufRoleKeys::key_identifier_size) |text: darray[u8] = ByteText::with_text([], "{\"keyids\":[")| -> text:
+                opening: darray[u8] = ByteText::with_text(text, "\"" if index == 0 else ",\"")
+                text <- ByteText::with_text(ByteText::with_bytes(opening, TufRoleKeys::item(identifiers, index, TufRoleKeys::key_identifier_size)), "\"")
+            ByteText::with_text(listed, "]")

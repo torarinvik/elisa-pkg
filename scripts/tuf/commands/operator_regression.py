@@ -103,7 +103,7 @@ def check_preparation(publisher: Publisher, operator: Operator) -> None:
     prepared = publisher.new_file()
     publisher.run("prepare a timestamp", 0, "valid until", "registry", "timestamp", "main", "registry", prepared, snapshot)
     operator.refused("another role's key", 5, "by a key of `main`", "sign", prepared, publisher.signature(prepared, role="snapshot"), output)
-    operator.refused("a list without its package", 2, "neither a list of packages, a snapshot nor a timestamp", "sign", listed, publisher.signature(prepared, role="timestamp"), output)
+    operator.refused("a list without its package", 2, "not a root, a list of packages, a snapshot or a timestamp", "sign", listed, publisher.signature(prepared, role="timestamp"), output)
     operator.refused("an output that exists", 2, "already exists", "timestamp", prepared, snapshot)
     operator.update("only a new timestamp", operator.signed("timestamp"))
     operator.refused("a timestamp from before an update", 5, "does not have the version number", "sign", prepared, publisher.signature(prepared, role="timestamp"), output)

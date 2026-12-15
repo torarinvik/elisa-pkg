@@ -65,6 +65,19 @@ module RegistryPublisherCommand:
                     TufPublication::with_status(registry.packages[0].metadata, package, source.name, version, status, expiry(), &signed)
                 write_list(source, package, signed, output) if prepared == TufPublication::Code.Ok else PublicationRefusal::list_problem(package, version, prepared)
 
+        # `registry renew NAME FOLDER PACKAGE OUTPUT`: the same releases, in a
+        # list that expires later or is to be signed with another key.
+        def renew(source: Source&, package: darray[u8]&, output: darray[u8]&) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global.Read:
+                return CliProblem::invalid_package_name(package) if not PackageIdentity::valid_name(package)
+                signed: mutable darray[u8] = []
+                prepared: TufPublication::Code = |signed|
+                    registry: mutable TufClient::Collection = TufClient::empty_collection()
+                    if checked(source, package, output, false, &registry) is refused:
+                        return refused
+                    TufPublication::renewed(registry.packages[0].metadata, package, source.name, expiry(), &signed)
+                write_list(source, package, signed, output) if prepared == TufPublication::Code.Ok else PublicationRefusal::list_problem(package, [], prepared)
+
         # `registry sign NAME FOLDER PACKAGE LIST SIGNATURE OUTPUT`: add one
         # signature to the bytes that were signed, or to a list that has some
         # signatures but not enough yet.
@@ -111,25 +124,30 @@ module RegistryPublisherCommand:
                     TufClient::collect(source.name, source.folder, wanted, registry)
                 if outcome.code == TufClient::Code.Ok:
                     null
-                elif first_list and outcome.code == TufClient::Code.Refused and outcome.refusal == Tuf::ValidationCode.UnpublishedPackage:
-                    without_list(source, package, registry)
+                elif outcome.code == TufClient::Code.Refused and (first_list and outcome.refusal == Tuf::ValidationCode.UnpublishedPackage or is_expired_list(outcome, package)):
+                    read_old_list(source, package, registry)
                 else:
                     RegistryRefusal::registry_problem(source.name, outcome)
 
-        # The same for a package that has its keys, but no list so far.
-        def without_list(source: Source&, package: darray[u8]&, registry: mutable TufClient::Collection&) -> CliStatus::ExitStatus? can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+        # Whether only the list of `package` has expired. Its publisher is the
+        # one who replaces it, and the files above it are checked first.
+        def is_expired_list(outcome: TufClient::Outcome&, package: darray[u8]&) -> bool can[Memory.Allocate, Abort.Panic]:
+            outcome.refusal == Tuf::ValidationCode.ExpiredMetadata and ByteText::contains(outcome.file, ByteText::with_text(ByteText::with_bytes(ByteText::with_text([], ".package-"), package), ".json"))
+
+        # The same for a package whose list has expired, or that has its keys but
+        # no list so far.
+        def read_old_list(source: Source&, package: darray[u8]&, registry: mutable TufClient::Collection&) -> CliStatus::ExitStatus? can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             can Global.Read:
-                _ = |registry|
-                    current: mutable TufRefresh::Files = TufRefresh::no_files()
-                    _ = |current|
-                        outcome: TufClient::Outcome = |current|
-                            now: mutable u64 = 0.u64()
-                            TufClient::inspect(source.name, source.folder, &current, &now)
-                        return RegistryRefusal::registry_problem(source.name, outcome) if outcome.code != TufClient::Code.Ok
-                        outcome.code
+                current: mutable TufRefresh::Files = TufRefresh::no_files()
+                outcome: TufClient::Outcome = |current|
+                    now: mutable u64 = 0.u64()
+                    TufClient::inspect(source.name, source.folder, package, &current, &now)
+                if outcome.code == TufClient::Code.Ok:
                     ByteText::replace(&registry.targets, current.targets)
-                registry.packages.push(TufClient::Package{name: package.clone(), metadata: []})
-                null
+                    registry.packages.push(TufClient::Package{name: package.clone(), metadata: current.package.clone()})
+                    null
+                else:
+                    RegistryRefusal::registry_problem(source.name, outcome)
 
         def write_list(source: Source&, package: darray[u8]&, signed: darray[u8]&, output: darray[u8]&) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             can Global.Read:

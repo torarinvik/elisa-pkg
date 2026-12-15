@@ -1,0 +1,157 @@
+# `elisapkg registry` for the keys of a registry that is in use: list them, add
+# and remove them, and renew the root file that names them.
+include "../../../integrity.elisa"
+include "../../../package/package_identity.elisa"
+include "../../../platform.elisa"
+include "../../../project/files.elisa"
+include "../../../text/bytes.elisa"
+include "../../../tuf.elisa"
+include "../../../tuf/authority.elisa"
+include "../../../tuf/delegations.elisa"
+include "../../../tuf/key_changes.elisa"
+include "../../../tuf/public_key.elisa"
+include "../../../tuf/references.elisa"
+include "../../../tuf/refresh.elisa"
+include "../../../tuf/role_keys.elisa"
+include "../../../tuf/signing.elisa"
+include "../../messages/key_refusal.elisa"
+include "../../messages/publication_refusal.elisa"
+include "../../messages/registry_refusal.elisa"
+include "../../messages/signing_steps.elisa"
+include "../../output.elisa"
+include "../../status.elisa"
+include "./creation_command.elisa"
+include "./operator_command.elisa"
+include "./publisher_command.elisa"
+
+module RegistryKeyCommand:
+    public:
+        # `registry keys NAME FOLDER`: list who may sign what.
+        def list(source: RegistryPublisherCommand::Source&) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global.Read:
+                current: mutable TufRefresh::Files = TufRefresh::no_files()
+                _ = |current|
+                    now: mutable u64 = 0.u64()
+                    if RegistryOperatorCommand::inspected_with(source, [], true, &current, &now) is refused:
+                        return refused
+                    now
+                write_role(current.root, "root")
+                write_role(current.root, "targets")
+                write_role(current.root, "snapshot")
+                write_role(current.root, "timestamp")
+                packages: darray[darray[u8]] = TufDelegations::packages(current.targets)
+                for index in 0..<packages.count |current| -> CliStatus::success:
+                    write_keys(ByteText::with_bytes(ByteText::with_text([], package_prefix), packages[index]), TufRoleKeys::of_role(current.targets, TufDelegations::role_of(current.targets, packages[index])))
+
+        # `registry root NAME FOLDER OUTPUT`: renew the root as it is.
+        def renew_root(source: RegistryPublisherCommand::Source&, output: darray[u8]&) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global.Read:
+                return PublicationRefusal::occupied(output) if ProjectFiles::path_occupied(output)
+                current: mutable TufRefresh::Files = TufRefresh::no_files()
+                expires: u64 = |current|
+                    now: mutable u64 = 0.u64()
+                    if RegistryOperatorCommand::inspected_with(source, [], true, &current, &now) is refused:
+                        return refused
+                    now + RegistryCreationCommand::lifetime_seconds
+                write_root(source, current, TufKeyChanges::no_change(), expires, output)
+
+        # `registry add-key NAME FOLDER OUTPUT OWNER KEY` and `remove-key`.
+        # OWNER is one of the registry's four roles, or `package-NAME`. A key to
+        # remove may also be given by its ID.
+        def change(source: RegistryPublisherCommand::Source&, output: darray[u8]&, owner: darray[u8]&, key: darray[u8]&, adds: bool) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global.Read:
+                return PublicationRefusal::occupied(output) if ProjectFiles::path_occupied(output)
+                package: darray[u8] = package_of(owner)
+                return KeyRefusal::unknown_owner(owner) if not is_registry_role(owner) and not PackageIdentity::valid_name(package)
+                wanted: mutable TufKeyChanges::Change = TufKeyChanges::no_change()
+                if read_change(owner, key, adds, &wanted) is refused:
+                    return refused
+                current: mutable TufRefresh::Files = TufRefresh::no_files()
+                expires: u64 = |current|
+                    now: mutable u64 = 0.u64()
+                    if RegistryOperatorCommand::inspected_with(source, package, package.count == 0.usize(), &current, &now) is refused:
+                        return refused
+                    now + RegistryCreationCommand::lifetime_seconds
+                if package.count == 0.usize():
+                    change_root(source, current, wanted, expires, output)
+                else:
+                    change_package(source, current, package, wanted, expires, output)
+
+    private:
+        const package_prefix: cstr = "package-"
+
+        # ---------- arguments ------------------------------------------------------------
+
+        def is_registry_role(owner: darray[u8]&) -> bool:
+            ByteText::equal_text(owner, "root") or ByteText::equal_text(owner, "targets") or ByteText::equal_text(owner, "snapshot") or ByteText::equal_text(owner, "timestamp")
+
+        # The package in `package-NAME`, or nothing for any other owner.
+        def package_of(owner: darray[u8]&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            ByteText::with_range([], owner, ByteText::text_length(package_prefix), owner.count) if ByteText::starts_with_text(owner, package_prefix) else []
+
+        def read_change(owner: darray[u8]&, key: darray[u8]&, adds: bool, wanted: mutable TufKeyChanges::Change&) -> CliStatus::ExitStatus? can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global.Read:
+                if not adds and key.count == TufRoleKeys::key_identifier_size and Integrity::valid_sha256_hex_range(key, 0.usize(), key.count):
+                    wanted <- TufKeyChanges::Change{role: owner.clone(), identifier: key.clone(), key: []}
+                    return null
+                bytes: darray[u8] =
+                    content: mutable darray[u8] = []
+                    return PublicationRefusal::unreadable_file(key) if not Platform::read_bounded_file(key, SigningSteps::maximum_signature_file_bytes, &content)
+                    TufPublicKey::from_pem(content)
+                return PublicationRefusal::not_a_public_key(key) if bytes.count == 0.usize()
+                identifier: darray[u8] = TufAuthority::identifier(bytes)
+                if adds:
+                    wanted <- TufKeyChanges::Change{role: owner.clone(), identifier: identifier, key: bytes}
+                else:
+                    wanted <- TufKeyChanges::Change{role: owner.clone(), identifier: identifier, key: []}
+                null
+
+        # ---------- changes --------------------------------------------------------------
+
+        def change_root(source: RegistryPublisherCommand::Source&, current: TufRefresh::Files&, wanted: TufKeyChanges::Change&, expires: u64, output: darray[u8]&) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global.Read:
+                problem: TufKeyChanges::Code = TufKeyChanges::problem(current.root, TufKeyChanges::root_role(current.root, wanted.role), wanted)
+                write_root(source, current, wanted, expires, output) if problem == TufKeyChanges::Code.Ok else KeyRefusal::change_problem(wanted.role, problem)
+
+        def write_root(source: RegistryPublisherCommand::Source&, current: TufRefresh::Files&, wanted: TufKeyChanges::Change&, expires: u64, output: darray[u8]&) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global.Read:
+                signed: mutable darray[u8] = []
+                _ = |signed|
+                    problem: Tuf::ValidationCode = TufKeyChanges::next_root(current.root, wanted, expires, &signed)
+                    return RegistryRefusal::file_problem(output, problem) if problem != Tuf::ValidationCode.WellFormed
+                    problem
+                _ =
+                    unsigned: darray[u8] = TufKeyChanges::file_without_signatures(current, TufSigning::unsigned(signed))
+                    return KeyRefusal::key_in_use(unsigned, wanted.role) if unsigned.count > 0.usize()
+                    unsigned
+                RegistryOperatorCommand::write_prepared(source, "prepared root ", signed, expires, output)
+
+        def change_package(source: RegistryPublisherCommand::Source&, current: TufRefresh::Files&, package: darray[u8]&, wanted: TufKeyChanges::Change&, expires: u64, output: darray[u8]&) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global.Read:
+                signed: mutable darray[u8] = []
+                _ = |signed|
+                    refusal: Tuf::ValidationCode = |signed|
+                        role_start: usize = TufDelegations::role_of(current.targets, package)
+                        _ =
+                            problem: TufKeyChanges::Code = TufKeyChanges::problem(current.targets, role_start, wanted)
+                            return KeyRefusal::change_problem(wanted.role, problem) if problem != TufKeyChanges::Code.Ok
+                            problem
+                        TufKeyChanges::next_targets(current.targets, wanted, role_start, expires, &signed)
+                    return RegistryRefusal::file_problem(output, refusal) if refusal != Tuf::ValidationCode.WellFormed
+                    refusal
+                return KeyRefusal::key_in_use(ByteText::with_text(wanted.role.clone(), ".json"), wanted.role) if current.package.count > 0.usize() and not TufKeyChanges::signs_package(current.package, package, TufSigning::unsigned(signed))
+                RegistryOperatorCommand::write_prepared(source, "prepared targets ", signed, expires, output)
+
+        # ---------- listing --------------------------------------------------------------
+
+        def write_role(root: darray[u8]&, role: cstr) -> void can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global.Read:
+                name: darray[u8] = ByteText::with_text([], role)
+                write_keys(name, TufRoleKeys::of_role(root, TufKeyChanges::root_role(root, name)))
+
+        def write_keys(owner: darray[u8]&, keys: TufRoleKeys::RoleKeys&) -> void can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global.Read:
+                SigningSteps::write_parts("", owner, " needs ")
+                SigningSteps::write_parts("", ByteText::with_decimal([], keys.threshold), " signature by one of:\n" if keys.threshold == 1.u64() else " signatures by keys among:\n")
+                for index in 0..<(keys.identifiers.count / TufRoleKeys::key_identifier_size) |keys|:
+                    SigningSteps::write_parts("  ", TufRoleKeys::item(keys.identifiers, index, TufRoleKeys::key_identifier_size), "\n")
