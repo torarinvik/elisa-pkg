@@ -35,6 +35,14 @@ with tempfile.TemporaryDirectory(prefix='cli-review-', dir=ROOT / 'build') as di
         result = subprocess.run([BIN, *command], cwd=project,
                                 capture_output=True, timeout=120, check=False)
         assert result.returncode == 3 and lockfile.read_text() == '{"lock-version":99}\n', (command, result)
+        # Each refusal says what is wrong and how to update the lock.
+        assert b'error: elisapkg.lock' in result.stderr and b'run `elisapkg resolve`' in result.stderr, (command, result)
+    lockfile.unlink()
+    for mode in ('--locked', '--frozen'):
+        result = subprocess.run([BIN, 'resolve', mode], cwd=project, capture_output=True,
+                                text=True, timeout=120, check=False)
+        assert result.returncode == 3 and not lockfile.exists(), (mode, result)
+        assert f'elisapkg.lock does not exist, and {mode} does not let elisapkg write it' in result.stderr, result
     lockfile.write_bytes(local_lock)
     for command in [['resolve', 'unexpected'], ['check-manifest', 'unexpected']]:
         result = subprocess.run([BIN, *command], cwd=project, capture_output=True, timeout=120, check=False)
