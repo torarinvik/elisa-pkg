@@ -23,6 +23,7 @@ change behaviour.
   each target's result.
 - `doctor` shows the elisapkg home and whether installed programs are on
   `PATH`.
+- `add NAME@RANGE` is short for `add NAME --version RANGE`, as in Cargo.
 - `--workspace` works from inside a member, as in Cargo.
 - `metadata` also prints the project's folder, package fields, targets and
   dependencies.
@@ -42,6 +43,7 @@ change behaviour.
 - `--json` is accepted only by commands that print JSON.
 - `check` checks every `bin` and `lib` target, as `build` compiles them, instead
   of only the default one. `check --all-targets` adds the tests.
+- When `ELISAPKG_REGISTRY_DIR` names no directory, the error says so.
 - `package.description` can contain any text, including quotes and backslashes.
 - When a local dependency cannot be used, the error names the package or file
   and says why: the folder moved, the manifest is missing or invalid, the
