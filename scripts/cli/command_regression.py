@@ -520,7 +520,10 @@ with tempfile.TemporaryDirectory(prefix='cli-review-', dir=ROOT / 'build') as di
     assert (nested.stdout, nested.stderr) == (checked.stdout, checked.stderr), nested
     run([BIN, 'resolve', '--workspace'], cwd=workspace, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     assert (workspace / 'app/elisapkg.lock').exists() and (workspace / 'util/elisapkg.lock').exists()
-    for arguments in (['run', '--workspace'], ['add', 'x', '--workspace'],
+    for arguments in (['update', '--workspace'], ['update', '--dry-run', '--color', 'never', '--workspace']):
+        updated = subprocess.run([BIN, *arguments], cwd=workspace, capture_output=True, text=True, timeout=120, check=True)
+        assert updated.stdout.count('elisapkg.lock is already up to date') == 2, updated
+    for arguments in (['run', '--workspace'], ['add', 'x', '--workspace'], ['update', 'util', '--workspace'],
                       ['check-manifest', '--workspace', '--manifest-path', 'app']):
         refused = subprocess.run([BIN, *arguments], cwd=workspace, capture_output=True,
                                  text=True, timeout=120, check=False)
