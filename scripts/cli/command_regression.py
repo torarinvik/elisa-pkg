@@ -37,6 +37,8 @@ with tempfile.TemporaryDirectory(prefix='cli-review-', dir=ROOT / 'build') as di
         assert result.returncode == 3 and lockfile.read_text() == '{"lock-version":99}\n', (command, result)
         # Each refusal says what is wrong and how to update the lock.
         assert b'error: elisapkg.lock' in result.stderr and b'run `elisapkg resolve`' in result.stderr, (command, result)
+        # A lock of an unknown version is not called out of date.
+        assert b'is not a lockfile this version of elisapkg can read' in result.stderr, (command, result)
     lockfile.unlink()
     for mode in ('--locked', '--frozen'):
         result = subprocess.run([BIN, 'resolve', mode], cwd=project, capture_output=True,
@@ -155,7 +157,7 @@ with tempfile.TemporaryDirectory(prefix='cli-review-', dir=ROOT / 'build') as di
         [BIN, 'fetch', '--locked'], cwd=project, env=fetch_environment,
         capture_output=True, text=True, timeout=120, check=False)
     assert invalid_fetch.returncode == 3, invalid_fetch
-    assert 'elisapkg.lock is invalid or does not match the current project' in invalid_fetch.stderr
+    assert 'elisapkg.lock no longer matches elisapkg.json' in invalid_fetch.stderr, invalid_fetch
     assert lockfile.read_text() == invalid_registry_lock
     lockfile.write_bytes(saved_lock)
     colored_fetch = subprocess.run(

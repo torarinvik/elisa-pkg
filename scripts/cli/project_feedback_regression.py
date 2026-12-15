@@ -98,6 +98,13 @@ def check_lock_and_clean(work):
     result = subprocess.run([BIN, 'why', 'unlocked', '--locked'], cwd=unlocked, capture_output=True, text=True, timeout=120, check=False)
     assert result.returncode == 3 and 'elisapkg.lock does not exist, and --locked' in result.stderr, result
     assert not (unlocked / 'elisapkg.lock').exists()
+    # fetch says why it cannot verify instead of failing silently.
+    fetched = subprocess.run([BIN, 'fetch'], cwd=unlocked, capture_output=True, text=True, timeout=120, check=False)
+    assert fetched.returncode == 3 and 'error: elisapkg.lock does not exist or cannot be read' in fetched.stderr, fetched
+    (unlocked / 'elisapkg.lock').write_text('not a lock\n')
+    fetched = subprocess.run([BIN, 'fetch'], cwd=unlocked, capture_output=True, text=True, timeout=120, check=False)
+    assert fetched.returncode == 3 and 'error: elisapkg.lock is not a lockfile this version of elisapkg can read' in fetched.stderr, fetched
+    (unlocked / 'elisapkg.lock').unlink()
     # clean says whether there was anything to remove.
     cleaned = subprocess.run([BIN, 'clean'], cwd=unlocked, capture_output=True, text=True, timeout=120, check=True)
     assert cleaned.stdout == 'nothing to clean\n', cleaned
