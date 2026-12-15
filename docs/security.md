@@ -135,7 +135,7 @@ and it does not replace the pending TUF and publisher-verification work.
 
 The `Trust` module exposes metadata prechecks for expiry, rollback, namespace,
 and algorithm policy plus an exact-byte detached Ed25519 verification gate.
-Verified local-registry selections persist monotonic package/version/archive-
+Verified local-registry selections persist package/version/archive-
 digest/metadata-digest records outside the project in a user-owned trust-state
 file. Trust-state format v4 keys package history by registry-root hash and
 package name, in addition to binding each version to its archive and signed
@@ -156,8 +156,9 @@ kernel `flock` on a persistent protected regular file at `<state>.lock`; the
 inode stays in place and the kernel releases ownership after a process crash.
 The complete state is published with a durable atomic rename. A pre-existing
 legacy lock directory fails closed and is never removed automatically while an
-older process might still be using it. Lower versions and same-version
-archive- or metadata-digest changes fail closed; malformed or unavailable
+older process might still be using it. Lower index generations and same-version
+archive- or metadata-digest changes fail closed, while an older release that the
+current index still lists is accepted; malformed or unavailable
 state is a security error. The default path is
 `trust/<sha256-of-registry-root>.state` in the [elisapkg home](elisapkg-home.md)
 (`$ELISAPKG_HOME`, else `$HOME/.elisapkg`), with `ELISAPKG_TRUST_STATE`

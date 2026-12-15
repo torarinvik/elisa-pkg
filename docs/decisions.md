@@ -138,7 +138,7 @@ SHA-256 digest. The resolver validates the archive as deterministic ustar and
 recomputes its digest before returning success. Registry file reads reject
 symlinked descendants by requiring `realpath` equality, and a no-argument
 locked fetch reauthenticates every v3 record before caching it. Each verified
-selection is persisted outside the project in a per-user monotonic trust-state
+selection is persisted outside the project in a per-user trust-state
 file protected by a persistent regular-file `flock` and durable atomic
 replacement. The lock inode is never unlinked, and the kernel releases its
 ownership after process exit; pre-existing legacy lock directories fail closed
@@ -540,3 +540,25 @@ The receipt binds the lock digest, and with it every archive and metadata
 digest, so a changed lock never reuses an artifact. Expired cached metadata
 fails the build until `fetch` refreshes it. Fixture:
 `scripts/registry/registry_dependency_build_regression.py`.
+
+## D-021: projects may use different releases of one package
+
+Trust state used to keep only the newest release of each package it had seen
+and rejected anything older as a rollback. The state is shared by every project
+of a user, so one project on `base` 2.0.0 stopped all others from resolving or
+fetching `base` 1.1.0, although the signed index listed both.
+
+Trust state now records each release separately. What it still rejects:
+
+- An index with a lower generation, or other bytes at the same generation. A
+  release is recorded only under the index generation that selected it, so an
+  attacker cannot offer old releases by replaying an old index.
+- A recorded release whose archive or metadata digest changed, however many
+  newer releases were recorded since. Before, only the newest was checked.
+
+A project's own version requirements and lockfile decide whether it may move to
+an older release. To withdraw a release, publishers yank it. The state
+format stays version 4; an elisapkg from before this change rejects a state
+that records an older release after a newer one, rather than misreading it.
+Fixtures: `scripts/smoke/registry_trust_state.sh` and
+`scripts/registry/registry_messages_regression.py`.

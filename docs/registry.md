@@ -191,9 +191,11 @@ removed, and the kernel releases the lock after process exit or a crash. A
 pre-existing legacy lock directory fails closed and requires manual removal
 after confirming no older elisapkg process is still using it. The state file
 is published through a temporary file, `fsync`, atomic rename, and
-parent-directory `fsync`. Each package's
-history is monotonic: a lower version is rejected, and a same-version digest
-change is rejected. Format v2 binds package, version, archive digest, and signed
+parent-directory `fsync`. Every
+selected release is recorded with its digests, and a later digest change for the
+same version is rejected. Projects may use different releases of one package, so
+an older release that the current signed index still lists is accepted; replaying
+an older index is what the index generation check above rejects. Format v2 binds package, version, archive digest, and signed
 metadata digest together; changing either digest for an existing version is
 rejected. Legacy records without metadata identity fail closed and are not
 migrated. History is independent of the project lockfile, so

@@ -1,7 +1,7 @@
 # Sourced by scripts/test.sh after the shared smoke setup.
 
-# Persistent trust state is outside the project lockfile. Verify monotonic
-# versions, same-version archive/metadata digest pinning, durable re-entry, and fail-closed
+# Persistent trust state is outside the project lockfile. Verify that releases
+# are recorded in any order, same-version archive/metadata digest pinning, durable re-entry, and fail-closed
 # malformed/duplicate history handling through the public Registry boundary.
 TRUST_STATE_PROBE="$TEST_TMP/trust-state-probe-$$.elisa"
 TRUST_STATE_BIN="$TEST_TMP/trust-state-probe-$$"
@@ -162,11 +162,16 @@ def main() -> i64 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Console.
     metadata_a: mutable darray[u8] = filled(99)
     metadata_b: mutable darray[u8] = filled(100)
     return 1 if Registry::record_trusted(package, v1, digest_a, metadata_a, Platform::wall_clock_seconds().u64() + 3600) != Registry::ResultCode.Ok
-    return 2 if Registry::record_trusted(package, v0, digest_a, metadata_a, Platform::wall_clock_seconds().u64() + 3600) != Registry::ResultCode.RollbackDetected
+    return 2 if Registry::record_trusted(package, v0, digest_a, metadata_a, Platform::wall_clock_seconds().u64() + 3600) != Registry::ResultCode.Ok
     return 3 if Registry::record_trusted(package, v1, digest_b, metadata_a, Platform::wall_clock_seconds().u64() + 3600) != Registry::ResultCode.DigestMismatch
     return 4 if Registry::record_trusted(package, v1, digest_a, metadata_b, Platform::wall_clock_seconds().u64() + 3600) != Registry::ResultCode.DigestMismatch
     return 5 if Registry::record_trusted(package, v2, digest_b, metadata_b, Platform::wall_clock_seconds().u64() + 3600) != Registry::ResultCode.Ok
     return 6 if Registry::record_trusted(package, v2, digest_b, metadata_b, Platform::wall_clock_seconds().u64() + 3600) != Registry::ResultCode.Ok
+    # An older release stays usable, and keeps its digests, after a newer one.
+    return 7 if Registry::record_trusted(package, v1, digest_a, metadata_a, Platform::wall_clock_seconds().u64() + 3600) != Registry::ResultCode.Ok
+    return 8 if Registry::record_trusted(package, v0, digest_b, metadata_a, Platform::wall_clock_seconds().u64() + 3600) != Registry::ResultCode.DigestMismatch
+    return 9 if Registry::verify_trusted(package, v1, digest_a, metadata_a, Platform::wall_clock_seconds().u64() + 3600) != Registry::ResultCode.Ok
+    return 10 if Registry::verify_trusted(package, v1, digest_b, metadata_b, Platform::wall_clock_seconds().u64() + 3600) != Registry::ResultCode.DigestMismatch
     return 0
 EOF
 ELISA_STAGE1_BIN="${ELISA_STAGE1_BIN:-$ELISA_COMPILER_ROOT/bin/elisac-stage1}" \
