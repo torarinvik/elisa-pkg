@@ -267,7 +267,7 @@ Add `--workspace` to a project command to run it in every member, in the listed 
 "$ELISAPKG" test --workspace
 ```
 
-Each member is an ordinary package with its own `elisapkg.json` and `elisapkg.lock`. A note on standard error names each member before its output. The command stops at the first member that fails and exits with that member's status. `run`, `install`, `uninstall` and `publish` name one package, so they don't accept `--workspace`; `add`, `remove` and `update` edit one manifest, so run those in the member's directory.
+Each member is an ordinary package with its own `elisapkg.json` and `elisapkg.lock`. A note on standard error names each member before its output. The command stops at the first member that fails and exits with that member's status. `run`, `install`, `uninstall` and `publish` name one package, so they don't accept `--workspace`; `add` and `remove` edit one manifest, so run those in the member's directory, and `update` accepts `--workspace` only without package names.
 
 ## Verifying a CI build candidate
 
