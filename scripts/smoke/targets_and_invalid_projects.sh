@@ -98,6 +98,14 @@ EOF
   # Short flags before `--` are elisapkg's; after it they are the program's.
   "$BIN" run -q -r --bin tool -- -q -v >/dev/null
   test -x .elisapkg/build/release/tool
+  # `check` takes the same targets as `build`, and writes no artifact.
+  rm -rf .elisapkg/build
+  "$BIN" check 2>"$TEST_TMP/check.err" >/dev/null
+  grep '^checked ' "$TEST_TMP/check.err" | sed 's/ in .*//' >"$TEST_TMP/checked"
+  printf '%s\n' 'checked app (bin)' 'checked tool (bin)' 'checked util (lib)' | sort >"$TEST_TMP/expected"
+  sort "$TEST_TMP/checked" | cmp -s - "$TEST_TMP/expected"
+  "$BIN" check --all-targets 2>&1 >/dev/null | grep '^checked checks (test)' >/dev/null
+  test ! -e .elisapkg/build/app
   # Without a target option, build makes every bin and lib target, as
   # `cargo build` does; --all-targets adds the test targets.
   rm -rf .elisapkg/build

@@ -1,7 +1,7 @@
-# `elisapkg build`: compile targets. `--bin`, `--lib` or `--test NAME`
-# builds one target. Without one, every `bin` and `lib` target is built in
-# manifest order, as `cargo build` does, and `--all-targets` adds the `test`
-# targets. The first target that fails stops the build.
+# `elisapkg build` and `elisapkg check`: compile or check targets. `--bin`,
+# `--lib` or `--test NAME` takes one target. Without one, every `bin` and
+# `lib` target is taken in manifest order, as Cargo does, and `--all-targets`
+# adds the `test` targets. The first target that fails stops the command.
 include "../../package/model.elisa"
 include "../../package/targets.elisa"
 include "../../platform.elisa"
@@ -13,17 +13,18 @@ include "../messages/problems.elisa"
 
 module BuildTargetsCommand:
     public:
-        # Run `build [--bin NAME | --lib NAME | --test NAME | --all-targets]`.
-        def run(argument_count: i64, slots: cstr&&, start: darray[u8]&, options: Model::CommandOptions) -> CliStatus::ExitStatus can[Global{Read,Write}, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+        # Run `build [--bin NAME | --lib NAME | --test NAME | --all-targets]`,
+        # or `check` with the same options when `check_only`.
+        def run(check_only: bool, argument_count: i64, slots: cstr&&, start: darray[u8]&, options: Model::CommandOptions) -> CliStatus::ExitStatus can[Global{Read,Write}, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             can Global{Read,Write}:
                 all_targets: bool = has_all_targets_flag(argument_count, slots)
                 names_one: bool = Platform::c_string_length(options.target_kind) > 0.usize()
                 if all_targets and names_one:
-                    CliProblem::invalid_arguments("build", "--all-targets cannot be combined with --bin, --lib or --test")
+                    CliProblem::invalid_arguments("check" if check_only else "build", "--all-targets cannot be combined with --bin, --lib or --test")
                 elif names_one:
-                    BuildCommand::run(start, options)
+                    build_one(check_only, start, options)
                 else:
-                    build_every(start, options, all_targets)
+                    build_every(check_only, start, options, all_targets)
 
     private:
         # Whether `--all-targets` appears before any `--`.
@@ -33,9 +34,13 @@ module BuildTargetsCommand:
                 found <- true if Platform::c_string_equal(slots[index].cast[cstr], "--all-targets")
                 index <- index + 1
 
+        def build_one(check_only: bool, start: darray[u8]&, options: Model::CommandOptions) -> CliStatus::ExitStatus can[Global{Read,Write}, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global{Read,Write}:
+                BuildCommand::check(start, options) if check_only else BuildCommand::run(start, options)
+
         # Build each listed target. A manifest with nothing to list, such as
         # one with only test targets, builds its default target as before.
-        def build_every(start: darray[u8]&, options: Model::CommandOptions, include_tests: bool) -> CliStatus::ExitStatus can[Global{Read,Write}, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+        def build_every(check_only: bool, start: darray[u8]&, options: Model::CommandOptions, include_tests: bool) -> CliStatus::ExitStatus can[Global{Read,Write}, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             can Global{Read,Write}:
                 raw: mutable darray[u8] = []
                 name: mutable darray[u8] = []
@@ -45,25 +50,25 @@ module BuildTargetsCommand:
                 elif not ProjectManifest::validate(raw, &name, &version):
                     CliProblem::invalid_manifest()
                 elif ManifestTargets::buildable_target_names(raw, include_tests) is names:
-                    BuildCommand::run(start, options) if names.count == 0.usize() else build_each(start, options, names)
+                    build_one(check_only, start, options) if names.count == 0.usize() else build_each(check_only, start, options, names)
                 else:
                     CliProblem::invalid_manifest()
 
         # Build each NUL-terminated name in `names`, stopping at a failure.
-        def build_each(start: darray[u8]&, options: Model::CommandOptions, names: darray[u8]&) -> CliStatus::ExitStatus can[Global{Read,Write}, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+        def build_each(check_only: bool, start: darray[u8]&, options: Model::CommandOptions, names: darray[u8]&) -> CliStatus::ExitStatus can[Global{Read,Write}, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             can Global{Read,Write}:
                 while cursor < names.count |cursor: usize = 0.usize(), name_end: usize = 0.usize(), status: i64 = CliStatus::success| -> status:
                     name_end <- while end < names.count and names[end] != 0 |end: usize = cursor| -> end:
                         end <- end + 1.usize()
                     status <-
                         terminated_name: darray[u8] = [names[index] for index in cursor..<(name_end + 1.usize())]
-                        build_named(start, options, terminated_name)
+                        build_named(check_only, start, options, terminated_name)
                     break status if status != CliStatus::success
                     cursor <- name_end + 1.usize()
 
         # Build the target `terminated_name`, whatever its kind.
-        def build_named(start: darray[u8]&, options: Model::CommandOptions, terminated_name: darray[u8]&) -> CliStatus::ExitStatus can[Global{Read,Write}, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+        def build_named(check_only: bool, start: darray[u8]&, options: Model::CommandOptions, terminated_name: darray[u8]&) -> CliStatus::ExitStatus can[Global{Read,Write}, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             requires terminated_name.count > 1
             can Global{Read,Write}:
                 target_name: cstr = (&terminated_name[0]).cast[cstr] can Unsafe.PointerCast
-                BuildCommand::run(start, Model::CommandOptions{locked: options.locked, offline: options.offline, frozen: options.frozen, json: options.json, verbose: options.verbose, profile: options.profile, target_name: target_name, target_kind: "", update_name: options.update_name})
+                build_one(check_only, start, Model::CommandOptions{locked: options.locked, offline: options.offline, frozen: options.frozen, json: options.json, verbose: options.verbose, profile: options.profile, target_name: target_name, target_kind: "", update_name: options.update_name})
