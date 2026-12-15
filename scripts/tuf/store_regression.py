@@ -36,13 +36,14 @@ def main(argument_count: i64, argument_vector: mutable void&) -> i64 can[Global{
             return 1 if not Platform::read_bounded_file(ByteText::with_text([], arguments[3].cast[cstr]), 1048576.usize(), &root)
             printed(TufStore::enroll(registry, root).u8())
         else:
-            files: mutable TufRefresh::Files = TufRefresh::no_files()
-            outcome: TufClient::Outcome = TufClient::refresh(registry, ByteText::with_text([], arguments[3].cast[cstr]), ByteText::with_text([], arguments[4].cast[cstr]), &files)
+            roots: darray[Solver::Constraint] = [Solver::Constraint{{package: ByteText::with_text([], arguments[3].cast[cstr]), requirement: ByteText::with_text([], ">=0.1.0")}}]
+            collection: mutable TufClient::Collection = TufClient::empty_collection()
+            outcome: TufClient::Outcome = TufClient::collect(registry, ByteText::with_text([], arguments[4].cast[cstr]), roots, &collection)
             printed(outcome.code.u8())
             printed(outcome.store.u8())
             printed(outcome.refusal.u8())
             CliOutput::write_bytes(1, ByteText::with_text(outcome.file.clone(), " "))
-            CliOutput::write_bytes(1, ByteText::with_decimal([], files.package.count.u64()))
+            CliOutput::write_bytes(1, ByteText::with_decimal([], (collection.packages[0].metadata.count if collection.packages.count > 0.usize() else 0.usize()).u64()))
         0
 '''
 

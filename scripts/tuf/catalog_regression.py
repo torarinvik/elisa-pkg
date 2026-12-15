@@ -3,13 +3,13 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
 from pathlib import Path
 import subprocess
 import tempfile
 
 from fixtures import ROOT, compile_probe, signed
+from registry_fixture import digest_of, needs, target, target_path
 
 
 PROBE = f'''include "{ROOT / "src/platform.elisa"}"
@@ -71,23 +71,12 @@ def main(argument_count: i64, argument_vector: mutable void&) -> i64 can[Global{
 STATUS = ("Unlisted", "Published", "Yanked", "Revoked", "NeedsAnotherRegistry")
 
 
-def digest_of(package: str, version: str) -> str:
-    return hashlib.sha256(f"{package} {version}".encode()).hexdigest()
-
-
-def target_path(package: str, version: str) -> str:
-    return f"packages/{package}/{version}/{digest_of(package, version)}.tar"
-
-
 class Catalog:
     def __init__(self, probe: Path, work: Path) -> None:
         self.probe, self.work = probe, work
 
     def write(self, package: str, releases: dict[str, dict[str, object]]) -> Path:
-        targets = {}
-        for version, changes in releases.items():
-            details = {"schema-version": 1, "registry": "main", "package": package, "version": version, "dependencies": [], "elisa": ">=0.1.0", "archive-format": "ustar-v1", "status": "published", **changes}
-            targets[target_path(package, version)] = {"length": 2048, "hashes": {"sha256": digest_of(package, version)}, "custom": {"elisapkg": details}}
+        targets = {target_path(package, version): target(package, version, changes) for version, changes in releases.items()}
         path = self.work / f"{package}.json"
         path.write_text(json.dumps({"signed": signed("targets", 2, targets=targets), "signatures": []}), encoding="utf-8")
         return path
@@ -111,10 +100,6 @@ class Catalog:
         assert archive == (usable if expected in ("Published", "Yanked") else []), f"{version}: {archive}"
 
 
-def needs(requirement: str, registry: str = "main") -> dict[str, object]:
-    return {"dependencies": [{"registry": registry, "package": "beta", "requirement": requirement}]}
-
-
 def check_choices(catalog: Catalog) -> None:
     three = {"1.0.0": {}, "1.10.0": {}, "1.9.0": {}}
     catalog.resolve("the highest version", ["1.10.0"], three)
@@ -122,9 +107,9 @@ def check_choices(catalog: Catalog) -> None:
     catalog.resolve("a locked version", ["1.0.0"], three, locked="1.0.0")
     catalog.resolve("no releases", None, {})
     beta = {"1.0.0": {}, "1.5.0": {}, "2.0.0": {}}
-    catalog.resolve("a dependency", ["1.0.0", "1.5.0"], {"1.0.0": needs("^1.0.0")}, beta)
-    catalog.resolve("a dependency that only an older release can have", ["1.0.0", "2.0.0"], {"1.0.0": needs("^2.0.0"), "1.1.0": needs("^3.0.0")}, beta)
-    catalog.resolve("a revoked dependency", None, {"1.0.0": needs("^1.0.0")}, {"1.0.0": {"status": "revoked"}})
+    catalog.resolve("a dependency", ["1.0.0", "1.5.0"], {"1.0.0": needs("beta", "^1.0.0")}, beta)
+    catalog.resolve("a dependency that only an older release can have", ["1.0.0", "2.0.0"], {"1.0.0": needs("beta", "^2.0.0"), "1.1.0": needs("beta", "^3.0.0")}, beta)
+    catalog.resolve("a revoked dependency", None, {"1.0.0": needs("beta", "^1.0.0")}, {"1.0.0": {"status": "revoked"}})
 
 
 def check_withdrawn(catalog: Catalog) -> None:
@@ -141,7 +126,7 @@ def check_withdrawn(catalog: Catalog) -> None:
 
 def check_other_registries(catalog: Catalog) -> None:
     # `beta` of this registry must not stand in for the other registry's.
-    foreign = needs("^1.0.0", "other")
+    foreign = needs("beta", "^1.0.0", "other")
     catalog.resolve("a dependency in another registry", None, {"1.0.0": foreign}, {"1.0.0": {}})
     catalog.resolve("an older release without it", ["1.0.0"], {"1.0.0": {}, "1.1.0": foreign}, {"1.0.0": {}})
     catalog.status("1.0.0", "NeedsAnotherRegistry", {"1.0.0": foreign})

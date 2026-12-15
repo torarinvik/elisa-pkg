@@ -1,0 +1,65 @@
+# Choose releases of a TUF registry for a project's requirements.
+include "../package/model.elisa"
+include "../resolution/semver.elisa"
+include "../resolution/solver.elisa"
+include "../text/bytes.elisa"
+include "../tuf/catalog.elisa"
+include "../tuf/header.elisa"
+include "./tuf_client.elisa"
+
+module TufResolution:
+    public:
+        # One chosen release, and the version of the package's signed file that
+        # lists it.
+        struct Release:
+            package: darray[u8]
+            version: darray[u8]
+            yanked: bool
+            metadata_version: u64
+            archive: TufCatalog::Archive
+
+        struct Report:
+            # Why the registry could not be read; `Ok` when it was.
+            registry: TufClient::Outcome
+            solution: Solver::SolveCode
+            conflict: Solver::Conflict
+            # The chosen releases by package name, when there is a solution.
+            releases: darray[Release]
+
+        # Read `registry` from `folder` and choose a release of every package
+        # that `roots` lead to. `locked` holds the releases of an earlier lock.
+        def resolve(registry: darray[u8]&, folder: darray[u8]&, roots: darray[Solver::Constraint]&, locked: darray[Solver::Preference]&) -> Report can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Console.Write]:
+            collection: mutable TufClient::Collection = TufClient::empty_collection()
+            outcome: TufClient::Outcome = TufClient::collect(registry, folder, roots, &collection)
+            conflict: mutable Solver::Conflict = Solver::Conflict{package: [], first_requirement: [], second_requirement: []}
+            selected: mutable darray[usize] = []
+            solution: Solver::SolveCode = solve(outcome, collection.candidates, roots, locked, &selected, &conflict)
+            Report{registry: outcome, solution: solution, conflict: conflict, releases: [release(collection, collection.candidates[selected[index]], registry) for index in 0..<selected.count]}
+
+    private:
+        def solve(outcome: TufClient::Outcome&, candidates: darray[Solver::Candidate]&, roots: darray[Solver::Constraint]&, locked: darray[Solver::Preference]&, selected: mutable darray[usize]&, conflict: mutable Solver::Conflict&) -> Solver::SolveCode can[Memory.Allocate, Abort.Panic]:
+            if outcome.code != TufClient::Code.Ok:
+                Solver::SolveCode.Unsatisfiable
+            elif roots.count == 0.usize():
+                Solver::SolveCode.Solved
+            elif candidates.count == 0.usize():
+                # The solver calls an empty list malformed, but it only means
+                # that no release may be used.
+                ByteText::replace(&conflict.package, roots[0].package)
+                ByteText::replace(&conflict.first_requirement, roots[0].requirement)
+                ByteText::replace(&conflict.second_requirement, roots[0].requirement)
+                Solver::SolveCode.Unsatisfiable
+            else:
+                Solver::solve_with_preferences_and_conflict(candidates, roots, locked, selected, conflict)
+
+        def release(collection: TufClient::Collection&, candidate: Solver::Candidate&, registry: darray[u8]&) -> Release can[Memory.Allocate, Abort.Panic]:
+            metadata: darray[u8] = metadata_of(collection.packages, candidate.package)
+            version: darray[u8] = SemVer::text(candidate.version)
+            # A candidate always has an archive, because both come from the
+            # same checked file.
+            archive: TufCatalog::Archive = get TufCatalog::archive(metadata, version, registry) else TufCatalog::Archive{path: [], digest: [], length: 0.u64()}
+            Release{package: candidate.package.clone(), version: version, yanked: candidate.yanked, metadata_version: TufHeader::version(metadata), archive: archive}
+
+        def metadata_of(packages: darray[TufClient::Package]&, name: darray[u8]&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            for index in 0..<packages.count |metadata: darray[u8] = []| -> metadata:
+                break packages[index].metadata.clone() if ByteText::equal(packages[index].name, name)

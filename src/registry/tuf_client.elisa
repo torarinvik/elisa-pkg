@@ -1,11 +1,14 @@
-# Refreshes of a TUF registry from a folder that holds its metadata files.
+# What a project needs from a TUF registry, read from a folder that holds the
+# registry's metadata files.
 #
 # A refresh holds the registry's lock throughout, so two commands never mix
 # their results. Only the source of the files will change for a network.
 include "../platform.elisa"
 include "../project/files.elisa"
+include "../resolution/solver.elisa"
 include "../text/bytes.elisa"
 include "../tuf.elisa"
+include "../tuf/catalog.elisa"
 include "../tuf/refresh.elisa"
 include "./tuf_store.elisa"
 
@@ -26,39 +29,93 @@ module TufClient:
             refusal: Tuf::ValidationCode
             file: darray[u8]
 
-        # Refresh `registry` from `folder` and fill `files` with the current
-        # ones, the release list of `package` included unless it is empty.
-        def refresh(registry: darray[u8]&, package: darray[u8]&, folder: darray[u8]&, files: mutable TufRefresh::Files&) -> Outcome can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Console.Write]:
-            lock: i64 = TufStore::lock(registry)
-            return store_failure(TufStore::Code.Unavailable) if lock < 0
-            outcome: Outcome = refresh_locked(registry, package, folder, files)
-            # A lock that cannot be released would block the next refresh.
-            outcome if Platform::close_file_descriptor(lock) == 0 else store_failure(TufStore::Code.Unavailable)
+        # The checked release list of one package.
+        struct Package:
+            name: darray[u8]
+            metadata: darray[u8]
+
+        # Every package that a project may need, and what the solver may choose.
+        struct Collection:
+            packages: mutable darray[Package]
+            candidates: mutable darray[Solver::Candidate]
+
+        def empty_collection() -> Collection can[Memory.Allocate, Abort.Panic]:
+            Collection{packages: [], candidates: []}
+
+        # Refresh `registry` from `folder`, and collect the packages in `roots`
+        # with all that their releases depend on. Nothing new is trusted unless
+        # every file is good, apart from newer roots.
+        def collect(registry: darray[u8]&, folder: darray[u8]&, roots: darray[Solver::Constraint]&, collection: mutable Collection&) -> Outcome can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Console.Write]:
+            outcome: Outcome = |collection|
+                lock: i64 = TufStore::lock(registry)
+                return store_failure(TufStore::Code.Unavailable) if lock < 0
+                collected: Outcome = collect_locked(registry, folder, roots, collection)
+                # A lock that cannot be released would block the next refresh.
+                collected if Platform::close_file_descriptor(lock) == 0 else store_failure(TufStore::Code.Unavailable)
+            # Packages of a refused refresh must not be used by mistake.
+            collection <- empty_collection() if outcome.code != Code.Ok
+            outcome
 
     private:
         def store_failure(store: TufStore::Code) -> Outcome:
             Outcome{code: Code.StoreFailed, store: store, refusal: Tuf::ValidationCode.WellFormed, file: []}
 
-        def refresh_locked(registry: darray[u8]&, package: darray[u8]&, folder: darray[u8]&, files: mutable TufRefresh::Files&) -> Outcome can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Console.Write]:
+        def collect_locked(registry: darray[u8]&, folder: darray[u8]&, roots: darray[Solver::Constraint]&, collection: mutable Collection&) -> Outcome can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Console.Write]:
             now: mutable u64 = 0.u64()
             trusted: mutable TufRefresh::Files = TufRefresh::no_files()
             loaded: TufStore::Code = TufStore::load(registry, &trusted, &now)
-            store_failure(loaded) if loaded != TufStore::Code.Ok else finish(TufRefresh::begin(trusted, registry.clone(), package.clone(), now), folder, files)
+            store_failure(loaded) if loaded != TufStore::Code.Ok else finish(TufRefresh::begin(trusted, registry.clone(), now), folder, roots, collection)
 
         # Run a refresh to its end, and keep its files only when all are good.
-        def finish(refresh: mutable TufRefresh::Refresh, folder: darray[u8]&, files: mutable TufRefresh::Files&) -> Outcome can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Console.Write]:
-            outcome: Outcome = take_files(&refresh, folder)
-            if outcome.code != Code.Ok:
-                outcome
-            elif not TufStore::save_finished(refresh.registry, refresh.current, refresh.now):
-                store_failure(TufStore::Code.Unavailable)
+        def finish(refresh: mutable TufRefresh::Refresh, folder: darray[u8]&, roots: darray[Solver::Constraint]&, collection: mutable Collection&) -> Outcome can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Console.Write]:
+            outcome: Outcome = |refresh, collection|
+                refreshed: Outcome = take_files(&refresh, folder)
+                refreshed if refreshed.code != Code.Ok else take_packages(&refresh, folder, roots, collection)
+            outcome if outcome.code != Code.Ok or TufStore::save_finished(refresh.registry, refresh.current, refresh.now) else store_failure(TufStore::Code.Unavailable)
+
+        # Read the release list of every root and then of every dependency.
+        def take_packages(refresh: mutable TufRefresh::Refresh&, folder: darray[u8]&, roots: darray[Solver::Constraint]&, collection: mutable Collection&) -> Outcome can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Console.Write]:
+            while outcome.code == Code.Ok and position < names.count |refresh, collection, position: usize = 0.usize(), followed: usize = 0.usize(), names: darray[darray[u8]] = with_unseen([], roots), outcome: Outcome = judged(Tuf::ValidationCode.WellFormed, [])| -> outcome:
+                outcome <- take_package(refresh, folder, names[position], asks_for(roots, names[position]), collection)
+                names <- with_dependencies(names, collection.candidates, followed)
+                followed <- collection.candidates.count
+                position <- position + 1.usize()
+
+        # Read one package. An older release may do without a dependency that is
+        # gone, so the solver decides about those. What the project itself asks
+        # for must be there.
+        def take_package(refresh: mutable TufRefresh::Refresh&, folder: darray[u8]&, name: darray[u8]&, required: bool, collection: mutable Collection&) -> Outcome can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Console.Write]:
+            found: Tuf::ValidationCode = TufRefresh::look_up(refresh, name)
+            if found != Tuf::ValidationCode.WellFormed:
+                judged(Tuf::ValidationCode.WellFormed if found == Tuf::ValidationCode.UnknownPackage and not required else found, name)
             else:
-                ByteText::replace(&files.root, refresh.current.root)
-                ByteText::replace(&files.timestamp, refresh.current.timestamp)
-                ByteText::replace(&files.snapshot, refresh.current.snapshot)
-                ByteText::replace(&files.targets, refresh.current.targets)
-                ByteText::replace(&files.package, refresh.current.package)
-                outcome
+                outcome: Outcome = take_files(refresh, folder)
+                outcome if outcome.code != Code.Ok else judged(kept(refresh, collection), name)
+
+        # Keep the package just read, within the solver's limits.
+        def kept(refresh: TufRefresh::Refresh&, collection: mutable Collection&) -> Tuf::ValidationCode can[Memory.Allocate, Abort.Panic]:
+            candidates: darray[Solver::Candidate] = TufCatalog::candidates(refresh.current.package, refresh.package, refresh.registry)
+            return Tuf::ValidationCode.ResourceLimit if collection.packages.count >= Solver::maximum_candidates or candidates.count > Solver::maximum_candidates - collection.candidates.count
+            collection.packages.push(Package{name: refresh.package.clone(), metadata: refresh.current.package.clone()})
+            for index in 0..<candidates.count |collection| -> Tuf::ValidationCode.WellFormed:
+                collection.candidates.push(candidates[index])
+
+        # `names` with what the candidates from `first` on depend on.
+        def with_dependencies(names: darray[darray[u8]], candidates: darray[Solver::Candidate]&, first: usize) -> darray[darray[u8]] can[Memory.Allocate, Abort.Panic]:
+            for index in first..<candidates.count |complete: darray[darray[u8]] = names| -> complete:
+                complete <- with_unseen(complete, candidates[index].dependencies)
+
+        def with_unseen(names: darray[darray[u8]], constraints: darray[Solver::Constraint]&) -> darray[darray[u8]] can[Memory.Allocate, Abort.Panic]:
+            for index in 0..<constraints.count |complete: mutable darray[darray[u8]] = names| -> complete:
+                complete <- complete.push(constraints[index].package.clone()) if not is_listed(complete, constraints[index].package)
+
+        def asks_for(roots: darray[Solver::Constraint]&, name: darray[u8]&) -> bool:
+            for index in 0..<roots.count |asked: bool = false| -> asked:
+                break true if ByteText::equal(roots[index].package, name)
+
+        def is_listed(names: darray[darray[u8]]&, name: darray[u8]&) -> bool:
+            for index in 0..<names.count |listed: bool = false| -> listed:
+                break true if ByteText::equal(names[index], name)
 
         # Hand over one wanted file after another until none is left.
         def take_files(refresh: mutable TufRefresh::Refresh&, folder: darray[u8]&) -> Outcome can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Console.Write]:
