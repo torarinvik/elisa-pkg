@@ -1,0 +1,162 @@
+# One refresh of a registry, as a sequence of files to fetch and check.
+#
+# `wanted` names the next file, and `accept` checks its bytes before the
+# refresh moves on. Where the bytes come from is the caller's business, and
+# nothing here reads or writes files. Any refusal ends the refresh: the caller
+# keeps what it trusted before, except for roots, which are kept one by one.
+include "../json.elisa"
+include "../text/bytes.elisa"
+include "../tuf.elisa"
+include "./canonical_json.elisa"
+include "./chain.elisa"
+include "./delegations.elisa"
+include "./header.elisa"
+include "./members.elisa"
+include "./references.elisa"
+include "./releases.elisa"
+include "./root.elisa"
+
+module TufRefresh:
+    public:
+        const enum Step of u8:
+            Root
+            Timestamp
+            Snapshot
+            Targets
+            Package
+            Finished
+
+        # The files of one registry. A file that is not there is empty.
+        struct Files:
+            root: mutable darray[u8]
+            timestamp: mutable darray[u8]
+            snapshot: mutable darray[u8]
+            targets: mutable darray[u8]
+            package: mutable darray[u8]
+
+        struct Refresh:
+            # The identity of the registry, and the package to look up. Without
+            # a package the refresh ends after the list of packages.
+            registry: darray[u8]
+            package: darray[u8]
+            # The one time, in Unix seconds, that every expiry is compared with.
+            now: u64
+            step: mutable Step
+            root_updates: mutable usize
+            # What the last finished refresh left, and what this one accepted.
+            trusted: mutable Files
+            current: mutable Files
+
+        # Begin from what was trusted before. Its root must have been checked
+        # when it was first trusted, and its other files by a past refresh.
+        def begin(trusted: Files, registry: darray[u8], package: darray[u8], now: u64) -> Refresh can[Memory.Allocate, Abort.Panic]:
+            root: darray[u8] = trusted.root.clone()
+            Refresh{registry: registry, package: package, now: now, step: Step.Root, root_updates: 0.usize(), trusted: trusted, current: Files{root: root, timestamp: [], snapshot: [], targets: [], package: []}}
+
+        # The name of the next file. Only the timestamp has a name without a
+        # version, because nothing says yet which version is current.
+        def wanted(refresh: Refresh&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            match refresh.step:
+                Step.Root: versioned_name(TufHeader::version(refresh.current.root) + 1.u64(), "root.json")
+                Step.Timestamp: ByteText::with_text([], "timestamp.json")
+                Step.Snapshot: versioned_name(TufReferences::listed_version(refresh.current.timestamp, "snapshot.json"), "snapshot.json")
+                Step.Targets: versioned_name(TufReferences::listed_version(refresh.current.snapshot, "targets.json"), "targets.json")
+                Step.Package: package_file_name(refresh)
+                Step.Finished: []
+
+        # Note that the wanted file does not exist. That is how the search for
+        # newer roots ends; every other file must be there.
+        def absent(refresh: mutable Refresh&) -> Tuf::ValidationCode can[Memory.Allocate, Abort.Panic]:
+            return Tuf::ValidationCode.MissingMetadata if refresh.step != Step.Root
+            # With new keys, an old version number says nothing: a stolen key
+            # may have used up the highest ones before it was replaced.
+            if not same_role(refresh.trusted.root, refresh.current.root, "timestamp") or not same_role(refresh.trusted.root, refresh.current.root, "snapshot"):
+                refresh.trusted.timestamp.resize(0)
+                refresh.trusted.snapshot.resize(0)
+            refresh.step <- Step.Timestamp
+            Tuf::ValidationCode.WellFormed
+
+        # Check the wanted file and move on when it is good.
+        def accept(refresh: mutable Refresh&, content: darray[u8]&) -> Tuf::ValidationCode can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            match refresh.step:
+                Step.Root: accept_root(refresh, content)
+                Step.Timestamp: accept_timestamp(refresh, content)
+                Step.Snapshot: accept_snapshot(refresh, content)
+                Step.Targets: accept_targets(refresh, content)
+                Step.Package: accept_package(refresh, content)
+                Step.Finished: Tuf::ValidationCode.UnexpectedVersion
+
+    private:
+        def versioned_name(version: u64, file_name: cstr) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            ByteText::with_text(ByteText::with_text(ByteText::with_decimal([], version), "."), file_name)
+
+        # `package-NAME.json`, as the snapshot lists it.
+        def listed_package(refresh: Refresh&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            ByteText::with_text(ByteText::with_bytes(ByteText::with_text([], "package-"), refresh.package), ".json")
+
+        def package_file_name(refresh: Refresh&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            listed: darray[u8] = listed_package(refresh)
+            version: u64 = TufReferences::listed_version_of(refresh.current.snapshot, listed)
+            ByteText::with_bytes(ByteText::with_text(ByteText::with_decimal([], version), "."), listed)
+
+        # Whether both roots give a role the same keys and threshold.
+        def same_role(before: darray[u8]&, after: darray[u8]&, role: cstr) -> bool can[Memory.Allocate, Abort.Panic]:
+            ByteText::equal(CanonicalJson::render(before, TufRoot::role_start(before, role)), CanonicalJson::render(after, TufRoot::role_start(after, role)))
+
+        def accept_root(refresh: mutable Refresh&, content: darray[u8]&) -> Tuf::ValidationCode can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            return Tuf::ValidationCode.ResourceLimit if refresh.root_updates >= Tuf::maximum_root_updates_per_refresh
+            problem: Tuf::ValidationCode = TufRoot::verify_successor(refresh.current.root, content)
+            if problem == Tuf::ValidationCode.WellFormed:
+                ByteText::replace(&refresh.current.root, content)
+                refresh.root_updates <- refresh.root_updates + 1.usize()
+            problem
+
+        def accept_timestamp(refresh: mutable Refresh&, content: darray[u8]&) -> Tuf::ValidationCode can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            problem: Tuf::ValidationCode =
+                checked: Tuf::ValidationCode = TufChain::verify_timestamp(content, refresh.current.root, refresh.now)
+                checked if checked != Tuf::ValidationCode.WellFormed else successor_problem(refresh.trusted.timestamp, content)
+            if problem == Tuf::ValidationCode.WellFormed:
+                ByteText::replace(&refresh.current.timestamp, content)
+                refresh.step <- Step.Snapshot
+            problem
+
+        def accept_snapshot(refresh: mutable Refresh&, content: darray[u8]&) -> Tuf::ValidationCode can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            problem: Tuf::ValidationCode =
+                checked: Tuf::ValidationCode = TufChain::verify_snapshot(content, refresh.current.timestamp, refresh.current.root, refresh.now)
+                checked if checked != Tuf::ValidationCode.WellFormed else successor_problem(refresh.trusted.snapshot, content)
+            if problem == Tuf::ValidationCode.WellFormed:
+                ByteText::replace(&refresh.current.snapshot, content)
+                refresh.step <- Step.Targets
+            problem
+
+        # What keeps `later` from following the trusted file of its kind: an
+        # older version, the same version with other content, or a listed file
+        # that is gone or older. Without a trusted file there is nothing to keep.
+        def successor_problem(earlier: darray[u8]&, later: darray[u8]&) -> Tuf::ValidationCode can[Memory.Allocate, Abort.Panic]:
+            if earlier.count == 0.usize():
+                Tuf::ValidationCode.WellFormed
+            elif TufHeader::version(later) < TufHeader::version(earlier):
+                Tuf::ValidationCode.RolledBackMetadata
+            elif TufHeader::version(later) == TufHeader::version(earlier) and not ByteText::equal(CanonicalJson::render(earlier, TufHeader::signed_start(earlier)), CanonicalJson::render(later, TufHeader::signed_start(later))):
+                Tuf::ValidationCode.ConflictingMetadata
+            else:
+                Tuf::ValidationCode.WellFormed if TufReferences::keeps_versions(earlier, later) else Tuf::ValidationCode.RolledBackReference
+
+        def accept_targets(refresh: mutable Refresh&, content: darray[u8]&) -> Tuf::ValidationCode can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            problem: Tuf::ValidationCode =
+                checked: Tuf::ValidationCode = TufChain::verify_targets(content, refresh.current.snapshot, refresh.current.root, refresh.now)
+                checked if checked != Tuf::ValidationCode.WellFormed else TufDelegations::problem(content)
+            return problem if problem != Tuf::ValidationCode.WellFormed
+            return Tuf::ValidationCode.UnknownPackage if refresh.package.count > 0.usize() and not TufDelegations::has_package(content, refresh.package)
+            ByteText::replace(&refresh.current.targets, content)
+            refresh.step <- Step.Finished if refresh.package.count == 0.usize() else Step.Package
+            problem
+
+        def accept_package(refresh: mutable Refresh&, content: darray[u8]&) -> Tuf::ValidationCode can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            problem: Tuf::ValidationCode =
+                checked: Tuf::ValidationCode = TufDelegations::verify_package(content, refresh.package, refresh.current.snapshot, refresh.current.targets, refresh.now)
+                checked if checked != Tuf::ValidationCode.WellFormed else TufReleases::problem(content, refresh.package, refresh.registry)
+            if problem == Tuf::ValidationCode.WellFormed:
+                ByteText::replace(&refresh.current.package, content)
+                refresh.step <- Step.Finished
+            problem
