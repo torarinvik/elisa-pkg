@@ -1,7 +1,7 @@
 # Running a signed registry
 
 This guide is for whoever keeps the files of a signed registry. It shows how to
-accept releases from publishers and how to keep the registry from expiring.
+create one, accept releases from publishers and keep the registry from expiring.
 Publishers have [a guide of their own](publishing-to-a-signed-registry.md).
 
 elisapkg works here only with a registry in a local folder. It does not download
@@ -20,52 +20,98 @@ or upload anything, and no other command uses signed registries yet.
 `N` is the version of the file. Files with a number never change. A client reads
 `timestamp.json` first, so an update becomes visible when that file is replaced.
 
-elisapkg has no command yet that creates a registry, adds a package or changes
-keys. The first two rows have to be made with another TUF tool.
+elisapkg never asks for a private key. It writes the bytes to sign, and you sign
+them with a tool of your own. These examples use OpenSSL 3.
 
-## Before you start
+## Create a registry
 
-Trust your own registry once, with its root file:
+Make a key for each of the four roles, and write its public half:
+
+    openssl genpkey -algorithm ED25519 -out root.pem
+    openssl pkey -in root.pem -pubout -out root.public
+
+Do the same for `targets`, `snapshot` and `timestamp`. The root key is the one
+that everything else depends on. Keep it offline: elisapkg cannot replace any
+key of a registry yet.
+
+Prepare the root file and sign it:
+
+    elisapkg registry create root-to-sign root.public targets.public snapshot.public timestamp.public
+    openssl pkeyutl -sign -rawin -inkey root.pem -in root-to-sign -out signature
+    elisapkg registry sign-root root-to-sign signature root.json
+
+Give `root.json` to everyone who is to use the registry, in a way that they
+trust. Trust it yourself, under the name that packages use for the registry:
 
     elisapkg registry trust main root.json
 
-The commands below check the registry before they prepare anything. elisapkg
-never asks for a private key: it writes the bytes to sign, and you sign them
-with a tool of your own.
+Make an empty folder for the files, and prepare the first list of packages:
 
-## Accept releases
+    mkdir registry
+    elisapkg registry targets main registry targets-to-sign
 
-A publisher sends a signed list, and the archive of each new release.
+## Sign and store an update
 
-Prepare the next snapshot. You can name the lists of several packages:
+Every change follows the same steps. Sign the new list with its key, here
+`targets.pem`, and add the signature:
 
-    elisapkg registry snapshot main registry snapshot-to-sign alpha.json beta.json
+    openssl pkeyutl -sign -rawin -inkey targets.pem -in targets-to-sign -out signature
+    elisapkg registry sign main registry targets-to-sign signature targets.json
 
-Sign those bytes with the snapshot key, and add the signature:
+Prepare a snapshot that names the new list, and sign it with the snapshot key:
 
+    elisapkg registry snapshot main registry snapshot-to-sign targets.json
     openssl pkeyutl -sign -rawin -inkey snapshot.pem -in snapshot-to-sign -out signature
     elisapkg registry sign main registry snapshot-to-sign signature snapshot.json
 
 Do the same for the timestamp, which names the new snapshot:
 
     elisapkg registry timestamp main registry timestamp-to-sign snapshot.json
-    openssl pkeyutl -sign -rawin -inkey timestamp.pem -in timestamp-to-sign -out signature-2
-    elisapkg registry sign main registry timestamp-to-sign signature-2 timestamp.json
+    openssl pkeyutl -sign -rawin -inkey timestamp.pem -in timestamp-to-sign -out signature
+    elisapkg registry sign main registry timestamp-to-sign signature timestamp.json
 
 Store everything, in any order:
 
-    elisapkg registry update main registry timestamp.json snapshot.json alpha.json beta.json alpha.tar beta.tar
+    elisapkg registry update main registry targets.json snapshot.json timestamp.json
+
+elisapkg never replaces a file that you name as output, so remove these files or
+use new names for the next update.
 
 `update` first checks all the files together, as a client would. If one is
 missing, wrong or not needed, it says which, and changes nothing. The timestamp
 is written last. If the command is interrupted, clients still see the registry
 as it was, and you can run the same command again.
 
+## Add a package
+
+A publisher sends you the public half of their key. List the package with it:
+
+    elisapkg registry targets main registry targets-to-sign PACKAGE publisher.public
+
+You can name several keys. Each of them may then publish the package alone.
+Sign and store this as above. The package has no releases until its publisher
+sends the first one. elisapkg cannot remove a package or change its keys yet.
+
+## Accept releases
+
+A publisher sends a signed list, and the archive of each new release.
+
+The list is signed already, so begin with the snapshot. You can name the lists
+of several packages:
+
+    elisapkg registry snapshot main registry snapshot-to-sign alpha.json beta.json
+
+Sign it, then the timestamp, as above. Store the lists and the archives too:
+
+    elisapkg registry update main registry timestamp.json snapshot.json alpha.json beta.json alpha.tar beta.tar
+
 ## Renew a registry
 
-A timestamp is valid for 7 days and a snapshot for 90. Clients refuse a registry
+A timestamp is valid for 7 days, a snapshot for 90, and the root and the list of
+packages for one year. Clients refuse a registry
 whose files have expired, even if nothing changed, because someone could be
-hiding a newer version from them. You can renew both after they have expired.
+hiding a newer version from them. You can renew all but the root, also
+after they have expired. elisapkg cannot renew a root yet.
 
 To renew the timestamp, leave out the snapshot. Then sign it as above, and pass
 it alone to `update`:
@@ -75,3 +121,8 @@ it alone to `update`:
 To renew the snapshot, leave out the lists. It needs a new timestamp too:
 
     elisapkg registry snapshot main registry snapshot-to-sign
+
+To renew the list of packages, name no package. It needs a new snapshot and
+timestamp:
+
+    elisapkg registry targets main registry targets-to-sign

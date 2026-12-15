@@ -18,7 +18,7 @@ OPENSSL = next((path for path in ("/opt/homebrew/opt/openssl@3/bin/openssl", "/o
 
 # `Tuf::ValidationCode` by name, read from its declaration.
 DECLARATION = (ROOT / "src/tuf.elisa").read_text(encoding="utf-8").split("const enum ValidationCode of u8:\n")[1].split("\n\n")[0]
-CODES = {name.strip(): index for index, name in enumerate(DECLARATION.splitlines())}
+CODES = {name.strip(): index for index, name in enumerate(line for line in DECLARATION.splitlines() if "#" not in line)}
 
 
 def canonical(value: object) -> str:

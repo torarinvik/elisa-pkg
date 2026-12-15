@@ -700,7 +700,7 @@ hardware key, and for a package that several people have to sign for.
   often without any change. Hiding a newer list is limited by the registry's
   own timestamp, which should expire much sooner.
 
-Fixture: `scripts/tuf/publisher_regression.py`.
+Fixture: `scripts/tuf/commands/publisher_regression.py`.
 
 ## D-027: how a registry in a folder is updated and renewed
 
@@ -716,4 +716,19 @@ Fixture: `scripts/tuf/publisher_regression.py`.
   files from a client can hide an update until the timestamp expires. A day would
   be safer, but is too short for someone who signs by hand.
 
-Fixture: `scripts/tuf/operator_regression.py`.
+Fixture: `scripts/tuf/commands/operator_regression.py`.
+
+## D-028: a package is listed before it has releases
+
+A new package needs keys before anyone can sign its first release list, and a
+list needs a signature before a snapshot can name it. elisapkg therefore lets
+the list of packages name a package that the snapshot does not.
+
+- **Clients say that such a package has no releases yet.** A release that
+  depends on it cannot be chosen, as with a package that does not exist.
+- **It hides nothing.** Once a snapshot has named a package's list, a later one
+  without it is refused.
+- **An empty folder counts as a new registry only if this user never saw the
+  registry before.** Otherwise a wrong path would start its versions over.
+
+Fixture: `scripts/tuf/commands/creation_regression.py`.

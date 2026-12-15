@@ -60,9 +60,11 @@ module TufClient:
             outcome
 
         # Read the registry's own files for whoever runs it. `now` becomes the
-        # time to judge expiry by. The timestamp and snapshot may have expired,
-        # since renewing them is what this is for; everything else is checked
+        # time to judge expiry by. Only the root must not have expired, since
+        # renewing the rest is what this is for; everything else is checked
         # as for any client. Nothing new is trusted, apart from newer roots.
+        # In a new registry, whose folder has no timestamp yet, only the root
+        # is there.
         def inspect(registry: darray[u8]&, folder: darray[u8]&, current: mutable TufRefresh::Files&, now: mutable u64&) -> Outcome can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Console.Write]:
             lock: i64 = TufStore::lock(registry)
             return store_failure(TufStore::Code.Unavailable) if lock < 0
@@ -83,13 +85,17 @@ module TufClient:
                     TufRefresh::begin(trusted, registry.clone(), 0.u64())
                 _ = |refresh|
                     outcome: Outcome = take_files(&refresh, folder)
-                    return outcome if outcome.code != Code.Ok
+                    # A new registry ends here. One that was seen before cannot be new.
+                    return outcome if outcome.code != Code.Ok and not (refresh.step == TufRefresh::Step.Timestamp and refresh.trusted.timestamp.count == 0.usize() and lacks_timestamp(folder))
                     outcome.code
                 refresh.current
-            if TufHeader::expired(current.root, now):
-                judged(Tuf::ValidationCode.ExpiredMetadata, ByteText::with_text([], "root.json"))
-            else:
-                judged(Tuf::ValidationCode.ExpiredMetadata if TufHeader::expired(current.targets, now) else Tuf::ValidationCode.WellFormed, ByteText::with_text([], "targets.json"))
+            judged(Tuf::ValidationCode.ExpiredMetadata if TufHeader::expired(current.root, now) else Tuf::ValidationCode.WellFormed, ByteText::with_text([], "root.json"))
+
+        # Whether `folder` exists and has no timestamp.
+        def lacks_timestamp(folder: darray[u8]&) -> bool can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            return false if folder.count == 0.usize()
+            path: darray[u8] = ProjectFiles::with_null_terminator(folder)
+            Platform::is_directory((&path[0]).cast[cstr] can Unsafe.PointerCast) == 1 and not ProjectFiles::path_occupied(ByteText::with_text(folder.clone(), "/timestamp.json"))
 
         def store_failure(store: TufStore::Code) -> Outcome:
             Outcome{code: Code.StoreFailed, store: store, refusal: Tuf::ValidationCode.WellFormed, file: []}
@@ -125,7 +131,7 @@ module TufClient:
         def take_package(refresh: mutable TufRefresh::Refresh&, folder: darray[u8]&, name: darray[u8]&, required: bool, collection: mutable Collection&) -> Outcome can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Console.Write]:
             found: Tuf::ValidationCode = TufRefresh::look_up(refresh, name)
             if found != Tuf::ValidationCode.WellFormed:
-                judged(Tuf::ValidationCode.WellFormed if found == Tuf::ValidationCode.UnknownPackage and not required else found, name)
+                judged(Tuf::ValidationCode.WellFormed if (found == Tuf::ValidationCode.UnknownPackage or found == Tuf::ValidationCode.UnpublishedPackage) and not required else found, name)
             else:
                 outcome: Outcome = take_files(refresh, folder)
                 outcome if outcome.code != Code.Ok else judged(kept(refresh, collection), name)

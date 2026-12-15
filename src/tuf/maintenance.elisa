@@ -7,6 +7,7 @@ include "../integrity.elisa"
 include "../json.elisa"
 include "../text/bytes.elisa"
 include "../tuf.elisa"
+include "./authority.elisa"
 include "./canonical_json.elisa"
 include "./chain.elisa"
 include "./delegations.elisa"
@@ -34,19 +35,41 @@ module TufMaintenance:
                 Json::entries(metadata, start)
             [] if releases.count == 0.usize() else TufMembers::text(metadata, TufMembers::start_of(metadata, TufMembers::start_of(metadata, releases[0].value_start, "custom", 123), "elisapkg", 123), "package")
 
-        # The snapshot that lists `lists`, each the signed next list of a
-        # package, besides what `current` lists. On a refusal, `position` is
-        # the list that caused it, or the number of lists when none did.
+        # Whether a file is a registry's list of packages, rather than the
+        # list of one package's releases.
+        def lists_packages(metadata: darray[u8]&) -> bool can[Memory.Allocate, Abort.Panic]:
+            ByteText::equal_text(type_of(metadata), "targets") and TufDelegations::problem(metadata) == Tuf::ValidationCode.WellFormed
+
+        # The first of `files` that lists packages, or their number.
+        def targets_position(files: darray[darray[u8]]&) -> usize can[Memory.Allocate, Abort.Panic]:
+            for index in 0..<files.count |found: usize = files.count| -> found:
+                break index if lists_packages(files[index])
+
+        # The snapshot that lists `lists` besides what `current` lists. Each is
+        # the signed next list of a package, or one may be the registry's signed
+        # next list of packages. `current` is empty, except for its root, in a
+        # new registry. On a refusal, `position` is the list that caused it, or
+        # the number of lists when the list of packages in use did.
         def next_snapshot(current: TufRefresh::Files&, registry: darray[u8]&, lists: darray[darray[u8]]&, now: u64, expires: u64, signed: mutable darray[u8]&, position: mutable usize&) -> Tuf::ValidationCode can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             signed.resize(0)
-            snapshot: darray[u8] = for index in 0..<lists.count |position, snapshot: darray[u8] = snapshot_after(current.snapshot, expires, current.snapshot, [], [])| -> snapshot:
-                position <- index
-                later: darray[u8] = snapshot_after(current.snapshot, expires, snapshot, file_name(package_of(lists[index])), lists[index])
+            snapshot: darray[u8] = |position|
+                targets_index: usize = targets_position(lists)
+                targets: darray[u8] = lists[targets_index].clone() if targets_index < lists.count else current.targets.clone()
+                first: darray[u8] = snapshot_after(current.snapshot, expires, current.snapshot, ByteText::with_text([], "targets.json"), targets)
+                position <- targets_index
                 _ =
-                    problem: Tuf::ValidationCode = list_problem(lists[index], package_of(lists[index]), registry, snapshot, later, current.targets, now)
+                    problem: Tuf::ValidationCode = targets_problem(current, targets, first, targets_index < lists.count, now)
                     return problem if problem != Tuf::ValidationCode.WellFormed
                     problem
-                snapshot <- later
+                for index in 0..<lists.count |position, snapshot: darray[u8] = first| -> snapshot:
+                    continue if index.usize() == targets_index
+                    position <- index
+                    later: darray[u8] = snapshot_after(current.snapshot, expires, snapshot, file_name(package_of(lists[index])), lists[index])
+                    _ =
+                        problem: Tuf::ValidationCode = list_problem(lists[index], package_of(lists[index]), registry, snapshot, later, targets, now)
+                        return problem if problem != Tuf::ValidationCode.WellFormed
+                        problem
+                    snapshot <- later
             position <- lists.count
             finished(snapshot, signed)
 
@@ -55,12 +78,12 @@ module TufMaintenance:
         def next_timestamp(current: TufRefresh::Files&, snapshot: darray[u8]&, now: u64, expires: u64, signed: mutable darray[u8]&) -> Tuf::ValidationCode can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             signed.resize(0)
             return Tuf::ValidationCode.MalformedMetadata if not ByteText::equal_text(type_of(snapshot), "snapshot")
-            return Tuf::ValidationCode.UnexpectedVersion if not ByteText::equal(snapshot, current.snapshot) and TufHeader::version(snapshot) != TufHeader::version(current.snapshot) + 1.u64()
-            timestamp: darray[u8] = document("timestamp", TufHeader::version(current.timestamp) + 1.u64(), expires, entry_text(ByteText::with_text([], "snapshot.json"), snapshot))
+            return Tuf::ValidationCode.UnexpectedVersion if not ByteText::equal(snapshot, current.snapshot) and TufHeader::version(snapshot) != TufAuthority::version_after(current.snapshot)
+            timestamp: darray[u8] = document("timestamp", TufAuthority::version_after(current.timestamp), expires, entry_text(ByteText::with_text([], "snapshot.json"), snapshot))
             problem: Tuf::ValidationCode = TufChain::verify_snapshot(snapshot, timestamp, current.root, now)
             if problem != Tuf::ValidationCode.WellFormed:
                 problem
-            elif not TufReferences::keeps_versions(current.snapshot, snapshot):
+            elif current.snapshot.count > 0.usize() and not TufReferences::keeps_versions(current.snapshot, snapshot):
                 Tuf::ValidationCode.RolledBackReference
             else:
                 finished(timestamp, signed)
@@ -70,11 +93,19 @@ module TufMaintenance:
             ByteText::with_text(ByteText::with_bytes(ByteText::with_text([], "package-"), package), ".json")
 
     private:
+        # What keeps `targets`, which `later` describes, from being the list of
+        # packages to use: a new one, or the one in use.
+        def targets_problem(current: TufRefresh::Files&, targets: darray[u8]&, later: darray[u8]&, is_new: bool, now: u64) -> Tuf::ValidationCode can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            return Tuf::ValidationCode.MissingMetadata if targets.count == 0.usize()
+            return Tuf::ValidationCode.UnexpectedVersion if is_new and TufHeader::version(targets) != TufAuthority::version_after(current.targets)
+            TufChain::verify_targets(targets, later, current.root, now)
+
         # What keeps a list, which `later` describes, from being the next one of
         # its package after `earlier`.
         def list_problem(metadata: darray[u8]&, package: darray[u8], registry: darray[u8]&, earlier: darray[u8]&, later: darray[u8]&, targets: darray[u8]&, now: u64) -> Tuf::ValidationCode can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            # A package that was never published is listed as version zero.
             before: u64 = TufReferences::listed_version_of(earlier, file_name(package))
-            if before == 0.u64():
+            if not TufDelegations::has_package(targets, package):
                 Tuf::ValidationCode.UnknownPackage
             elif TufHeader::version(metadata) != before + 1.u64():
                 Tuf::ValidationCode.UnexpectedVersion
@@ -84,16 +115,16 @@ module TufMaintenance:
 
         # The successor of `current`, with the files of `snapshot` and `name`.
         def snapshot_after(current: darray[u8]&, expires: u64, snapshot: darray[u8]&, name: darray[u8], content: darray[u8]&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
-            document("snapshot", TufHeader::version(current) + 1.u64(), expires, listing_with(snapshot, name, content))
+            document("snapshot", TufAuthority::version_after(current), expires, listing_with(snapshot, name, content))
 
-        # The files that `snapshot` lists, with `name` now standing for
-        # `content`. An empty name changes nothing.
+        # The files that `snapshot` lists, with `name` standing for `content`
+        # from now on. The snapshot is empty in a new registry.
         def listing_with(snapshot: darray[u8]&, name: darray[u8]&, content: darray[u8]&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            return entry_text(name, content) if snapshot.count == 0.usize()
             files: darray[Json::Entry] = Json::entries(snapshot, TufMembers::start_of(snapshot, TufHeader::signed_start(snapshot), "meta", 123))
-            for index in 0..<files.count |text: darray[u8] = []| -> text:
-                opening: darray[u8] = text if index == 0 else ByteText::with_text(text, ",")
-                changes: bool = ByteText::range_equals(snapshot, files[index].name_start, files[index].name_end, name)
-                text <- ByteText::with_bytes(opening, entry_text(name, content)) if changes else ByteText::with_range(opening, snapshot, files[index].name_start - 1.usize(), files[index].value_end)
+            for index in 0..<files.count |text: darray[u8] = entry_text(name, content)| -> text:
+                continue if ByteText::range_equals(snapshot, files[index].name_start, files[index].name_end, name)
+                text <- ByteText::with_range(ByteText::with_text(text, ","), snapshot, files[index].name_start - 1.usize(), files[index].value_end)
 
         # `"NAME":{...}`, which describes a file byte for byte. Names come from
         # package names and constants, so nothing in them has to be escaped.

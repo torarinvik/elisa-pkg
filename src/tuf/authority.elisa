@@ -1,0 +1,116 @@
+# Who may sign for a registry: its first root, and the list of its packages
+# with the keys of each. Both are returned as the exact bytes to sign.
+#
+# Keys are the 32 bytes of Ed25519 public keys. One of a role's keys is enough
+# to sign for it.
+include "../integrity.elisa"
+include "../json.elisa"
+include "../text/bytes.elisa"
+include "../tuf.elisa"
+include "./canonical_json.elisa"
+include "./delegations.elisa"
+include "./header.elisa"
+include "./members.elisa"
+include "./signing.elisa"
+include "./timestamp.elisa"
+
+module TufAuthority:
+    public:
+        # The first root of a registry, with one key for each role.
+        def first_root(root: darray[u8]&, targets: darray[u8]&, snapshot: darray[u8]&, timestamp: darray[u8]&, expires: u64) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            out: mutable darray[u8] = ByteText::with_text(opened("root", expires), ",\"consistent_snapshot\":true,\"keys\":{")
+            out <-
+                keys: darray[u8] = with_key(with_key(with_key(with_key([], root), targets), snapshot), timestamp)
+                ByteText::with_text(ByteText::with_bytes(out, keys), "},\"roles\":{")
+            out <- ByteText::with_text(with_role(out, "root", root), ",")
+            out <- ByteText::with_text(with_role(out, "targets", targets), ",")
+            out <- ByteText::with_text(with_role(out, "snapshot", snapshot), ",")
+            out <- ByteText::with_text(with_role(out, "timestamp", timestamp), "},\"version\":1}")
+            signed_bytes(TufSigning::unsigned(out))
+
+        # The targets after `current`, which is empty for a new registry. It
+        # has one more package, whose keys are `keys`, or the same packages when
+        # `package` is empty. `signed` is empty when clients would refuse it.
+        def next_targets(current: darray[u8]&, package: darray[u8]&, keys: darray[darray[u8]]&, expires: u64, signed: mutable darray[u8]&) -> Tuf::ValidationCode can[Memory.Allocate, Abort.Panic]:
+            signed.resize(0)
+            out: mutable darray[u8] = ByteText::with_text(opened("targets", expires), ",\"delegations\":{\"keys\":{")
+            out <-
+                listed_keys: darray[u8] = for index in 0..<keys.count |text: darray[u8] = inside(current, "keys", 123)| -> text:
+                    text <- with_key(text, keys[index])
+                ByteText::with_text(ByteText::with_bytes(out, listed_keys), "},\"roles\":[")
+            out <- ByteText::with_bytes(out, inside(current, "roles", 91)) if package.count == 0.usize() else with_package(out, inside(current, "roles", 91), package, keys)
+            out <- ByteText::with_bytes(ByteText::with_text(out, "]},\"targets\":"), other_targets(current))
+            out <- ByteText::with_decimal(ByteText::with_text(out, ",\"version\":"), version_after(current))
+            finished(TufSigning::unsigned(ByteText::with_text(out, "}")), signed)
+
+        # The version that follows a file, which is empty before the first one.
+        def version_after(current: darray[u8]&) -> u64 can[Memory.Allocate, Abort.Panic]:
+            1.u64() if current.count == 0.usize() else TufHeader::version(current) + 1.u64()
+
+    private:
+        def opened(role: cstr, expires: u64) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            out: mutable darray[u8] = ByteText::with_text(ByteText::with_text([], "{\"_type\":\""), role)
+            out <- ByteText::with_bytes(ByteText::with_text(out, "\",\"expires\":\""), TufTimestamp::text(expires))
+            ByteText::with_text(ByteText::with_text(ByteText::with_text(out, "\",\"spec_version\":\""), TufHeader::written_specification_version), "\"")
+
+        # Check a list of packages that nobody has signed, and keep the bytes to
+        # sign when clients would accept it.
+        def finished(unsigned: darray[u8]&, signed: mutable darray[u8]&) -> Tuf::ValidationCode can[Memory.Allocate, Abort.Panic]:
+            problem: Tuf::ValidationCode =
+                syntax: Tuf::ValidationCode = Tuf::precheck_metadata_json(unsigned)
+                TufDelegations::problem(unsigned) if syntax == Tuf::ValidationCode.WellFormed else syntax
+            ByteText::replace(signed, signed_bytes(unsigned) if problem == Tuf::ValidationCode.WellFormed else [])
+            problem
+
+        def signed_bytes(unsigned: darray[u8]&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            CanonicalJson::render(unsigned, TufHeader::signed_start(unsigned))
+
+        # ---------- keys and roles -------------------------------------------------------
+
+        # A key in canonical form, whose SHA-256 is its ID.
+        def key_text(key: darray[u8]&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            ByteText::with_text(ByteText::with_bytes(ByteText::with_text([], "{\"keytype\":\"ed25519\",\"keyval\":{\"public\":\""), TufSigning::hexadecimal(key)), "\"},\"scheme\":\"ed25519\"}")
+
+        # The key's ID in quotes.
+        def quoted_identifier(key: darray[u8]&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            digest: mutable darray[u8] = []
+            # So short a text can always be hashed.
+            _ = Integrity::sha256_hex(key_text(key), &digest)
+            ByteText::with_text(ByteText::with_bytes(ByteText::with_text([], "\""), digest), "\"")
+
+        # `keys` with one more, unless it is there already. Roles may share a
+        # key, but an object may not have the same member twice.
+        def with_key(keys: darray[u8], key: darray[u8]&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            identifier: darray[u8] = quoted_identifier(key)
+            return keys if ByteText::contains(keys, ByteText::with_text(identifier.clone(), ":"))
+            separated: darray[u8] = keys if keys.count == 0.usize() else ByteText::with_text(keys, ",")
+            ByteText::with_bytes(ByteText::with_text(ByteText::with_bytes(separated, identifier), ":"), key_text(key))
+
+        def with_role(out: darray[u8], name: cstr, key: darray[u8]&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            opening: darray[u8] = ByteText::with_text(ByteText::with_text(ByteText::with_text(out, "\""), name), "\":{\"keyids\":[")
+            ByteText::with_text(ByteText::with_bytes(opening, quoted_identifier(key)), "],\"threshold\":1}")
+
+        # Append `roles`, and the role that may publish `package` and nothing else.
+        def with_package(out: darray[u8], roles: darray[u8], package: darray[u8]&, keys: darray[darray[u8]]&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            named: darray[u8] =
+                listed: darray[u8] = for index in 0..<keys.count |text: darray[u8] = ByteText::with_text(ByteText::with_bytes(out, roles), "{\"keyids\":[" if roles.count == 0.usize() else ",{\"keyids\":[")| -> text:
+                    text <- ByteText::with_bytes(text if index == 0 else ByteText::with_text(text, ","), quoted_identifier(keys[index]))
+                ByteText::with_bytes(ByteText::with_text(listed, "],\"name\":\"package-"), package)
+            ByteText::with_text(ByteText::with_bytes(ByteText::with_text(named, "\",\"paths\":[\"packages/"), package), "/*/*.tar\"],\"terminating\":true,\"threshold\":1}")
+
+        # ---------- what the targets had before ------------------------------------------
+
+        # What stands between the brackets of a member of the delegations.
+        def inside(current: darray[u8]&, name: cstr, opening: u8) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            return [] if current.count == 0.usize()
+            # The canonical form has no spaces around the content or its members.
+            value: darray[u8] =
+                start: usize = TufMembers::start_of(current, TufMembers::start_of(current, TufHeader::signed_start(current), "delegations", 123), name, opening)
+                return [] if start == TufMembers::missing
+                CanonicalJson::render(current, start)
+            ByteText::with_range([], value, 1.usize(), value.count - 1.usize())
+
+        # Targets that are no packages. elisapkg makes none, but keeps them.
+        def other_targets(current: darray[u8]&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            return ByteText::with_text([], "{}") if current.count == 0.usize()
+            CanonicalJson::render(current, TufMembers::start_of(current, TufHeader::signed_start(current), "targets", 123))
