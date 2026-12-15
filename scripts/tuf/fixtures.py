@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -60,3 +61,31 @@ def compile_probe(work: Path, program: str) -> Path:
     if compiled.returncode != 0:
         raise SystemExit(f"error: could not compile the TUF probe:\n{compiled.stdout}{compiled.stderr}")
     return work / "probe"
+
+
+ROLES = ("root", "timestamp", "snapshot", "targets")
+
+
+def root_for(signers: list[Signer], threshold: int, version: int = 1) -> dict[str, object]:
+    role = {"keyids": [signer.identifier for signer in signers], "threshold": threshold}
+    return {"_type": "root", "spec_version": "1.0.31", "version": version, "expires": "2030-01-02T03:04:05Z", "consistent_snapshot": True,
+            "keys": {signer.identifier: signer.key for signer in signers}, "roles": {name: dict(role) for name in ROLES}}
+
+
+class Checks:
+    """Runs a probe on signed files and compares its exit code."""
+
+    def __init__(self, probe: Path, work: Path) -> None:
+        self.probe, self.work = probe, work
+
+    def write(self, name: str, signed: object, signers: list[Signer]) -> Path:
+        path = self.work / name
+        path.write_text(json.dumps({"signed": signed, "signatures": [signer.sign(signed) for signer in signers]}), encoding="utf-8")
+        return path
+
+    def run(self, *arguments: object) -> int:
+        return subprocess.run([str(self.probe), *map(str, arguments)], timeout=60, check=False).returncode
+
+    def expect(self, description: str, code: int, expected: str) -> None:
+        names = {index: name for name, index in CODES.items()}
+        assert code == CODES[expected], f"{description}: expected {expected}, got {names.get(code, code)}"

@@ -1,0 +1,50 @@
+# The TUF chain from a trusted root to the list of packages.
+#
+# The timestamp names the current snapshot, and the snapshot names the current
+# targets. Each step needs the file before it to have been checked already, and
+# every step of one refresh must use the same `now`, in Unix seconds.
+include "../tuf.elisa"
+include "./header.elisa"
+include "./references.elisa"
+include "./root.elisa"
+
+module TufChain:
+    public:
+        # The timestamp is the one file fetched without a description of it.
+        # The root must be the newest one, so this is where its expiry counts.
+        def verify_timestamp(timestamp: darray[u8]&, root: darray[u8]&, now: u64) -> Tuf::ValidationCode can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            return Tuf::ValidationCode.ExpiredMetadata if TufHeader::expired(root, now)
+            problem: Tuf::ValidationCode = role_problem(timestamp, root, "timestamp", now)
+            if problem != Tuf::ValidationCode.WellFormed:
+                problem
+            else:
+                # It describes the snapshot and nothing else.
+                Tuf::ValidationCode.WellFormed if TufReferences::listed_count(timestamp) == 1.usize() and TufReferences::listed_version(timestamp, "snapshot.json") > 0.u64() else Tuf::ValidationCode.MalformedMetadata
+
+        def verify_snapshot(snapshot: darray[u8]&, timestamp: darray[u8]&, root: darray[u8]&, now: u64) -> Tuf::ValidationCode can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            problem: Tuf::ValidationCode = described_problem(snapshot, timestamp, "snapshot.json", root, "snapshot", now)
+            problem if problem != Tuf::ValidationCode.WellFormed or TufReferences::listed_version(snapshot, "targets.json") > 0.u64() and TufReferences::listed_count(snapshot) > 0.usize() else Tuf::ValidationCode.MalformedMetadata
+
+        # Whether a checked snapshot may follow the one trusted before it. A
+        # file that disappears or goes back to an older version is refused.
+        def verify_snapshot_successor(previous: darray[u8]&, snapshot: darray[u8]&) -> Tuf::ValidationCode can[Memory.Allocate, Abort.Panic]:
+            Tuf::ValidationCode.WellFormed if TufReferences::keeps_versions(previous, snapshot) else Tuf::ValidationCode.RolledBackReference
+
+        def verify_targets(targets: darray[u8]&, snapshot: darray[u8]&, root: darray[u8]&, now: u64) -> Tuf::ValidationCode can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            described_problem(targets, snapshot, "targets.json", root, "targets", now)
+
+    private:
+        # The bytes are compared before anything in them is read.
+        def described_problem(metadata: darray[u8]&, parent: darray[u8]&, file_name: cstr, root: darray[u8]&, role: cstr, now: u64) -> Tuf::ValidationCode can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            return Tuf::ValidationCode.WrongReference if not TufReferences::describes(parent, file_name, metadata)
+            problem: Tuf::ValidationCode = role_problem(metadata, root, role, now)
+            problem if problem != Tuf::ValidationCode.WellFormed or TufHeader::version(metadata) == TufReferences::listed_version(parent, file_name) else Tuf::ValidationCode.WrongReference
+
+        # What is wrong with a top-level role's file on its own.
+        def role_problem(metadata: darray[u8]&, root: darray[u8]&, role: cstr, now: u64) -> Tuf::ValidationCode can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            header: Tuf::ValidationCode = TufHeader::problem(metadata, role)
+            if header != Tuf::ValidationCode.WellFormed:
+                header
+            else:
+                signatures: Tuf::ValidationCode = TufRoot::verify_role(metadata, root, role)
+                signatures if signatures != Tuf::ValidationCode.WellFormed or not TufHeader::expired(metadata, now) else Tuf::ValidationCode.ExpiredMetadata

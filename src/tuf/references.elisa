@@ -1,0 +1,60 @@
+# How one TUF file vouches for another: its `meta` object gives the version,
+# length and SHA-256 digest of each file it lists.
+include "../integrity.elisa"
+include "../json.elisa"
+include "../text/bytes.elisa"
+include "./header.elisa"
+include "./members.elisa"
+
+module TufReferences:
+    public:
+        # Whether `content` is, byte for byte, the file that checked metadata
+        # lists as `name`. The content may be anything, so it is not parsed.
+        def describes(metadata: darray[u8]&, name: cstr, content: darray[u8]&) -> bool can[Memory.Allocate, Abort.Panic]:
+            start: usize = TufMembers::start_of(metadata, listing_start(metadata), name, 123)
+            return false if start == TufMembers::missing or TufMembers::positive_number(metadata, start, "length") != content.count.u64()
+            digest: mutable darray[u8] = []
+            Integrity::sha256_hex(content, &digest) and ByteText::equal(digest, TufMembers::text(metadata, TufMembers::start_of(metadata, start, "hashes", 123), "sha256"))
+
+        # The version that checked metadata gives the file `name`, or zero.
+        def listed_version(metadata: darray[u8]&, name: cstr) -> u64 can[Memory.Allocate, Abort.Panic]:
+            start: usize = TufMembers::start_of(metadata, listing_start(metadata), name, 123)
+            0.u64() if start == TufMembers::missing else TufMembers::positive_number(metadata, start, "version")
+
+        # How many files checked metadata lists, or zero when any of them has
+        # no version.
+        def listed_count(metadata: darray[u8]&) -> usize can[Memory.Allocate, Abort.Panic]:
+            files: darray[Json::Entry] = listing(metadata)
+            for index in 0..<files.count |count: usize = files.count| -> count:
+                break 0.usize() if metadata[files[index].value_start] != 123 or version_at(metadata, files[index]) == 0.u64()
+
+        # Whether `later` still lists every file that `earlier` does, none with
+        # a lower version. Both must be checked metadata.
+        def keeps_versions(earlier: darray[u8]&, later: darray[u8]&) -> bool can[Memory.Allocate, Abort.Panic]:
+            before: darray[Json::Entry] = listing(earlier)
+            after: darray[Json::Entry] = listing(later)
+            for index in 0..<before.count |position: usize = 0.usize()| -> true:
+                # Files are usually listed in the same order, so each search
+                # starts after the previous match.
+                position <- position_of(earlier, before[index], later, after, position)
+                return false if position == after.count or version_at(later, after[position]) < version_at(earlier, before[index])
+                position <- position + 1.usize()
+
+    private:
+        def listing_start(metadata: darray[u8]&) -> usize can[Memory.Allocate, Abort.Panic]:
+            TufMembers::start_of(metadata, TufHeader::signed_start(metadata), "meta", 123)
+
+        def listing(metadata: darray[u8]&) -> darray[Json::Entry] can[Memory.Allocate, Abort.Panic]:
+            start: usize = listing_start(metadata)
+            [] if start == TufMembers::missing else Json::entries(metadata, start)
+
+        # The position in `after` of the file named like `wanted`, searching
+        # from `first` and then from the beginning, or `after.count`.
+        def position_of(earlier: darray[u8]&, wanted: Json::Entry, later: darray[u8]&, after: darray[Json::Entry]&, first: usize) -> usize can[Memory.Allocate, Abort.Panic]:
+            name: darray[u8] = ByteText::with_range([], earlier, wanted.name_start, wanted.name_end)
+            for step in 0..<after.count |found: usize = after.count| -> found:
+                candidate: usize = (first + step) % after.count
+                break candidate if ByteText::range_equals(later, after[candidate].name_start, after[candidate].name_end, name)
+
+        def version_at(metadata: darray[u8]&, file: Json::Entry) -> u64:
+            TufMembers::positive_number(metadata, file.value_start, "version")
