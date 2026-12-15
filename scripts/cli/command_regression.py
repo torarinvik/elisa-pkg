@@ -20,6 +20,17 @@ with tempfile.TemporaryDirectory(prefix='cli-review-', dir=ROOT / 'build') as di
     project = work / 'project'
     conflict_init = subprocess.run([BIN, 'init', work / 'conflict', '--lib', '--bin'], capture_output=True, timeout=120, check=False)
     assert conflict_init.returncode == 2, conflict_init
+    # tree, why and outdated resolve a missing lock themselves, as build
+    # does, but --locked still refuses to write one.
+    unlocked = work / 'unlocked'
+    run([BIN, 'init', unlocked, '--name', 'unlocked'], stdout=subprocess.DEVNULL)
+    for arguments, expected in ((['tree'], 'unlocked 0.1.0\n'), (['outdated'], 'no registry packages are locked\n')):
+        result = subprocess.run([BIN, *arguments], cwd=unlocked, capture_output=True, text=True, timeout=120, check=False)
+        assert result.returncode == 0 and result.stdout == expected, (arguments, result)
+        (unlocked / 'elisapkg.lock').unlink()
+    result = subprocess.run([BIN, 'why', 'unlocked', '--locked'], cwd=unlocked, capture_output=True, text=True, timeout=120, check=False)
+    assert result.returncode == 3 and 'elisapkg.lock does not exist, and --locked' in result.stderr, result
+    assert not (unlocked / 'elisapkg.lock').exists()
     run([BIN, 'resolve'], cwd=project, stdout=subprocess.DEVNULL)
     check_manifest_json = subprocess.run([BIN, 'check-manifest', '--json'], cwd=project, capture_output=True, text=True, timeout=120, check=True)
     assert json.loads(check_manifest_json.stdout) == {'schema-version': 1, 'valid': True, 'manifest': 'elisapkg.json'}
