@@ -1,0 +1,86 @@
+# Refreshes of a TUF registry from a folder that holds its metadata files.
+#
+# A refresh holds the registry's lock throughout, so two commands never mix
+# their results. Only the source of the files will change for a network.
+include "../platform.elisa"
+include "../project/files.elisa"
+include "../text/bytes.elisa"
+include "../tuf.elisa"
+include "../tuf/refresh.elisa"
+include "./tuf_store.elisa"
+
+module TufClient:
+    public:
+        const enum Code of u8:
+            Ok
+            # The saved files: see `Outcome.store`.
+            StoreFailed
+            # A file of the registry: see `Outcome.file` and `Outcome.refusal`.
+            Refused
+            # A file that is there but cannot be read: see `Outcome.file`.
+            SourceUnavailable
+
+        struct Outcome:
+            code: Code
+            store: TufStore::Code
+            refusal: Tuf::ValidationCode
+            file: darray[u8]
+
+        # Refresh `registry` from `folder` and fill `files` with the current
+        # ones, the release list of `package` included unless it is empty.
+        def refresh(registry: darray[u8]&, package: darray[u8]&, folder: darray[u8]&, files: mutable TufRefresh::Files&) -> Outcome can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Console.Write]:
+            lock: i64 = TufStore::lock(registry)
+            return store_failure(TufStore::Code.Unavailable) if lock < 0
+            outcome: Outcome = refresh_locked(registry, package, folder, files)
+            # A lock that cannot be released would block the next refresh.
+            outcome if Platform::close_file_descriptor(lock) == 0 else store_failure(TufStore::Code.Unavailable)
+
+    private:
+        def store_failure(store: TufStore::Code) -> Outcome:
+            Outcome{code: Code.StoreFailed, store: store, refusal: Tuf::ValidationCode.WellFormed, file: []}
+
+        def refresh_locked(registry: darray[u8]&, package: darray[u8]&, folder: darray[u8]&, files: mutable TufRefresh::Files&) -> Outcome can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Console.Write]:
+            now: mutable u64 = 0.u64()
+            trusted: mutable TufRefresh::Files = TufRefresh::no_files()
+            loaded: TufStore::Code = TufStore::load(registry, &trusted, &now)
+            store_failure(loaded) if loaded != TufStore::Code.Ok else finish(TufRefresh::begin(trusted, registry.clone(), package.clone(), now), folder, files)
+
+        # Run a refresh to its end, and keep its files only when all are good.
+        def finish(refresh: mutable TufRefresh::Refresh, folder: darray[u8]&, files: mutable TufRefresh::Files&) -> Outcome can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Console.Write]:
+            outcome: Outcome = take_files(&refresh, folder)
+            if outcome.code != Code.Ok:
+                outcome
+            elif not TufStore::save_finished(refresh.registry, refresh.current, refresh.now):
+                store_failure(TufStore::Code.Unavailable)
+            else:
+                ByteText::replace(&files.root, refresh.current.root)
+                ByteText::replace(&files.timestamp, refresh.current.timestamp)
+                ByteText::replace(&files.snapshot, refresh.current.snapshot)
+                ByteText::replace(&files.targets, refresh.current.targets)
+                ByteText::replace(&files.package, refresh.current.package)
+                outcome
+
+        # Hand over one wanted file after another until none is left.
+        def take_files(refresh: mutable TufRefresh::Refresh&, folder: darray[u8]&) -> Outcome can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Console.Write]:
+            while refresh.step != TufRefresh::Step.Finished |refresh, folder|:
+                outcome: Outcome = take_file(refresh, folder)
+                return outcome if outcome.code != Code.Ok
+            judged(Tuf::ValidationCode.WellFormed, [])
+
+        def take_file(refresh: mutable TufRefresh::Refresh&, folder: darray[u8]&) -> Outcome can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Console.Write]:
+            wanted: darray[u8] = TufRefresh::wanted(refresh)
+            path: darray[u8] = ByteText::with_bytes(ByteText::with_text(folder.clone(), "/"), wanted)
+            if not ProjectFiles::path_occupied(path):
+                judged(TufRefresh::absent(refresh), wanted)
+            else:
+                content: mutable darray[u8] = []
+                if not Platform::read_bounded_file(path, Tuf::maximum_metadata_file_bytes, &content):
+                    Outcome{code: Code.SourceUnavailable, store: TufStore::Code.Ok, refusal: Tuf::ValidationCode.WellFormed, file: wanted}
+                else:
+                    takes_root: bool = refresh.step == TufRefresh::Step.Root
+                    refusal: Tuf::ValidationCode = TufRefresh::accept(refresh, content)
+                    # Each newer root is kept before the next one is looked for.
+                    store_failure(TufStore::Code.Unavailable) if takes_root and refusal == Tuf::ValidationCode.WellFormed and not TufStore::save_root(refresh.registry, refresh.current.root) else judged(refusal, wanted)
+
+        def judged(refusal: Tuf::ValidationCode, file: darray[u8]) -> Outcome:
+            Outcome{code: Code.Ok if refusal == Tuf::ValidationCode.WellFormed else Code.Refused, store: TufStore::Code.Ok, refusal: refusal, file: file}

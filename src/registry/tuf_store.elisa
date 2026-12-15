@@ -1,0 +1,125 @@
+# The TUF files a client trusts, kept between refreshes of a registry.
+#
+# The timestamp and snapshot are named after the keys that sign them, as the
+# root gives them. When a newer root replaces those keys, the old files stop
+# applying by themselves, so a crash after saving the root cannot leave old
+# version numbers behind that would refuse every later refresh.
+include "../integrity.elisa"
+include "../platform.elisa"
+include "../project/files.elisa"
+include "../text/bytes.elisa"
+include "../tuf.elisa"
+include "../tuf/canonical_json.elisa"
+include "../tuf/refresh.elisa"
+include "../tuf/root.elisa"
+include "./files.elisa"
+include "./trust_paths.elisa"
+include "./trust_storage.elisa"
+
+module TufStore:
+    public:
+        const enum Code of u8:
+            Ok
+            InvalidRegistry
+            NotEnrolled
+            AlreadyEnrolled
+            RefusedRoot
+            Unavailable
+            Malformed
+            ClockUnavailable
+            ClockRollback
+
+        # Take the lock that one refresh holds from loading to saving. Returns
+        # its descriptor, or a negative number when it cannot be taken.
+        def lock(registry: darray[u8]&) -> i64 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            terminated: darray[u8] =
+                path: darray[u8] = file_path(registry, [], "lock")
+                return -1 if path.count == 0.usize()
+                ProjectFiles::with_null_terminator(path)
+            Platform::acquire_trust_state_lock((&terminated[0]).cast[cstr] can Unsafe.PointerCast)
+
+        # Trust a root that the user got from somewhere they trust. It is the
+        # only way a first root gets in, and it never replaces one.
+        def enroll(registry: darray[u8]&, root: darray[u8]&) -> Code can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Console.Write]:
+            path: darray[u8] = file_path(registry, [], "root")
+            if path.count == 0.usize():
+                Code.InvalidRegistry
+            elif ProjectFiles::path_occupied(path):
+                Code.AlreadyEnrolled
+            elif TufRoot::verify_initial(root) != Tuf::ValidationCode.WellFormed:
+                Code.RefusedRoot
+            else:
+                Code.Ok if ProjectFiles::replace_file(path, root) else Code.Unavailable
+
+        # Read what past refreshes left, and the time to use for this one. The
+        # clock may not be behind the last refresh, or expired files would pass.
+        def load(registry: darray[u8]&, files: mutable TufRefresh::Files&, now: mutable u64&) -> Code can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            return Code.InvalidRegistry if file_path(registry, [], "root").count == 0.usize()
+            root: Code = |files, now|
+                clock: Code = read_time(registry, now)
+                read_optional(file_path(registry, [], "root"), &files.root) if clock == Code.Ok else clock
+            if root != Code.Ok:
+                root
+            elif files.root.count == 0.usize():
+                Code.NotEnrolled
+            elif TufRoot::verify_initial(files.root) != Tuf::ValidationCode.WellFormed:
+                Code.Malformed
+            else:
+                timestamp: Code = read_optional(file_path(registry, files.root, "timestamp"), &files.timestamp)
+                read_optional(file_path(registry, files.root, "snapshot"), &files.snapshot) if timestamp == Code.Ok else timestamp
+
+        # Save a newer root as soon as it is accepted, before the next one.
+        def save_root(registry: darray[u8]&, root: darray[u8]&) -> bool can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Console.Write]:
+            ProjectFiles::replace_file(file_path(registry, [], "root"), root)
+
+        # Save what a finished refresh accepted. Every order is safe: each file
+        # only ever raises the versions that the next refresh asks for.
+        def save_finished(registry: darray[u8]&, files: TufRefresh::Files&, now: u64) -> bool can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Console.Write]:
+            saved: bool = ProjectFiles::replace_file(file_path(registry, files.root, "snapshot"), files.snapshot) and ProjectFiles::replace_file(file_path(registry, files.root, "timestamp"), files.timestamp)
+            saved and TrustStorage::write_clock(file_path(registry, [], "clock"), now, registry_digest(registry))
+
+    private:
+        def registry_digest(registry: darray[u8]&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            digest: mutable darray[u8] = []
+            hashed: bool = Integrity::sha256_hex(registry, &digest)
+            digest if hashed else []
+
+        # The path of one saved file, or nothing for an invalid registry. With a
+        # root, the name also depends on the keys that sign the file.
+        def file_path(registry: darray[u8]&, root: darray[u8]&, kind: cstr) -> darray[u8] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            base: darray[u8] =
+                return [] if not Tuf::valid_registry_identity_bytes(registry)
+                TrustPaths::prepare(registry)
+            return [] if base.count == 0.usize()
+            # Neither part contains a line break, so they cannot run together.
+            owner: darray[u8] = ByteText::with_bytes(ByteText::with_text(registry.clone(), "\n"), signing_roles(root)) if root.count > 0.usize() else registry.clone()
+            ByteText::with_text(ByteText::with_text(ByteText::with_bytes(ByteText::with_text(base, ".tuf-"), registry_digest(owner)), "."), kind)
+
+        def signing_roles(root: darray[u8]&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            timestamp: darray[u8] = CanonicalJson::render(root, TufRoot::role_start(root, "timestamp"))
+            ByteText::with_bytes(timestamp, CanonicalJson::render(root, TufRoot::role_start(root, "snapshot")))
+
+        # A file that was never saved reads as empty. Damaged JSON is refused
+        # here, because later checks read these files without checking again.
+        def read_optional(path: darray[u8]&, out: mutable darray[u8]&) -> Code can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            loaded: i64 = RegistryFiles::read_trusted_file(path, Tuf::maximum_metadata_file_bytes, out)
+            if loaded == -2:
+                Code.Ok
+            elif loaded < 0:
+                Code.Unavailable
+            else:
+                Code.Ok if Tuf::precheck_metadata_json(out) == Tuf::ValidationCode.WellFormed else Code.Malformed
+
+        def read_time(registry: darray[u8]&, now: mutable u64&) -> Code can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            earlier: mutable u64 = 0.u64()
+            owner: mutable darray[u8] = []
+            never_saved: mutable bool = false
+            status: TrustStorage::Code = TrustStorage::read_clock(file_path(registry, [], "clock"), &earlier, &owner, &never_saved)
+            seconds: i64 = Platform::wall_clock_seconds()
+            if status != TrustStorage::Code.Ok:
+                Code.Malformed if status == TrustStorage::Code.Malformed else Code.Unavailable
+            elif seconds < 0:
+                Code.ClockUnavailable
+            else:
+                now <- seconds.u64()
+                Code.Malformed if not never_saved and not ByteText::equal(owner, registry_digest(registry)) else Code.ClockRollback if earlier > now else Code.Ok
