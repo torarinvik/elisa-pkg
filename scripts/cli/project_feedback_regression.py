@@ -66,6 +66,18 @@ def check_dependency_changes(work):
     assert updated.stdout == 'updated readd-lib 0.1.0 -> 0.2.0\n', updated
 
 
+def check_removal_report(work):
+    # remove names the section each dependency was declared in.
+    project = work / 'removal'
+    run([BIN, 'init', project, '--name', 'removal'], stdout=subprocess.DEVNULL)
+    run([BIN, 'init', work / 'removal-lib', '--lib', '--name', 'removal-lib'], stdout=subprocess.DEVNULL)
+    run([BIN, 'init', work / 'removal-probe', '--lib', '--name', 'removal-probe'], stdout=subprocess.DEVNULL)
+    run([BIN, 'add', 'removal-lib', '--path', '../removal-lib'], cwd=project, stdout=subprocess.DEVNULL)
+    run([BIN, 'add', 'removal-probe', '--path', '../removal-probe', '--dev'], cwd=project, stdout=subprocess.DEVNULL)
+    removed = subprocess.run([BIN, 'remove', 'removal-lib', 'removal-probe'], cwd=project, capture_output=True, text=True, timeout=120, check=True)
+    assert removed.stdout == 'removed dependency removal-lib\nremoved dev-dependency removal-probe\n', removed
+
+
 def check_unusable_dependency_paths(work):
     # A local dependency path that holds no package says why.
     project = work / 'paths'
@@ -119,6 +131,7 @@ def main():
         work = Path(directory)
         check_manifest_problems(work)
         check_dependency_changes(work)
+        check_removal_report(work)
         check_unusable_dependency_paths(work)
         check_lock_and_clean(work)
     print('project feedback regression passed')
