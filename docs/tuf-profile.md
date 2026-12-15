@@ -24,6 +24,7 @@ No command uses any of this yet, and remote operations stay disabled.
 | Refusing revoked releases, and keeping yanked ones only when locked | Built (`TufCatalog`) |
 | Choosing releases for a whole project from one refresh | Built (`TufResolution`) |
 | Lockfile records for these releases | Built (`TufLock`) |
+| Checking a release's archive before it is used | Built (`TufArchives`) |
 | Commands that use them, and dependencies in another registry | Missing |
 | Downloads over HTTPS | Missing |
 | Official conformance suite and independent security review | Missing |
@@ -144,7 +145,9 @@ change if they prove too small for a real registry.
   sets TUF consistent snapshots to true. A package role has at most one
   archive for each exact stable version. The target's TUF length and SHA-256
   digest describe the exact deterministic ustar archive bytes; the client
-  rechecks both before parsing or extracting the archive.
+  rechecks both before parsing or extracting the archive. The stored file is
+  `packages/<normalized-name>/<exact-version>/<sha256>.<sha256>.tar`, because TUF
+  puts the digest before the name of every target of such a repository.
 - Each target has an authenticated `custom.elisapkg` object. Version 1 contains
   exactly `schema-version`, `registry`, `package`, `version`, `dependencies`,
   `elisa`, `archive-format`, and `status`. `schema-version` is integer `1`;
