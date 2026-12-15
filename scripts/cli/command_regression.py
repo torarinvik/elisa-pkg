@@ -68,7 +68,7 @@ with tempfile.TemporaryDirectory(prefix='cli-review-', dir=ROOT / 'build') as di
         ['add', 'foo', '--path', '/absolute'],
         ['add', 'foo', '--version', 'not-a-version', '--registry', 'primary'],
         ['remove', 'INVALID'],
-        ['update', 'foo', 'extra'],
+        ['update', 'foo', 'INVALID'],
     ):
         result = subprocess.run([BIN, *command], cwd=blocked_project,
                                 capture_output=True, timeout=120, check=False)

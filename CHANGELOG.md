@@ -83,6 +83,11 @@ change behaviour.
 - `--manifest-path` can also come before the command.
 - `ignore` in `elisapkg.json` leaves files and folders such as `node_modules`
   or large data sets out of builds and packages.
+- `update` without a name now updates every registry dependency to the newest
+  release its requirement allows. It kept all locked versions and said that the
+  lockfile was up to date; only `update NAME` worked.
+- `update` takes several names, as in `update one two`, and `remove one one`
+  reports the removal once.
 - A manifest or workspace file that starts with a byte order mark is refused with
   a message that names the mark, instead of a position that looks correct.
 - `add` takes several packages at once, as in `add one two@^2.0.0` or

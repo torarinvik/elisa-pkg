@@ -32,7 +32,7 @@ FAILURES = [
     (['add', 'foo', '--version', '1.0.0', '--registry', 'other'], 2),
     (['add', 'foo', '--path', '../missing'], 3), (['add', 'app', '--path', '.'], 3),
     (['remove'], 2), (['remove', 'a', 'b'], 3), (['remove', 'foo', 'Bad'], 2), (['remove', 'INVALID'], 2), (['remove', 'foo'], 3),
-    (['update', 'a', 'b'], 2), (['update', 'INVALID'], 2), (['update', 'app'], 2),
+    (['update', 'a', 'b'], 3), (['update', '--dry-run', '--dry-run'], 2), (['update', 'a', 'app'], 2), (['update', 'INVALID'], 2), (['update', 'app'], 2),
     (['update', 'foo'], 3), (['update', '--nope'], 2),
     (['why'], 2), (['why', 'INVALID'], 2), (['why', 'foo'], 3),
     (['metadata', 'extra'], 2), (['check-manifest', 'extra'], 2), (['resolve', 'extra'], 2),
