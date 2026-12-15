@@ -106,7 +106,15 @@ lock, and records the replacement bytes before publishing them. A command waits
 up to 10 seconds for a lock another one holds, so commands started side by side
 in one project take turns; a lockfile that already has the wanted bytes is not
 written again. An edit is still refused when the manifest or lockfile changed
-after it read them. Recovery must
+after it read them.
+
+Because commands overlap, the state in `.elisapkg` is judged only while holding
+the lock, except in a project that has no lock file yet. The temporary files that
+replace `elisapkg.json` and `elisapkg.lock` (`elisapkg.lock.tmp.*`) are never part
+of a package's sources. Creating a lock file is tried again when macOS reports it
+missing, which happens when several processes create it at the same moment.
+
+Recovery must
 acquire the advisory lock before replaying a journal; the kernel releases it if
 the process exits, allowing a later invocation to recover a stale guard. The
 guard remains as a compatibility boundary for concurrent older invocations.
