@@ -1,0 +1,196 @@
+# Say which local package stopped a resolution, and why. `LocalLock` only
+# answers whether the local packages of a project can be used; this walks them
+# again after a failure, in the same order and with the same readers, to name
+# the first problem. It never decides whether a package may be used.
+include "../json.elisa"
+include "../package/dependency_entry.elisa"
+include "../package_path_policy.elisa"
+include "../platform.elisa"
+include "../source/fingerprint.elisa"
+include "../text/bytes.elisa"
+include "./files.elisa"
+include "./local_lock.elisa"
+include "./manifest.elisa"
+include "./manifest_diagnosis.elisa"
+
+module LocalDependencyDiagnosis:
+    public:
+        # The first problem with the local packages of the project `name` at
+        # `root`, whose manifest is `raw`, as a sentence without a full stop.
+        # Empty when none of these checks fails.
+        def first_problem(name: darray[u8]&, raw: darray[u8]&, root: darray[u8]&) -> darray[u8] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            walk: Walk =
+                with_direct: Walk =
+                    project: Walk = Walk{packages: [LocalPackage{name: name.clone(), root: root.clone()}], parents: [], children: [], problem: []}
+                    visited(visited(project, raw, "dependencies", 0.usize()), raw, "dev-dependencies", 0.usize())
+                while index < walk.packages.count and walk.problem.count == 0.usize() |walk: mutable Walk = with_direct, index: usize = 1.usize()| -> walk:
+                    walk <-
+                        # A manifest that has become unreadable since lists nothing.
+                        package_raw: mutable darray[u8] = []
+                        _ = Platform::read_bounded_file(ProjectFiles::path_join(walk.packages[index].root, "elisapkg.json"), Json::maximum_document_bytes, &package_raw)
+                        visited(walk, package_raw, "dependencies", index)
+                    index <- index + 1.usize()
+            if walk.problem.count > 0.usize():
+                walk.problem
+            else:
+                circle: darray[u8] = circular_packages(walk)
+                quoted("these packages depend on each other in a circle: ", circle, "") if circle.count > 0.usize() else unusable_source(walk)
+
+    private:
+        struct LocalPackage:
+            name: darray[u8]
+            # Relative to the project, as elisapkg.lock writes it.
+            root: darray[u8]
+
+        # The packages found so far, the project first, with one dependency
+        # edge per index of `parents` and `children`, and the first problem.
+        struct Walk:
+            packages: mutable darray[LocalPackage]
+            parents: mutable darray[usize]
+            children: mutable darray[usize]
+            problem: mutable darray[u8]
+
+        # `walk` with every local package under `key` in the manifest `raw` of
+        # package `parent`, which is already known to be valid.
+        def visited(walk: mutable Walk, raw: darray[u8]&, key: cstr, parent: usize) -> Walk can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            start: usize = Json::root_value_offset(raw, key)
+            # Both sections are optional.
+            return walk if start >= raw.count
+            finish: usize = Json::object_end(raw, start)
+            return walk if finish <= start or finish >= raw.count
+            while cursor < finish and walk.problem.count == 0.usize() |walk, cursor: usize = Json::skip_whitespace(raw, start + 1.usize(), finish)| -> walk:
+                entry: mutable DependencyEntry::Span = DependencyEntry::Span{name_start: 0, name_end: 0, object_start: 0, object_end: 0}
+                break if not DependencyEntry::read(raw, cursor, finish, &entry)
+                cursor <- DependencyEntry::next_start(raw, entry.object_end, finish)
+                walk <-
+                    child_root: mutable darray[u8] = []
+                    # A registry dependency has no `path`.
+                    local: bool = Json::object_has_key(raw, entry.object_start, entry.object_end, "path") and LocalLock::dependency_root(raw, entry, walk.packages[parent].root, &child_root)
+                    with_package(walk, ByteText::with_range([], raw, entry.name_start, entry.name_end), child_root, parent) if local else walk
+
+        # `walk` with the dependency of package `parent` on `name` at `root`,
+        # or with what is wrong with it.
+        def with_package(walk: mutable Walk, name: darray[u8], root: darray[u8], parent: usize) -> Walk can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            known: usize = for index in 0..<walk.packages.count |found: usize = walk.packages.count| -> found:
+                break index if ByteText::equal(walk.packages[index].name, name)
+            problem: darray[u8] =
+                unusable: darray[u8] = package_problem(name, root, walk.packages[parent])
+                if unusable.count > 0.usize() or known == walk.packages.count or same_folder(walk.packages[known].root, root):
+                    unusable
+                else:
+                    quoted_twice("two packages are named `", name, "`: one in ", walk.packages[known].root, ByteText::with_bytes(ByteText::with_text([], " and one in "), root))
+            if problem.count > 0.usize():
+                Walk{packages: walk.packages, parents: walk.parents, children: walk.children, problem: problem}
+            else:
+                packages: darray[LocalPackage] = walk.packages if known < walk.packages.count else walk.packages.push(LocalPackage{name: name, root: root})
+                Walk{packages: packages, parents: walk.parents.push(parent), children: walk.children.push(known), problem: []}
+
+        def same_folder(left: darray[u8]&, right: darray[u8]&) -> bool can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            left_path: mutable darray[u8] = []
+            right_path: mutable darray[u8] = []
+            ProjectFiles::canonical_existing_path(left, &left_path) and ProjectFiles::canonical_existing_path(right, &right_path) and ByteText::equal(left_path, right_path)
+
+        # What is wrong with the package `name` expected at `root`, which
+        # `parent` depends on, or empty.
+        def package_problem(name: darray[u8]&, root: darray[u8]&, parent: LocalPackage&) -> darray[u8] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            manifest_path: darray[u8] = ProjectFiles::path_join(root, "elisapkg.json")
+            raw: mutable darray[u8] = []
+            if not ProjectFiles::path_occupied(root):
+                missing: darray[u8] = quoted_twice("`", name, "` was not found at ", root, ByteText::with_text([], "\n\n  if it moved, correct its `path` in "))
+                ByteText::with_bytes(missing, joined(parent.root, ByteText::with_text([], "elisapkg.json")))
+            elif not ProjectFiles::path_occupied(manifest_path):
+                quoted_twice("the folder of `", name, "`, ", root, ByteText::with_text([], ", has no elisapkg.json"))
+            elif not Platform::read_bounded_file(manifest_path, Json::maximum_document_bytes, &raw):
+                quoted("", manifest_path, unusable_reason)
+            else:
+                manifest_problem(name, root, manifest_path, raw)
+
+        # What is wrong with the manifest `raw` of the package `name`, or empty.
+        def manifest_problem(name: darray[u8]&, root: darray[u8]&, manifest_path: darray[u8]&, raw: darray[u8]&) -> darray[u8] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            declared_name: mutable darray[u8] = []
+            declared_version: mutable darray[u8] = []
+            if not ProjectManifest::validate_at(raw, root, &declared_name, &declared_version):
+                quoted_twice("", manifest_path, " is not a valid manifest: ", ManifestDiagnosis::first_problem(raw, root), [])
+            elif not ByteText::equal(declared_name, name):
+                quoted_twice("the package in ", root, " is named `", declared_name, ByteText::with_text(ByteText::with_bytes(ByteText::with_text([], "`, not `"), name), "`"))
+            else:
+                []
+
+        # The names of the packages that depend on themselves through others.
+        def circular_packages(walk: Walk&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            for index in 0..<walk.packages.count |names: mutable darray[u8] = []| -> names:
+                if depends_on_itself(walk, index):
+                    names <- ByteText::with_text(names, ", ") if names.count > 0.usize()
+                    names <- ByteText::with_bytes(names, walk.packages[index].name)
+
+        def depends_on_itself(walk: Walk&, package: usize) -> bool can[Memory.Allocate, Abort.Panic]:
+            reached: mutable darray[usize] = [package]
+            while cursor < reached.count |reached, cursor: usize = 0.usize(), found: bool = false| -> found:
+                for edge in 0..<walk.parents.count |reached, found|:
+                    if walk.parents[edge] == reached[cursor]:
+                        found <- true if walk.children[edge] == package
+                        reached.push(walk.children[edge]) if not contains(reached, walk.children[edge])
+                cursor <- cursor + 1.usize()
+
+        def contains(values: darray[usize]&, wanted: usize) -> bool:
+            for index in 0..<values.count |found: bool = false| -> found:
+                break true if values[index] == wanted
+
+        # The first package whose files cannot be read as build input.
+        def unusable_source(walk: Walk&) -> darray[u8] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            for index in 0..<walk.packages.count |problem: darray[u8] = []| -> problem:
+                digest: mutable darray[u8] = []
+                if problem.count == 0.usize() and not SourceFingerprint::at(walk.packages[index].root, &digest):
+                    file: darray[u8] = unusable_file(walk.packages[index].root)
+                    problem <- quoted("", file, unusable_reason) if file.count > 0.usize() else quoted("the files of `", walk.packages[index].name, "` cannot be used; a package holds at most 4096 files and 256 MiB")
+
+        const unusable_reason: cstr = " cannot be used\n\n  a package holds only regular files and folders that you can read and other\n  users cannot change; links are not followed"
+
+        # The first file or folder below `root` that the package reader
+        # refuses, or empty. Listing fails for everything but a folder, so
+        # what can be neither listed nor opened as a file is refused.
+        def unusable_file(root: darray[u8]&) -> darray[u8] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            names: mutable darray[u8] = []
+            names <- names.resize(1048576)
+            # Paths relative to `root`; the root itself is the empty one.
+            pending: mutable darray[darray[u8]] = [[]]
+            while cursor < pending.count and refused.count == 0.usize() |names, pending, cursor: usize = 0.usize(), refused: darray[u8] = []| -> refused:
+                refused, pending <-
+                    path: darray[u8] = joined(root, pending[cursor])
+                    path_c: darray[u8] = ProjectFiles::with_null_terminator(path)
+                    path_name: cstr = (&path_c[0]).cast[cstr] can Unsafe.PointerCast
+                    listed: i64 =
+                        output: mutable u8& = (&names[0]).cast[mutable u8&] can Unsafe.PointerCast
+                        Platform::list_entry_names(path_name, output, names.count)
+                    if listed >= 0:
+                        ([], with_entries(pending, pending[cursor].clone(), names, listed.usize()))
+                    elif Platform::package_file_size(path_name) < 0:
+                        (path, pending)
+                    else:
+                        ([], pending)
+                cursor <- cursor + 1.usize()
+
+        # `path` below `root`, without the `.` of the project itself.
+        def joined(root: darray[u8]&, path: darray[u8]&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            root.clone() if path.count == 0.usize() else path.clone() if is_current_directory(root) else ProjectFiles::path_join_bytes(root, path)
+
+        # `pending` with the NUL-terminated `names` found in `directory`,
+        # except those that are never build input.
+        def with_entries(pending: mutable darray[darray[u8]], directory: darray[u8], names: darray[u8]&, length: usize) -> darray[darray[u8]] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            requires length <= names.count
+            while start < length |pending, start: usize = 0.usize()| -> pending:
+                finish: usize = while end < length and names[end] != 0 |end: usize = start| -> end:
+                    end <- end + 1.usize()
+                pending <-
+                    child: darray[u8] = ProjectFiles::path_join_bytes(directory, ByteText::with_range([], names, start, finish))
+                    pending if PackagePathPolicy::credential_path_forbidden(child) or PackagePathPolicy::reserved_source_path_forbidden(child) else pending.push(child)
+                start <- finish + 1.usize()
+
+        def is_current_directory(root: darray[u8]&) -> bool:
+            root.count == 0.usize() or (root.count == 1.usize() and root[0] == 46)
+
+        def quoted(before: cstr, value: darray[u8]&, after: cstr) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            ByteText::with_text(ByteText::with_bytes(ByteText::with_text([], before), value), after)
+
+        def quoted_twice(before: cstr, first: darray[u8]&, between: cstr, second: darray[u8]&, after: darray[u8]) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            ByteText::with_bytes(ByteText::with_bytes(quoted(before, first, between), second), after)

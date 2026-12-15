@@ -39,6 +39,9 @@ change behaviour.
 - `--json` is accepted only by commands that print JSON.
 - `check` checks every `bin` and `lib` target, as `build` compiles them, instead
   of only the default one. `check --all-targets` adds the tests.
+- When a local dependency cannot be used, the error names the package or file
+  and says why: the folder moved, the manifest is missing or invalid, the
+  package has another name, or packages depend on each other in a circle.
 - A build without a compiler says how to set one up, and `doctor` shows only
   what depends on this computer.
 - `test --test NAME` lists the test targets when NAME is not one.
