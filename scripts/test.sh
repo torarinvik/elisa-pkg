@@ -21,6 +21,21 @@ BIN="$ROOT/build/elisapkg"
 # Keep every fixture and probe under one private directory so interrupted or
 # successful runs cannot leave stale test files in the shared build tree.
 TEST_TMP="$(mktemp -d "$ROOT/build/test.XXXXXX")"
+# Say where the suite stopped. Most steps send their output to a file in
+# TEST_TMP, so show the last one written before the folder is removed.
+report_failed_step() {
+  echo "error: \`$3\` failed with status $1 at $2" >&2
+  local written
+  written="$(ls -t "$TEST_TMP"/*.err "$TEST_TMP"/*.out 2>/dev/null | head -n 2 || true)"
+  while IFS= read -r file; do
+    if [[ -s "$file" ]]; then
+      echo "--- the end of $(basename "$file"):" >&2
+      tail -n 20 "$file" >&2
+    fi
+  done <<<"$written"
+}
+set -E
+trap 'report_failed_step "$?" "${BASH_SOURCE[0]}:$LINENO" "$BASH_COMMAND"' ERR
 trap 'rm -rf -- "$TEST_TMP"' EXIT
 # The Elisa binary uses this same wrapper through execvp. Keep the smoke test
 # independent of whatever compiler happens to be first on the developer's PATH.
