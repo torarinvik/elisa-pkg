@@ -321,19 +321,37 @@ with tempfile.TemporaryDirectory(prefix='cli-review-', dir=ROOT / 'build') as di
                              timeout=120, check=True)
     assert created.stdout == f"created library package `fresh` in {work / 'fresh'}\n", created
     assert json.loads((work / 'fresh/elisapkg.json').read_text())['targets'] == [
-        {'name': 'fresh', 'kind': 'lib', 'entry': 'src/lib.elisa'}]
+        {'name': 'fresh', 'kind': 'lib', 'entry': 'src/lib.elisa'},
+        {'name': 'tests', 'kind': 'test', 'entry': 'tests/main.elisa'}]
     # Like `cargo new`, no license or description is chosen for the user,
     # and `publish --dry-run` warns that they are missing.
     assert 'license' not in (work / 'fresh/elisapkg.json').read_text()
     run([BIN, 'resolve'], cwd=work / 'fresh', stdout=subprocess.DEVNULL)
     preview = subprocess.run([BIN, 'publish', '--dry-run'], cwd=work / 'fresh', capture_output=True,
                              text=True, timeout=300, check=True)
-    assert 'warning: manifest has no description, license\n' in preview.stderr, preview
+    assert 'warning: manifest has no description or license\n' in preview.stderr, preview
     # A library is a module named after the package, with no `main`.
     assert (work / 'fresh/src/lib.elisa').read_text().startswith('module Fresh:\n    public:\n')
     assert not (work / 'fresh/src/main.elisa').exists()
     run([BIN, 'new', work / 'two-words', '--lib'], stdout=subprocess.DEVNULL)
     assert (work / 'two-words/src/lib.elisa').read_text().startswith('module TwoWords:\n')
+    # Its first test passes, and fails once the library is wrong.
+    run([BIN, 'test'], cwd=work / 'two-words', stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    library_source = work / 'two-words/src/lib.elisa'
+    library_source.write_text(library_source.read_text().replace('left + right', 'left - right'))
+    broken = subprocess.run([BIN, 'test'], cwd=work / 'two-words', capture_output=True, text=True,
+                            timeout=300, check=False)
+    assert broken.returncode != 0 and 'test tests ... FAILED' in broken.stdout + broken.stderr, broken
+    # A path may go through a parent directory.
+    beside = subprocess.run([BIN, 'new', '../beside'], cwd=work / 'fresh', capture_output=True,
+                            text=True, timeout=120, check=True)
+    assert beside.stdout == 'created binary package `beside` in ../beside\n', beside
+    assert (work / 'beside/src/main.elisa').exists()
+    # Tests that already exist are left alone and not declared.
+    (work / 'tested/tests').mkdir(parents=True)
+    run([BIN, 'init', '../tested', '--lib'], cwd=work / 'fresh', stdout=subprocess.DEVNULL)
+    assert list((work / 'tested/tests').iterdir()) == []
+    assert len(json.loads((work / 'tested/elisapkg.json').read_text())['targets']) == 1
     for arguments in (['new'], ['new', work / 'fresh'], ['new', work / 'hello-world']):
         refused = subprocess.run([BIN, *arguments], capture_output=True, text=True, timeout=120, check=False)
         assert refused.returncode == 2 and refused.stderr.startswith('error: '), refused

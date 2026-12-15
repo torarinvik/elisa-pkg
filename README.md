@@ -191,7 +191,7 @@ cd hello
 - `elisapkg.lock` is the **lockfile**. It records the resolved inputs. Commit it alongside the manifest. After an intentional input change, run `resolve` and review the lockfile diff.
 - `.elisapkg/` holds generated state and artifacts. `new` and `init` write a `.gitignore` that excludes it, unless the directory already has one.
 
-`new` creates the directory, and `init` creates a package in a directory that already exists, the current one by default. The package and its binary target are named after the directory, `hello`; `--name NAME` chooses another name, and `--lib` creates a library in `src/lib.elisa` instead. Like `cargo init`, `init` keeps an existing `src/main.elisa` or `src/lib.elisa` as the package's entry, and makes a library of a directory that has only `src/lib.elisa`. A name starts with a lowercase letter and has lowercase letters, digits and single hyphens.
+`new` creates the directory, and `init` creates a package in a directory that already exists, the current one by default. The package and its binary target are named after the directory, `hello`; `--name NAME` chooses another name, and `--lib` creates a library in `src/lib.elisa` instead, with a first test in `tests/main.elisa` that `elisapkg test` runs. Like `cargo init`, `init` keeps an existing `src/main.elisa` or `src/lib.elisa` as the package's entry, and makes a library of a directory that has only `src/lib.elisa`. A name starts with a lowercase letter and has lowercase letters, digits and single hyphens.
 
 ### 2. Build and run
 
@@ -212,7 +212,7 @@ A library is a package whose `src/lib.elisa` holds a module named after the pack
 cd ..
 "$ELISAPKG" new greeting --lib
 cd hello
-"$ELISAPKG" add greeting --path ../greeting
+"$ELISAPKG" add --path ../greeting
 ```
 
 A dependency's public functions are available in your code without an `include` line. Change `src/main.elisa` to call the library's `add`:
@@ -280,8 +280,8 @@ Run project commands from anywhere inside the project; elisapkg finds `elisapkg.
 | I want to… | Command | What it does |
 | --- | --- | --- |
 | Add a registry package | `add json-lite` | Adds the newest stable release that is not yanked as `^VERSION`. Give `--version RANGE` to choose the range yourself. |
-| Add a sibling library | `add my-lib --path ../my-lib` | Adds a local dependency whose manifest name is `my-lib`. Local dependency builds require exactly one library target per dependency. |
-| Use a library only in tests | `add my-probe --path ../my-probe --dev` | Adds it to `dev-dependencies`, locks it with the other dependencies, compiles it into `test` targets, and leaves it out of `bin` and `lib` builds. A package with dev-dependencies cannot be packaged yet. |
+| Add a sibling library | `add --path ../my-lib` | Adds a local dependency under the name in its manifest; `add my-lib --path ../my-lib` also checks that name. The path starts where you run the command; `elisapkg.json` stores it relative to the project. Local dependency builds require exactly one library target per dependency. |
+| Use a library only in tests | `add --path ../my-probe --dev` | Adds it to `dev-dependencies`, locks it with the other dependencies, compiles it into `test` targets, and leaves it out of `bin` and `lib` builds. A package with dev-dependencies cannot be packaged yet. |
 | Remove a dependency | `remove my-lib` | Removes it from `dependencies` or `dev-dependencies` and resolves the lockfile again. |
 | Update the lockfile | `update`, or `update json-lite` for one package | Resolves every locked dependency again, or only the named one and what it needs, then lists each package it updated, added or removed. |
 | Review dependency selections | `tree` or `why my-lib` | Updates `elisapkg.lock` if needed, as `build` does, then draws the locked packages as a tree, each under the packages that declare it, with its source; or prints the chain of dependencies that brings a package in, such as `app -> http -> url`. Registry packages are nested once `fetch` has cached their metadata; until then they are listed under the root as `indirect`. Dev-dependencies are marked `dev`. |

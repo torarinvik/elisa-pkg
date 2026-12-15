@@ -51,7 +51,24 @@ def check_dependency_changes(work):
     run([BIN, 'init', readd, '--name', 'readd'], stdout=subprocess.DEVNULL)
     run([BIN, 'init', work / 'readd-lib', '--lib', '--name', 'readd-lib'], stdout=subprocess.DEVNULL)
     run([BIN, 'init', work / 'readd-other', '--lib', '--name', 'readd-lib'], stdout=subprocess.DEVNULL)
-    run([BIN, 'add', 'readd-lib', '--path', '../readd-lib'], cwd=readd, stdout=subprocess.DEVNULL)
+    # A bare path is not a name, and the message gives the command to run.
+    bare = subprocess.run([BIN, 'add', '../readd-lib'], cwd=readd, capture_output=True, text=True,
+                          timeout=120, check=False)
+    assert bare.returncode == 2 and 'elisapkg add --path ../readd-lib\n' in bare.stderr, bare
+    # With --path alone, the name comes from the manifest there.
+    named = subprocess.run([BIN, 'add', '--path', '../readd-lib'], cwd=readd, capture_output=True,
+                           text=True, timeout=120, check=True)
+    assert named.stdout == 'added local dependency readd-lib from ../readd-lib\n', named
+    # A path starts where the command runs and is written relative to the project.
+    (readd / 'src/deep').mkdir()
+    for arguments, directory in (
+            (['--path', '../../../readd-lib'], readd / 'src/deep'),
+            (['--path', work / 'readd-lib'], readd / 'src'),
+            (['--path', 'readd-lib', '--manifest-path', 'readd'], work),
+            (['--path', '../readd-lib', '--manifest-path', 'readd'], work)):
+        run([BIN, 'remove', 'readd-lib'], cwd=readd, stdout=subprocess.DEVNULL)
+        run([BIN, 'add', *arguments], cwd=directory, stdout=subprocess.DEVNULL)
+        assert '"readd-lib": {"path": "../readd-lib"}' in (readd / 'elisapkg.json').read_text(), arguments
     declared = ((readd / 'elisapkg.json').read_bytes(), (readd / 'elisapkg.lock').read_bytes())
     again = subprocess.run([BIN, 'add', 'readd-lib', '--path', '../readd-lib'], cwd=readd,
                            capture_output=True, text=True, timeout=120, check=False)
@@ -106,7 +123,7 @@ def check_unusable_dependency_paths(work):
     for path, expected in (
             ('../paths-missing', '`../paths-missing` does not exist'),
             ('../paths-file', '`../paths-file` is not a directory'),
-            ('../paths-empty', '`../paths-empty` has no elisapkg.json; make it a library package with\n    elisapkg init ../paths-empty --lib'),
+            ('../paths-empty', '`../paths-empty` has no elisapkg.json; to make it a library package, run `elisapkg init --lib` in it'),
             ('../paths-broken', '`../paths-broken/elisapkg.json` is not a valid manifest: `package.version` must be a version')):
         result = subprocess.run([BIN, 'add', 'x', '--path', path], cwd=project, capture_output=True, text=True, timeout=120, check=False)
         assert result.returncode == 3 and f'error: {expected}' in result.stderr, (path, result)

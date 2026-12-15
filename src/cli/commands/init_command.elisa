@@ -15,13 +15,15 @@ module InitCommand:
         # `command` is the one that was given.
         def run(command: cstr, argument_count: i64, slots: cstr&&) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             can Global.Read:
-                request: mutable Request = Request{root: [46], library: false, kind_given: false, adopted: false, name: [], path_given: false}
+                request: mutable Request = Request{root: [46], shown: [46], library: false, kind_given: false, adopted: false, tested: false, name: [], path_given: false}
                 if read_arguments(command, argument_count, slots, &request) is early_status:
                     return early_status
                 return CliProblem::invalid_arguments(command, "PATH must be at most 4096 bytes") if request.root.count > 4096.usize()
+                request.shown <- request.root.clone()
+                request.root <- without_parent_steps(request.shown)
                 if Platform::c_string_equal(command, "new"):
                     return CliProblem::invalid_arguments(command, "`new` needs the PATH of the directory to create") if not request.path_given
-                    return destination_exists(request.root) if ProjectFiles::path_occupied(request.root)
+                    return destination_exists(request.shown) if ProjectFiles::path_occupied(request.root)
                 request.name <- directory_name(request.root) if request.name.count == 0.usize()
                 return unusable_name(request.name) if not PackageIdentity::valid_name(request.name)
                 # As `cargo init` does, a directory with only src/lib.elisa becomes a library.
@@ -33,11 +35,15 @@ module InitCommand:
         # or an empty name until it is taken from the directory.
         struct Request:
             root: mutable darray[u8]
+            # `root` as it was given, for messages.
+            shown: mutable darray[u8]
             library: mutable bool
             # Whether --bin or --lib chose the kind.
             kind_given: mutable bool
             # Whether the entry file already existed and is kept as it is.
             adopted: mutable bool
+            # Whether a first test is written to tests/main.elisa.
+            tested: mutable bool
             name: mutable darray[u8]
             # Whether PATH was given rather than taken to be `.`.
             path_given: mutable bool
@@ -69,6 +75,24 @@ module InitCommand:
                         path_seen <- true
                         request.path_given <- true
                 null
+
+        # `path` with everything up to its last `..` replaced by its real path,
+        # because the checked directory calls refuse `..`. A path whose `..`
+        # part does not exist is returned as it is, for them to refuse.
+        def without_parent_steps(path: darray[u8]&) -> darray[u8] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            finish: usize = for index in 1..<path.count |end: usize = 0.usize()| -> end:
+                starts_component: bool = index == 1.usize() or path[index - 2.usize()] == 47
+                ends_component: bool = index + 1.usize() == path.count or path[index + 1.usize()] == 47
+                end <- index + 1.usize() if path[index] == 46 and path[index - 1.usize()] == 46 and starts_component and ends_component
+            resolved: darray[u8] =
+                parent: darray[u8] = [path[index] for index in 0..<finish]
+                real_parent: mutable darray[u8] = []
+                real_parent if finish > 0.usize() and ProjectFiles::canonical_existing_path(parent, &real_parent) else []
+            if resolved.count == 0.usize():
+                path.clone()
+            else:
+                remainder: darray[u8] = [path[index] for index in finish..<path.count]
+                ByteText::with_bytes(resolved, remainder)
 
         # The last component of `root`: of its real path when it exists, so
         # that `.` names the current directory, else of the path as given.
@@ -168,6 +192,8 @@ module InitCommand:
                 entry_path: darray[u8] = ProjectFiles::path_join(source, "lib.elisa" if request.library else "main.elisa")
                 state: EntryState = entry_state(request.root, "lib.elisa" if request.library else "main.elisa")
                 request.adopted <- state == EntryState.Present
+                # A new library starts with a test; existing code and tests are left as they are.
+                request.tested <- request.library and not request.adopted and not ProjectFiles::path_occupied(ProjectFiles::path_join(request.root, "tests"))
                 if state == EntryState.Unusable:
                     CliOutput::write_error("error: init cannot use `")
                     CliOutput::write_bytes(2, entry_path)
@@ -184,16 +210,24 @@ module InitCommand:
         # another actor installed after the first publication.
         def publish_scaffold(request: Request&, manifest_path: darray[u8]&, entry_path: darray[u8]&) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             can Global.Read:
-                manifest: darray[u8] = ManifestEdits::initial_document(request.library, request.name)
+                manifest: darray[u8] = ManifestEdits::initial_document(request.library, request.tested, request.name)
                 entry: darray[u8] = library_entry(request.name) if request.library else ByteText::with_text([], binary_entry)
                 if not request.adopted and ProjectFiles::path_occupied(entry_path):
                     occupied(entry_path, "move it aside, or create the package in another directory")
                 elif ProjectFiles::publish_file_exclusively(manifest_path, manifest) != 0 or (not request.adopted and ProjectFiles::publish_file_exclusively(entry_path, entry) != 0):
                     CliOutput::write_error("error: could not write elisapkg.json and the source file under src/\n")
                     CliStatus::source_failed
+                elif request.tested and not published_test(request):
+                    CliOutput::write_error("error: could not write tests/main.elisa, which elisapkg.json names as a test\n")
+                    CliStatus::source_failed
                 else:
                     write_ignore_file(request.root)
                     report_created(request)
+
+        # Write the first test of a new library.
+        def published_test(request: Request&) -> bool can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Console.Write]:
+            tests: darray[u8] = ProjectFiles::path_join(request.root, "tests")
+            ProjectFiles::make_directory(tests) and ProjectFiles::publish_file_exclusively(ProjectFiles::path_join(tests, "main.elisa"), library_test(request.name)) == 0
 
         # A program starts by greeting through the standard library's `print`.
         const binary_entry: cstr = "include \"std:elisacore_runtime.elisa\"\n\ndef main() -> i64:\n    print(\"Hello, world!\")\n    0\n"
@@ -201,15 +235,22 @@ module InitCommand:
         # A library starts as a module named after the package, `my-lib`
         # becoming `MyLib`, with one public function to call from a program.
         def library_entry(name: darray[u8]&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
-            heading: darray[u8] =
-                for index in 0..<name.count |text: mutable darray[u8] = ByteText::with_text([], "module "), capital: bool = true| -> text:
-                    if name[index] == 45:
-                        capital <- true
-                    else:
-                        # Lowercase ASCII letters move up by 32 to their capitals.
-                        text <- text.push(name[index] - 32.u8() if capital and name[index] >= 97 and name[index] <= 122 else name[index])
-                        capital <- false
-            ByteText::with_text(heading, ":\n    public:\n        # The sum of `left` and `right`.\n        def add(left: i64, right: i64) -> i64:\n            left + right\n")
+            ByteText::with_text(with_module_name(ByteText::with_text([], "module "), name), ":\n    public:\n        # The sum of `left` and `right`.\n        def add(left: i64, right: i64) -> i64:\n            left + right\n")
+
+        # A test of that function. It includes the library's source, since a
+        # test target is a program of its own.
+        def library_test(name: darray[u8]&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            ByteText::with_text(with_module_name(ByteText::with_text([], "include \"../src/lib.elisa\"\n\n# `elisapkg test` runs this program; the test passes when `main` returns 0.\ndef main() -> i64:\n    0 if "), name), "::add(2, 2) == 4 else 1\n")
+
+        # `text` followed by the module name for the package `name`.
+        def with_module_name(text: mutable darray[u8], name: darray[u8]&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            for index in 0..<name.count |text, capital: bool = true| -> text:
+                if name[index] == 45:
+                    capital <- true
+                else:
+                    # Lowercase ASCII letters move up by 32 to their capitals.
+                    text <- text.push(name[index] - 32.u8() if capital and name[index] >= 97 and name[index] <= 122 else name[index])
+                    capital <- false
 
         # Keep build outputs out of version control, unless the project
         # already has its own ignore file.
@@ -223,6 +264,6 @@ module InitCommand:
                 CliOutput::write_ok("created library package `" if request.library else "created binary package `")
                 CliOutput::write_bytes(1, request.name)
                 CliOutput::write_ok("` in ")
-                CliOutput::write_bytes(1, request.root)
+                CliOutput::write_bytes(1, request.shown)
                 CliOutput::write_ok(", keeping the existing src/lib.elisa\n" if request.library and request.adopted else ", keeping the existing src/main.elisa\n" if request.adopted else "\n")
                 CliStatus::success

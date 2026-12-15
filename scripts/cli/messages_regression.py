@@ -26,7 +26,7 @@ FAILURES = [
     (['buidl'], 2), (['--wat'], 2), (['help', 'nothing'], 2), (['help', 'add', 'more'], 2),
     (['add'], 2), (['add', 'foo'], 3), (['add', 'foo', '--path'], 2),
     (['add', 'foo', '--registry', 'other'], 2), (['add', 'foo', '--version', '1.0.0', '--version', '2.0.0'], 2),
-    (['add', 'foo', '--path', '../x', '--version', '1.0.0'], 2), (['add', '--path', 'x'], 2),
+    (['add', 'foo', '--path', '../x', '--version', '1.0.0'], 2), (['add', '--path', 'x'], 3), (['add', '--path'], 2),
     (['add', 'Foo', '--path', '../x'], 2), (['add', 'foo', '--path', '/absolute'], 2),
     (['add', 'foo', '--version', 'nope', '--registry', 'primary'], 2),
     (['add', 'foo', '--version', '1.0.0', '--registry', 'other'], 2),

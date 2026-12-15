@@ -21,7 +21,7 @@ mkdir -p "$LIB_CASE"
   fi
   # The refusal says what is missing and how a library is used instead.
   grep -F 'error: elisapkg.json declares no bin target' "$TEST_TMP/library-run.err" >/dev/null
-  grep -F 'elisapkg add NAME --path PATH' "$TEST_TMP/library-run.err" >/dev/null
+  grep -F 'elisapkg add --path PATH' "$TEST_TMP/library-run.err" >/dev/null
   if ELISAPKG_INSTALL_PREFIX="$LIB_PREFIX" "$BIN" install --local >/dev/null 2>"$TEST_TMP/library-install.err"; then
     echo "library target was installed as a binary" >&2
     exit 1
