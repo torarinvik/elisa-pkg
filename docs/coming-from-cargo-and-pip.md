@@ -44,8 +44,9 @@ Shared options work as in Cargo: `--manifest-path`, `--locked`, `--offline`,
 forms `-q`, `-v` and `-r` (for `--release`) work too, and `--quiet`,
 `--verbose` and `--color` may come before the command, as in
 `elisapkg -q build`. Misspelled commands and options get a "did you mean"
-suggestion. As with Cargo, commands
-work from any directory inside a project.
+suggestion, and commands elisapkg names differently, such as `pip list` or
+`pip freeze`, point to the one to use. As with Cargo, commands work from any
+directory inside a project.
 
 ## Concepts
 
