@@ -56,6 +56,13 @@ with tempfile.TemporaryDirectory(prefix='cli-review-', dir=ROOT / 'build') as di
     moved = subprocess.run([BIN, 'add', 'readd-lib', '--path', '../readd-other'], cwd=readd,
                            capture_output=True, text=True, timeout=120, check=False)
     assert moved.returncode == 3 and 'run `elisapkg remove readd-lib` first' in moved.stderr, moved
+    # update says which locked packages changed, or that none did.
+    updated = subprocess.run([BIN, 'update'], cwd=readd, capture_output=True, text=True, timeout=120, check=True)
+    assert updated.stdout == 'elisapkg.lock is already up to date\n', updated
+    library_manifest = work / 'readd-lib' / 'elisapkg.json'
+    library_manifest.write_text(library_manifest.read_text().replace('"0.1.0"', '"0.2.0"'))
+    updated = subprocess.run([BIN, 'update'], cwd=readd, capture_output=True, text=True, timeout=120, check=True)
+    assert updated.stdout == 'updated readd-lib 0.1.0 -> 0.2.0\n', updated
     # tree, why and outdated resolve a missing lock themselves, as build
     # does, but --locked still refuses to write one.
     unlocked = work / 'unlocked'
