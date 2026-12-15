@@ -36,6 +36,8 @@ change behaviour.
 - `tree`, `why` and `outdated` bring the lockfile up to date first.
 - `why` shows the whole chain of dependencies.
 - `--json` is accepted only by commands that print JSON.
+- An invalid `elisapkg.json` gives exit status 2 from every command. Some gave
+  3, 5 or 6.
 - `install` in a package without a `bin` target exits with 6 instead of 7.
 - `.elisapkg` is created only when a command needs it.
 - Toolchain bundles install into the elisapkg home, `~/.elisapkg`.
@@ -55,7 +57,8 @@ change behaviour.
 - Projects of one user can use different releases of the same registry
   package. The second project used to fail with "registry metadata rollback
   detected".
-- Errors name what is wrong: the first problem in `elisapkg.json`, a missing
+- Errors name what is wrong: the first problem in `elisapkg.json`, with the
+  line and column of a JSON mistake or unknown key, a missing
   registry package or version, why a lockfile was refused, and why a
   dependency, option value or package name was rejected.
 

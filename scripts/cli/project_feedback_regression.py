@@ -27,21 +27,30 @@ def check_manifest_problems(work):
              'target `broken` has entry `src/missing.elisa`, which does not exist'),
             (lambda m: m['targets'][0].update(kind='binary'), 'target `broken` needs a `kind` of bin, lib or test'),
             (lambda m: m['package'].update(version='1.0'), '`package.version` must be a version such as 0.1.0'),
-            (lambda m: m.update(colour='red'), 'it has a key elisapkg does not know'),
+            (lambda m: m.update(colour='red'), 'elisapkg does not know the key `colour` at line 1, column '),
             (lambda m: m.update(targets=[]), '`targets` must list at least one target')):
         manifest = json.loads(json.dumps(good_manifest))
         change(manifest)
         (broken / 'elisapkg.json').write_text(json.dumps(manifest))
         result = subprocess.run([BIN, 'check'], cwd=broken, capture_output=True, text=True, timeout=120, check=False)
-        assert result.returncode != 0, result
+        assert result.returncode == 2, result
         assert 'error: elisapkg.json is not a valid manifest: ' + expected in result.stderr, (expected, result)
     (broken / 'elisapkg.json').write_text('{"schema-version": 1,')
     result = subprocess.run([BIN, 'check'], cwd=broken, capture_output=True, text=True, timeout=120, check=False)
     assert 'is not a valid manifest: it is not valid JSON' in result.stderr, result
-    # Every command that reads the manifest explains why it stopped.
-    for command in (['fetch'], ['cache', 'verify'], ['package'], ['package', '--list'], ['publish', '--dry-run']):
+    # A JSON mistake is located, counting characters rather than bytes.
+    for text, position in (('', 'line 1, column 1'), ('{"schema-version": 1,\n', 'line 2, column 1'),
+                           ('{\n  "a": 1\n  "b": 2\n}', 'line 3, column 3'), ('{"a": "æøå" x}', 'line 1, column 13'),
+                           ('{"a": 1,}', 'line 1, column 9'), ('{"a": "open', 'line 1, column 7'),
+                           ('{} x', 'line 1, column 4')):
+        (broken / 'elisapkg.json').write_text(text, encoding='utf-8')
+        result = subprocess.run([BIN, 'check-manifest'], cwd=broken, capture_output=True, text=True, timeout=120, check=False)
+        assert result.returncode == 2 and f'it is not valid JSON, starting at {position}\n' in result.stderr, (text, result)
+    (broken / 'elisapkg.json').write_text('{"schema-version": 1,')
+    # Every command that reads the manifest explains why it stopped, with one status.
+    for command in (['check-manifest'], ['build'], ['tree'], ['why', 'x'], ['outdated'], ['run'], ['test'], ['fetch'], ['cache', 'verify'], ['package'], ['package', '--list'], ['publish', '--dry-run']):
         result = subprocess.run([BIN, *command], cwd=broken, capture_output=True, text=True, timeout=120, check=False)
-        assert result.returncode != 0 and 'is not a valid manifest: it is not valid JSON' in result.stderr, (command, result)
+        assert result.returncode == 2 and 'is not a valid manifest: it is not valid JSON' in result.stderr, (command, result)
 
 
 def check_dependency_changes(work):
