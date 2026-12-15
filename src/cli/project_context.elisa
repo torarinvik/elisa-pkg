@@ -21,8 +21,7 @@ module ProjectContext:
         # shared directory such as /tmp is never picked up, and it stays in
         # the current directory when no manifest is found.
         def enter_enclosing_project() -> void can[Global.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
-            can Global.Write:
-                invocation_directory <- Platform::open_directory(".")
+            note_starting_directory() can Global.Write
             return if ProjectFiles::c_string_file_exists("elisapkg.json") or ProjectFiles::c_string_file_exists("manifest.json")
             found: darray[u8] =
                 start: mutable darray[u8] = []
@@ -39,11 +38,40 @@ module ProjectContext:
                         candidate <- parent
             _ = change_directory(found) if found.count > 0.usize() else false
 
+        # Note the directory elisapkg was started in, which is the current one
+        # until a project is entered.
+        def note_starting_directory() -> void can[Global.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global.Write:
+                invocation_directory <- Platform::open_directory(".")
+
         # The directory elisapkg was started in, as an open descriptor, or
         # -1 when it could not be opened.
         def invocation_directory_descriptor() -> i64 can[Global.Read]:
             can Global.Read:
                 invocation_directory
+
+        # The dependency path the user typed, as seen from the project root. A
+        # relative path starts where elisapkg was started, as in Cargo. When
+        # nothing is there, or elisapkg was started at the root, the path is
+        # returned as it is. Empty when the root cannot be entered again.
+        def path_from_project(typed: darray[u8]) -> darray[u8] can[Global.Read, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global.Read:
+                root: mutable darray[u8] = []
+                started: mutable darray[u8] = []
+                target: mutable darray[u8] = []
+                returned: bool =
+                    root_descriptor: i64 = Platform::open_directory(".")
+                    if root_descriptor < 0 or invocation_directory < 0 or not ProjectFiles::canonical_existing_c_string_path(".", &root) or Platform::change_directory_to_descriptor(invocation_directory) != 0:
+                        true
+                    else:
+                        _ = ProjectFiles::canonical_existing_c_string_path(".", &started) and ProjectFiles::canonical_existing_path(typed, &target)
+                        Platform::change_directory_to_descriptor(root_descriptor) == 0 and Platform::close_file_descriptor(root_descriptor) == 0
+                if not returned:
+                    []
+                elif target.count == 0.usize() or (typed[0] != 47 and ByteText::equal(root, started)):
+                    typed
+                else:
+                    relative_path(root, target, typed)
 
         def manifest_exists() -> bool:
             current: bool = ProjectFiles::c_string_file_exists("elisapkg.json")
@@ -90,6 +118,24 @@ module ProjectContext:
             ProjectFiles::read_c_string_into("elisapkg.json", &raw) and raw.count > 0.usize() and ProjectManifest::validate(raw, &name, &version)
 
     private:
+        # The canonical `target` relative to the canonical directory `root`, or
+        # `otherwise` when they share no root, as on two Windows drives.
+        def relative_path(root: darray[u8]&, target: darray[u8]&, otherwise: darray[u8]&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            # The length of the longest directory that contains both, with its slash.
+            shared: usize = for index in 0..<root.count + 1.usize() |length: usize = 0.usize()| -> length:
+                length <- index + 1.usize() if (index == root.count or root[index] == 47) and (index >= target.count or target[index] == 47)
+                break length if index >= root.count or index >= target.count or root[index] != target[index]
+            if shared == 0.usize():
+                otherwise.clone()
+            else:
+                path: darray[u8] =
+                    steps: darray[u8] = for index in shared..<root.count |text: mutable darray[u8] = []| -> text:
+                        text <- ByteText::with_text(text, "../") if index == shared or root[index] == 47
+                    remainder: darray[u8] = [target[index] for index in shared..<target.count]
+                    ByteText::with_bytes(steps, remainder)
+                # `../` alone loses its slash, and the root itself is `.`.
+                [46] if path.count == 0.usize() else [path[index] for index in 0..<path.count - 1.usize()] if path[path.count - 1.usize()] == 47 else path
+
         # Whether `directory` holds a package manifest.
         def holds_manifest(directory: darray[u8]&) -> bool can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             file_exists_in(directory, "elisapkg.json") or file_exists_in(directory, "manifest.json")

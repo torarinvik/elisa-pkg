@@ -47,6 +47,8 @@ change behaviour.
 - Editing `elisapkg.json` without changing dependencies no longer stops builds
   of a project with registry packages until you run `elisapkg resolve`.
 - `new` and `init` accept paths with `..`, such as `elisapkg new ../app`.
+- `add --path` takes a path from the current directory, also in a subdirectory
+  of the project, and accepts absolute paths.
 - Editing your own sources no longer makes `elisapkg.lock` out of date, so
   `--locked` and `--frozen` fail only when the manifest or a dependency
   changed. Run `elisapkg resolve` once to update a lock from an older version.
