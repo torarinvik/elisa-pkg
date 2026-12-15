@@ -279,7 +279,7 @@ Run project commands from anywhere inside the project; elisapkg finds `elisapkg.
 
 | I want to… | Command | What it does |
 | --- | --- | --- |
-| Add a registry package | `add json-lite` | Adds the newest stable release that is not yanked as `^VERSION`. Give `--version RANGE` to choose the range yourself. |
+| Add a registry package | `add json-lite` | Adds the newest stable release that is not yanked as `^VERSION`. Give `--version RANGE` to choose the range yourself. `add json-lite text-tools@^2.0.0` adds several at once, or none if one fails. |
 | Add a sibling library | `add --path ../my-lib` | Adds a local dependency under the name in its manifest; `add my-lib --path ../my-lib` also checks that name. The path starts where you run the command; `elisapkg.json` stores it relative to the project. Local dependency builds require exactly one library target per dependency. |
 | Use a library only in tests | `add --path ../my-probe --dev` | Adds it to `dev-dependencies`, locks it with the other dependencies, compiles it into `test` targets, and leaves it out of `bin` and `lib` builds. A package with dev-dependencies cannot be packaged yet. |
 | Remove a dependency | `remove my-lib` | Removes it from `dependencies` or `dev-dependencies` and resolves the lockfile again. |

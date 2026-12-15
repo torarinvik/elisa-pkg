@@ -79,6 +79,14 @@ def main() -> None:
         check(fixture, app, ["add", "base@one"], 2, "`one` is not a stable version range")
         check(fixture, app, ["add", "base@"], 2, "is not a")
         check(fixture, app, ["add", "base@^1.0.0", "--version", "^1.0.0"], 2, "is not a")
+        # Several packages are added together, or not at all.
+        manifest = (app / "elisapkg.json").read_bytes()
+        check(fixture, app, ["add", "base@^1.0.0", "bsae"], 3, unknown)
+        check(fixture, app, ["add", "base@^1.0.0", "middle"], 3, "satisfies both ^1.0.0 and ^2.0.0\n")
+        check(fixture, app, ["add", "base", "middle", "--version", "^1.0.0"], 2, "of a single package")
+        assert (app / "elisapkg.json").read_bytes() == manifest
+        check(fixture, app, ["add", "base", "middle"], 0, "added registry dependency base", "added registry dependency middle")
+        check(fixture, app, ["remove", "base", "middle"], 0)
         check(fixture, app, ["add", "base@^1.0.0"], 0, "added registry dependency base with requirement ^1.0.0")
         check(fixture, app, ["fetch"], 0, "base 1.1.0")
         check(fixture, work / "middle", ["fetch"], 0, "base 2.0.0")

@@ -201,6 +201,14 @@ with tempfile.TemporaryDirectory(prefix='cli-review-', dir=ROOT / 'build') as di
         env=install_environment, capture_output=True, text=True, timeout=120,
         check=False)
     assert never_installed.returncode == 7 and 'no program by that name is installed' in never_installed.stderr, never_installed
+    # Several local packages are added together, or not at all.
+    for name in ('one', 'two', 'user'):
+        run([BIN, 'new', name, *(['--lib'] if name != 'user' else [])], cwd=work, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    manifest = (work / 'user/elisapkg.json').read_bytes()
+    refused = subprocess.run([BIN, 'add', '--path', '../one', '--path', '../missing'], cwd=work / 'user', capture_output=True, text=True, check=False)
+    assert refused.returncode == 3 and (work / 'user/elisapkg.json').read_bytes() == manifest, refused
+    run([BIN, 'add', '--path', '../one', '--path', '../two'], cwd=work / 'user', stdout=subprocess.DEVNULL)
+    assert sorted(json.loads((work / 'user/elisapkg.json').read_text())['dependencies']) == ['one', 'two']
     # Each program of a package is installed under its own name.
     run([BIN, 'new', 'several'], cwd=work, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     several = json.loads((work / 'several/elisapkg.json').read_text())

@@ -83,6 +83,8 @@ change behaviour.
 - `--manifest-path` can also come before the command.
 - `ignore` in `elisapkg.json` leaves files and folders such as `node_modules`
   or large data sets out of builds and packages.
+- `add` takes several packages at once, as in `add one two@^2.0.0` or
+  `add --path ../one --path ../two`. If one cannot be added, none is.
 - `install` gives a program the name of its `bin` target instead of the package's,
   so installing a package's second program no longer replaces the first.
 - The copies of the sources that interrupted builds left in `.elisapkg/build` are
