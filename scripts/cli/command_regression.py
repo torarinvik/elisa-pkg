@@ -89,6 +89,15 @@ with tempfile.TemporaryDirectory(prefix='cli-review-', dir=ROOT / 'build') as di
     result = subprocess.run([BIN, 'doctor'], cwd=blocked_project,
                             capture_output=True, timeout=120, check=False)
     assert result.returncode == 0 and b'elisapkg doctor\n' in result.stdout, result
+    # Without a home or an install prefix, install, uninstall and
+    # install --list say there is nowhere to install, and change nothing.
+    homeless = {key: value for key, value in os.environ.items()
+                if key not in ('HOME', 'ELISAPKG_HOME', 'ELISAPKG_INSTALL_PREFIX')}
+    for arguments in (['install', '--local'], ['uninstall', '--local', 'app'], ['install', '--list']):
+        result = subprocess.run([BIN, *arguments], cwd=project, env=homeless, capture_output=True,
+                                text=True, timeout=120, check=False)
+        assert result.returncode == 2, (arguments, result)
+        assert 'error: elisapkg has no usable install directory' in result.stderr, (arguments, result)
     # doctor names the home and says whether installed programs are on PATH.
     with tempfile.TemporaryDirectory(prefix='doctor-home-') as doctor_home:
         doctor_home = os.path.realpath(doctor_home)
