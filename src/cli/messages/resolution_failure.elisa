@@ -1,7 +1,8 @@
 # Explain why dependency resolution failed. The resolver reports a
 # registry failure as a one-byte lock holding the result code plus one,
-# followed for an unsatisfiable graph by the conflicting package and its two
-# requirements, each ended by a null byte.
+# followed by fields that each end in a null byte: the package whose index
+# could not be read, or for an unsatisfiable graph the conflicting package and
+# its two requirements, which are equal when no release satisfies the one.
 include "../../registry.elisa"
 include "../../text/bytes.elisa"
 include "../output.elisa"
@@ -15,12 +16,21 @@ module ResolutionFailure:
         def report(lock: darray[u8]&) -> i64 can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             can Global.Read:
                 code: Registry::ResultCode = decoded_result_code(lock[0] - 1.u8())
-                CliOutput::write_error("error: ")
-                CliOutput::write_error(Registry::result_message(code))
+                package: mutable darray[u8] = []
                 if code == Registry::ResultCode.Unsatisfiable:
                     write_registry_conflict(lock)
-                    CliOutput::write_error("\n")
-                    return CliStatus::resolution_failed
+                    CliStatus::resolution_failed
+                elif registry_conflict_field(lock, 0, &package):
+                    CliProblem::registry_index_failure(package, code)
+                else:
+                    report_code(code)
+
+    private:
+        # Print a failure that concerns no particular package.
+        def report_code(code: Registry::ResultCode) -> i64 can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global.Read:
+                CliOutput::write_error("error: ")
+                CliOutput::write_error(Registry::result_message(code))
                 if code == Registry::ResultCode.TrustStateUnavailable or code == Registry::ResultCode.TrustStateMalformed or code == Registry::ResultCode.ClockRollback:
                     CliOutput::write_error(" while recording registry trust state\n")
                 else:
@@ -30,7 +40,6 @@ module ResolutionFailure:
                         CliProblem::registry_setup_hint(code, &no_package)
                 CliStatus::security_failed if Registry::is_security_failure(code) else CliStatus::resolution_failed
 
-    private:
         # Unknown codes decode as a malformed trust state.
         def decoded_result_code(encoded: u8) -> Registry::ResultCode:
             codes: darray[Registry::ResultCode] = [
@@ -66,6 +75,10 @@ module ResolutionFailure:
                 second_requirement: mutable darray[u8] = []
                 if registry_conflict_fields(raw, &package, &first_requirement, &second_requirement):
                     write_conflict(package, first_requirement, second_requirement)
+                else:
+                    CliOutput::write_error("error: ")
+                    CliOutput::write_error(Registry::result_message(Registry::ResultCode.Unsatisfiable))
+                    CliOutput::write_error("\n")
 
         # Read the three non-empty conflict fields.
         def registry_conflict_fields(raw: darray[u8]&, package: mutable darray[u8]&, first_requirement: mutable darray[u8]&, second_requirement: mutable darray[u8]&) -> bool can[Memory.Allocate, Abort.Panic]:
@@ -73,10 +86,16 @@ module ResolutionFailure:
 
         def write_conflict(package: darray[u8]&, first_requirement: darray[u8]&, second_requirement: darray[u8]&) -> void can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             can Global.Read:
-                CliOutput::write_error(" (package ")
+                CliOutput::write_error("error: no registry release of `")
                 CliOutput::write_bytes(2, package)
-                CliOutput::write_error("; requirements ")
-                CliOutput::write_bytes(2, first_requirement)
-                CliOutput::write_error(" and ")
-                CliOutput::write_bytes(2, second_requirement)
-                CliOutput::write_error(")")
+                CliOutput::write_error("` satisfies ")
+                if ByteText::equal(first_requirement, second_requirement):
+                    CliOutput::write_bytes(2, first_requirement)
+                else:
+                    CliOutput::write_error("both ")
+                    CliOutput::write_bytes(2, first_requirement)
+                    CliOutput::write_error(" and ")
+                    CliOutput::write_bytes(2, second_requirement)
+                CliOutput::write_error("\n  see its releases with `elisapkg info ")
+                CliOutput::write_bytes(2, package)
+                CliOutput::write_error("`\n")
