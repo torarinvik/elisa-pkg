@@ -31,6 +31,13 @@ with tempfile.TemporaryDirectory(prefix='cli-review-', dir=ROOT / 'build') as di
     result = subprocess.run([BIN, 'why', 'unlocked', '--locked'], cwd=unlocked, capture_output=True, text=True, timeout=120, check=False)
     assert result.returncode == 3 and 'elisapkg.lock does not exist, and --locked' in result.stderr, result
     assert not (unlocked / 'elisapkg.lock').exists()
+    # clean says whether there was anything to remove.
+    cleaned = subprocess.run([BIN, 'clean'], cwd=unlocked, capture_output=True, text=True, timeout=120, check=True)
+    assert cleaned.stdout == 'nothing to clean\n', cleaned
+    run([BIN, 'check'], cwd=unlocked, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    cleaned = subprocess.run([BIN, 'clean'], cwd=unlocked, capture_output=True, text=True, timeout=120, check=True)
+    assert cleaned.stdout == 'removed the build outputs in .elisapkg\n', cleaned
+    assert not (unlocked / '.elisapkg/build').exists()
     run([BIN, 'resolve'], cwd=project, stdout=subprocess.DEVNULL)
     check_manifest_json = subprocess.run([BIN, 'check-manifest', '--json'], cwd=project, capture_output=True, text=True, timeout=120, check=True)
     assert json.loads(check_manifest_json.stdout) == {'schema-version': 1, 'valid': True, 'manifest': 'elisapkg.json'}
@@ -231,11 +238,15 @@ with tempfile.TemporaryDirectory(prefix='cli-review-', dir=ROOT / 'build') as di
     run([BIN, 'resolve'], cwd=parent, stdout=subprocess.DEVNULL)
     assert '"name":"external"' in (parent / 'elisapkg.lock').read_text()
     why_json = subprocess.run([BIN, 'why', 'external', '--json'], cwd=parent, capture_output=True, text=True, timeout=120, check=True)
-    assert json.loads(why_json.stdout) == {'schema-version': 1, 'root': 'parent', 'package': 'external'}
-    root_why = subprocess.run([BIN, 'why', 'parent'], cwd=parent, capture_output=True, timeout=120, check=False)
-    assert root_why.returncode == 3, root_why
-    transitive_why = subprocess.run([BIN, 'why', 'nested-util'], cwd=parent, capture_output=True, timeout=120, check=False)
-    assert transitive_why.returncode == 3, transitive_why
+    assert json.loads(why_json.stdout) == {'schema-version': 1, 'root': 'parent', 'package': 'external',
+                                           'path': ['parent', 'external']}
+    root_why = subprocess.run([BIN, 'why', 'parent'], cwd=parent, capture_output=True, text=True, timeout=120, check=True)
+    assert root_why.stdout == 'parent is the root package of this project\n', root_why
+    # A transitive dependency is explained through the package that declares it.
+    transitive_why = subprocess.run([BIN, 'why', 'nested-util'], cwd=parent, capture_output=True, text=True, timeout=120, check=True)
+    assert transitive_why.stdout == 'parent -> external -> nested-util\n', transitive_why
+    missing_why = subprocess.run([BIN, 'why', 'absent'], cwd=parent, capture_output=True, text=True, timeout=120, check=False)
+    assert missing_why.returncode == 3 and 'is not a locked dependency' in missing_why.stderr, missing_why
 
     collision_root = work / 'collision-root'
     collision_dep = work / 'collision-dep'

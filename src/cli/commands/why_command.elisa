@@ -1,0 +1,80 @@
+# `elisapkg why NAME`: the chain of declared dependencies that brings the
+# locked package NAME into this project, starting at the root package,
+# such as `app -> http -> url`. The dispatcher brings elisapkg.lock up to
+# date first.
+include "../../package/manifest.elisa"
+include "../../package/package_identity.elisa"
+include "../../platform.elisa"
+include "../../project/files.elisa"
+include "../../project/manifest.elisa"
+include "../../text/bytes.elisa"
+include "../output.elisa"
+include "../status.elisa"
+include "../messages/problems.elisa"
+include "./tree_command.elisa"
+
+module WhyCommand:
+    public:
+        def run(argument_count: i64, slots: cstr&&, options: Model::CommandOptions) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global.Read:
+                return CliProblem::invalid_arguments("why", "`why` takes the name of a locked dependency") if argument_count < 3
+                wanted: darray[u8] =
+                    name: mutable darray[u8] = []
+                    ByteText::append_bounded_text(&name, slots[2].cast[cstr])
+                    name
+                CliProblem::invalid_package_name(wanted) if not PackageIdentity::valid_name(wanted) else explain(wanted, options.json)
+
+    private:
+        def explain(wanted: darray[u8]&, json: bool) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global.Read:
+                raw: mutable darray[u8] = []
+                lock: mutable darray[u8] = []
+                package_name: mutable darray[u8] = []
+                package_version: mutable darray[u8] = []
+                if not ProjectFiles::read_project_document("elisapkg.json", &raw) or not ProjectManifest::validate(raw, &package_name, &package_version):
+                    CliProblem::invalid_manifest(CliStatus::resolution_failed)
+                elif not ProjectFiles::read_project_document("elisapkg.lock", &lock):
+                    CliOutput::write_error("error: elisapkg.lock cannot be read\n\n  run `elisapkg resolve` to write it again\n")
+                    CliStatus::resolution_failed
+                else:
+                    report(TreeCommand::dependency_path(lock, raw, wanted), wanted, raw, json)
+
+        # Print the chain, or say that no locked package is called `wanted`.
+        def report(path: darray[darray[u8]]&, wanted: darray[u8]&, manifest: darray[u8]&, json: bool) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global.Read:
+                if path.count == 0.usize():
+                    CliOutput::write_error("error: `")
+                    CliOutput::write_bytes(2, wanted)
+                    CliOutput::write_error("` is not a locked dependency of this package; see `elisapkg tree`\n")
+                    CliStatus::resolution_failed
+                elif json:
+                    CliOutput::write_ok("{\"schema-version\":1,\"root\":\"")
+                    CliOutput::write_bytes(1, path[0])
+                    CliOutput::write_ok("\",\"package\":\"")
+                    CliOutput::write_bytes(1, wanted)
+                    CliOutput::write_ok("\",\"path\":[")
+                    for index in 0..<path.count |path|:
+                        CliOutput::write_ok("\"" if index == 0.usize() else ",\"")
+                        CliOutput::write_bytes(1, path[index])
+                        CliOutput::write_ok("\"")
+                    CliOutput::write_ok("]}\n")
+                    CliStatus::success
+                elif path.count == 1.usize():
+                    CliOutput::write_bytes(1, wanted)
+                    CliOutput::write_ok(" is the root package of this project\n")
+                    CliStatus::success
+                else:
+                    for index in 0..<path.count |path|:
+                        if index > 0.usize():
+                            CliOutput::write_ok(" -> ")
+                        CliOutput::write_bytes(1, path[index])
+                    # Marked `(dev)` when the root reaches the chain only
+                    # through a dev-dependency.
+                    CliOutput::write_ok(" (dev)\n" if Manifest::declares_development_dependency(manifest, path[1]) and not declares(manifest, path[1]) else "\n")
+                    CliStatus::success
+
+        # Whether `manifest` declares `name` among its ordinary dependencies.
+        def declares(manifest: darray[u8]&, name: darray[u8]&) -> bool can[Memory.Allocate, Abort.Panic]:
+            dependency_start: mutable usize = 0.usize()
+            dependency_end: mutable usize = 0.usize()
+            Manifest::find_dependency_span(manifest, name, &dependency_start, &dependency_end)
