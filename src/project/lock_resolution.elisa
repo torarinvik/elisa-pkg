@@ -23,14 +23,14 @@ module LockResolution:
         def replay_registry(name: darray[u8]&, version: darray[u8]&, raw: darray[u8]&, root: darray[u8]&, preferred_lock: darray[u8]&) -> darray[u8] can[Global.Read, Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Console.Write]:
             can Global.Read:
                 graph: mutable LocalLock::Graph = LocalLock::empty_graph()
-                empty_unlock: darray[u8] = []
-                [] if not LocalLock::read_graph(name, raw, root, &graph) or graph.requirements.count == 0.usize() else canonical_registry_lock(name, version, raw, graph, preferred_lock, empty_unlock, false)
+                [] if not LocalLock::read_graph(name, raw, root, &graph) or graph.requirements.count == 0.usize() else canonical_registry_lock(name, version, raw, graph, preferred_lock, Model::UpdateSelection{everything: false, names: []}, false)
 
-        def canonical_with_options(name: darray[u8]&, version: darray[u8]&, raw: darray[u8]&, root: darray[u8]&, options: Model::CommandOptions, preferred_lock: darray[u8]&) -> darray[u8] can[Global.Read, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+        # Resolve the project, preferring the releases of `preferred_lock`
+        # except for the packages in `updates`.
+        def canonical_with_updates(name: darray[u8]&, version: darray[u8]&, raw: darray[u8]&, root: darray[u8]&, updates: Model::UpdateSelection&, preferred_lock: darray[u8]&) -> darray[u8] can[Global.Read, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             can Global.Read:
                 graph: mutable LocalLock::Graph = LocalLock::empty_graph()
-                unlock: darray[u8] = ByteText::with_bounded_text([], options.update_name)
-                [] if not LocalLock::read_graph(name, raw, root, &graph) else LocalLock::canonical(name, version, raw, graph) if graph.requirements.count == 0.usize() else canonical_registry_lock(name, version, raw, graph, preferred_lock, unlock, true)
+                [] if not LocalLock::read_graph(name, raw, root, &graph) else LocalLock::canonical(name, version, raw, graph) if graph.requirements.count == 0.usize() else canonical_registry_lock(name, version, raw, graph, preferred_lock, updates, true)
 
         # `lock` with its project, manifest and local packages brought up to
         # date and its registry records unchanged, without a registry. Empty
@@ -107,24 +107,24 @@ module LockResolution:
         # that exact soft-yanked release. It is never a constraint: the solver
         # checks every active requirement and backtracks when another version
         # is required by the manifest or a selected dependency.
-        def registry_lock_preferences(lock: darray[u8]&, unlock: darray[u8]&, candidates: darray[Solver::Candidate]&) -> darray[Solver::Preference] can[Memory.Allocate, Abort.Panic]:
+        def registry_lock_preferences(lock: darray[u8]&, updates: Model::UpdateSelection&, candidates: darray[Solver::Candidate]&) -> darray[Solver::Preference] can[Memory.Allocate, Abort.Panic]:
             return [] if lock.count == 0.usize() or not Json::valid_document(lock) or not Json::unique_object_keys(lock) or not Lockfile::has_registry_packages(lock)
             preferences: mutable darray[Solver::Preference] = []
-            for index in 0..<lock.count |lock, unlock, candidates, preferences|:
+            for index in 0..<lock.count |lock, updates, candidates, preferences|:
                 continue if lock[index] != 123
-                if lock_preference_at(lock, index, unlock, candidates, preferences) is preference:
+                if lock_preference_at(lock, index, updates, candidates, preferences) is preference:
                     preferences <- preferences.push(preference)
             preferences
 
         # The preference the lock record starting at `index` expresses, or
         # null when the record is malformed, unlocked, a prerelease, not a
         # candidate, or already preferred.
-        def lock_preference_at(lock: darray[u8]&, index: usize, unlock: darray[u8]&, candidates: darray[Solver::Candidate]&, preferences: darray[Solver::Preference]&) -> Solver::Preference? can[Memory.Allocate, Abort.Panic]:
+        def lock_preference_at(lock: darray[u8]&, index: usize, updates: Model::UpdateSelection&, candidates: darray[Solver::Candidate]&, preferences: darray[Solver::Preference]&) -> Solver::Preference? can[Memory.Allocate, Abort.Panic]:
             object_end: usize = Json::object_end(lock, index)
             package: mutable darray[u8] = []
             version_text: mutable darray[u8] = []
             parsed: mutable Model::Version = Model::Version{major: 0, minor: 0, patch: 0, prerelease: false}
-            null if object_end <= index or not Json::object_string_value(lock, index, object_end, "name", &package) or not Json::object_string_value(lock, index, object_end, "version", &version_text) or (unlock.count > 0.usize() and ByteText::equal(package, unlock)) or not SemVer::parse(version_text, &parsed) or parsed.prerelease or not registry_candidate_matches(candidates, package, parsed) or registry_preference_present(preferences, package) else Solver::Preference{package: package, version: parsed}
+            null if object_end <= index or not Json::object_string_value(lock, index, object_end, "name", &package) or not Json::object_string_value(lock, index, object_end, "version", &version_text) or updates.everything or ByteText::contains_null_terminator_field(updates.names, package) or not SemVer::parse(version_text, &parsed) or parsed.prerelease or not registry_candidate_matches(candidates, package, parsed) or registry_preference_present(preferences, package) else Solver::Preference{package: package, version: parsed}
 
         # The index evidence a candidate was read under. The final verification
         # compares it with the evidence of the release actually locked, so an
@@ -154,7 +154,7 @@ module LockResolution:
         # Failures are encoded in the returned bytes: an empty array is a
         # malformed input, and one status byte is a registry provider failure
         # (reported only when `persist_trust` is set).
-        def canonical_registry_lock(name: darray[u8]&, version: darray[u8]&, raw: darray[u8]&, graph: LocalLock::Graph&, preferred_lock: darray[u8]&, unlock: darray[u8]&, persist_trust: bool) -> darray[u8] can[Global.Read, Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Console.Write]:
+        def canonical_registry_lock(name: darray[u8]&, version: darray[u8]&, raw: darray[u8]&, graph: LocalLock::Graph&, preferred_lock: darray[u8]&, updates: Model::UpdateSelection&, persist_trust: bool) -> darray[u8] can[Global.Read, Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Console.Write]:
             can Global.Read:
                 out: mutable darray[u8] = Lockfile::header(registry_format(graph), name, version, raw)
                 return [] if out.count == 0.usize()
@@ -168,7 +168,7 @@ module LockResolution:
                 # expired metadata is skipped. This is a resolution failure.
                 return provider_failure(Registry::ResultCode.NoMatchingVersion, persist_trust) if pool.candidates.count == 0.usize()
                 selected_indexes: mutable darray[usize] = []
-                if solve(pool.candidates, graph.requirements, preferred_lock, unlock, persist_trust, &selected_indexes) is solve_failure:
+                if solve(pool.candidates, graph.requirements, preferred_lock, updates, persist_trust, &selected_indexes) is solve_failure:
                     return solve_failure
                 finished_lock(selected_indexes, pool, graph, persist_trust, out)
 
@@ -285,16 +285,16 @@ module LockResolution:
                 finish <- finish + 1
 
         # Solve the candidate graph, preferring releases the previous lock chose.
-        def solve(candidates: darray[Solver::Candidate]&, roots: darray[Solver::Constraint]&, preferred_lock: darray[u8]&, unlock: darray[u8]&, persist_trust: bool, selected_indexes: mutable darray[usize]&) -> darray[u8]? can[Memory.Allocate, Abort.Panic]:
+        def solve(candidates: darray[Solver::Candidate]&, roots: darray[Solver::Constraint]&, preferred_lock: darray[u8]&, updates: Model::UpdateSelection&, persist_trust: bool, selected_indexes: mutable darray[usize]&) -> darray[u8]? can[Memory.Allocate, Abort.Panic]:
             conflict: mutable Solver::Conflict = Solver::Conflict{package: [], first_requirement: [], second_requirement: []}
-            solve_status: Solver::SolveCode = run_solver(candidates, roots, preferred_lock, unlock, persist_trust, selected_indexes, &conflict)
+            solve_status: Solver::SolveCode = run_solver(candidates, roots, preferred_lock, updates, persist_trust, selected_indexes, &conflict)
             unsatisfiable_report(conflict) if solve_status == Solver::SolveCode.Unsatisfiable and persist_trust else provider_failure(Registry::ResultCode.ResourceLimit, persist_trust) if solve_status == Solver::SolveCode.ResourceLimit else provider_failure(Registry::ResultCode.MalformedMetadata, persist_trust) if solve_status == Solver::SolveCode.Malformed else [] if solve_status != Solver::SolveCode.Solved else null
 
         # Run the solver over the roots, preferring the releases the previous
         # lock chose. Records the conflict only when `persist_trust` is set.
-        def run_solver(candidates: darray[Solver::Candidate]&, roots: darray[Solver::Constraint]&, preferred_lock: darray[u8]&, unlock: darray[u8]&, persist_trust: bool, selected_indexes: mutable darray[usize]&, conflict: mutable Solver::Conflict&) -> Solver::SolveCode can[Memory.Allocate, Abort.Panic]:
+        def run_solver(candidates: darray[Solver::Candidate]&, roots: darray[Solver::Constraint]&, preferred_lock: darray[u8]&, updates: Model::UpdateSelection&, persist_trust: bool, selected_indexes: mutable darray[usize]&, conflict: mutable Solver::Conflict&) -> Solver::SolveCode can[Memory.Allocate, Abort.Panic]:
             solve_constraints: darray[Solver::Constraint] = roots.clone()
-            lock_preferences: darray[Solver::Preference] = registry_lock_preferences(preferred_lock, unlock, candidates)
+            lock_preferences: darray[Solver::Preference] = registry_lock_preferences(preferred_lock, updates, candidates)
             Solver::solve_with_preferences_and_conflict(candidates, solve_constraints, lock_preferences, selected_indexes, conflict) if persist_trust else Solver::solve_with_preferences(candidates, solve_constraints, lock_preferences, selected_indexes)
 
         # A one-byte status sentinel is reserved for ordinary provider

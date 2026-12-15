@@ -15,7 +15,7 @@ elisapkg does not do yet.
 | Add a local dependency | `cargo add --path ../lib` | `pip install -e ../lib` | `elisapkg add --path ../lib` |
 | Add a test-only dependency | `cargo add --dev name` | — | `elisapkg add name --dev` |
 | Remove a dependency | `cargo remove name` | `pip uninstall name` | `elisapkg remove name` |
-| Update the lockfile | `cargo update [-p name]` | — | `elisapkg update [name] [--dry-run]` |
+| Update the lockfile | `cargo update [-p name]` | — | `elisapkg update [name...] [--dry-run]` |
 | Write the lockfile only | `cargo generate-lockfile` | `pip freeze > requirements.txt` | `elisapkg resolve` |
 | Download dependencies | `cargo fetch` | `pip download` | `elisapkg fetch` |
 | Show the dependency graph | `cargo tree` | `pipdeptree` | `elisapkg tree` |

@@ -115,7 +115,7 @@ optional `yanked:` section follows the version list and contains unique,
 ascending stable versions that must also appear in that list. Omitting the
 section means no listed version is yanked. A new resolution excludes yanked
 versions; a previously locked exact version may remain selected with a warning,
-and `elisapkg update PACKAGE` releases that preference. This soft yank policy
+and `elisapkg update`, or `elisapkg update PACKAGE`, releases that preference. This soft yank policy
 is not a security revocation mechanism: emergency security blocks must be
 authenticated and enforced separately, including for locked versions. The
 current signed file-backed index is a local test fixture only; it does not

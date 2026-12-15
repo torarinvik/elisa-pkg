@@ -92,6 +92,29 @@ def main() -> None:
         check(fixture, work / "middle", ["fetch"], 0, "base 2.0.0")
         check(fixture, app, ["outdated"], 0, "base 1.1.0 -> 2.0.0", "your version requirements allow")
         check(fixture, app, ["add", "middle"], 3, "no registry release of `base` satisfies both ^1.0.0 and ^2.0.0\n")
+        # `update` moves every package, or only the named ones; `resolve` moves none.
+        edit_manifest(app, lambda manifest: manifest.update(dependencies={}))
+        check(fixture, app, ["resolve"], 0)
+        require(cli(fixture, work, "init", "other", "--lib"), 0, "create other")
+        for version in ("1.0.0", "1.1.0"):
+            edit_manifest(work / "other", lambda manifest: manifest["package"].update(version=version))
+            fixture.publish(work / "other", "other", version, {})
+        list_versions(fixture, "other", ["1.0.0", "1.1.0"])
+        current = "elisapkg.lock is already up to date"
+        both = ("updated base 1.0.0 -> 1.1.0", "updated other 1.0.0 -> 1.1.0")
+        for arguments, expected in (([], both), (["base"], both[:1]), (["base", "other"], both)):
+            exact = {name: registry_requirement("1.0.0") for name in ("base", "other")}
+            edit_manifest(app, lambda manifest: manifest.update(dependencies=exact))
+            check(fixture, app, ["resolve"], 0)
+            wide = {name: registry_requirement("^1.0.0") for name in ("base", "other")}
+            edit_manifest(app, lambda manifest: manifest.update(dependencies=wide))
+            check(fixture, app, ["resolve"], 0)
+            locked = (app / "elisapkg.lock").read_bytes()
+            check(fixture, app, ["update", *arguments, "--dry-run"], 0, *expected)
+            check(fixture, app, ["update", "base", "missing"], 3, "`missing` is not a locked dependency")
+            assert (app / "elisapkg.lock").read_bytes() == locked, arguments
+            check(fixture, app, ["update", *arguments], 0, *expected)
+            check(fixture, app, ["update", *arguments], 0, current)
         # A registry directory that does not exist is named.
         missing = str(work / "no-registry")
         fixture.environment["ELISAPKG_REGISTRY_DIR"] = missing
