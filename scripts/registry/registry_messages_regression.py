@@ -64,9 +64,6 @@ def main() -> None:
         fixture.publish(work / "middle", "middle", middle_version, needs_base)
 
         app = work / "app"
-        # Resolving `middle` recorded `base` 2.0.0, and one trust state never
-        # goes back to an older release, so the application has its own.
-        fixture.environment["ELISAPKG_TRUST_STATE"] = str(work / "trust" / "app-state")
         unknown = "the registry has no package named `bsae`"
         check(fixture, app, ["info", "bsae"], 3, unknown, "elisapkg search NAME")
         check(fixture, app, ["add", "bsae"], 3, unknown)
@@ -76,7 +73,10 @@ def main() -> None:
 
         check(fixture, app, ["add", "base", "--version", "^9.0.0"], 3,
               "no registry release of `base` satisfies ^9.0.0\n", "elisapkg info base")
+        # `middle` already recorded `base` 2.0.0 in the trust state they share.
         check(fixture, app, ["add", "base", "--version", "^1.0.0"], 0)
+        check(fixture, app, ["fetch"], 0, "base 1.1.0")
+        check(fixture, work / "middle", ["fetch"], 0, "base 2.0.0")
         check(fixture, app, ["outdated"], 0, "base 1.1.0 -> 2.0.0", "your version requirements allow")
         check(fixture, app, ["add", "middle"], 3, "no registry release of `base` satisfies both ^1.0.0 and ^2.0.0\n")
     print("registry messages regression passed")

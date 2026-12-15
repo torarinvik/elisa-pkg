@@ -41,8 +41,9 @@ module RollbackStore:
 
         def verify_release(package: darray[u8]&, version: darray[u8]&, digest: darray[u8]&, metadata_digest: darray[u8]&, expires: u64) -> Code can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Console.Write]:
             return Code.InvalidConfiguration if not TrustIdentity::valid(package) or not PackageIdentity::valid_version(version) or not Integrity::valid_sha256_hex(digest) or not Integrity::valid_sha256_hex(metadata_digest)
-            parsed: mutable Model::Version = Model::Version{major: 0, minor: 0, patch: 0, prerelease: false}
-            return Code.InvalidConfiguration if not SemVer::parse(version, &parsed) or parsed.prerelease
+            region version_scope:
+                parsed: mutable Model::Version = zero_version()
+                return Code.InvalidConfiguration if not SemVer::parse(version, &parsed) or parsed.prerelease
             # FFI may invalidate caller-owned array headers, so work on copies.
             release: Release = Release{package: copy(package), version: copy(version), digest: copy(digest), metadata_digest: copy(metadata_digest)}
             lock_path: darray[u8] =
@@ -51,7 +52,7 @@ module RollbackStore:
                 lock_path_for(TrustPaths::lookup(root))
             return Code.TrustStateUnavailable if lock_path.count == 0.usize()
             lock_file_descriptor: i64 = acquire_lock(lock_path)
-            Code.TrustStateUnavailable if lock_file_descriptor < 0 else trust_state_finish(lock_file_descriptor, verify_locked(release, parsed, expires, lock_path))
+            Code.TrustStateUnavailable if lock_file_descriptor < 0 else trust_state_finish(lock_file_descriptor, verify_locked(release, expires, lock_path))
 
         def metadata_expiry_status(expires: u64, now: u64) -> Code:
             Code.ExpiredMetadata if expires <= now else Code.ExpiryHorizon if expires - now > maximum_metadata_lifetime_seconds else Code.Ok
@@ -154,38 +155,31 @@ module RollbackStore:
         # Rebuild every path after taking the lock: the stage1 ABI may
         # invalidate caller-owned arrays across FFI boundaries, and the
         # configuration must still name the state file that was locked.
-        def verify_locked(release: Release&, parsed: Model::Version, expires: u64, lock_path: darray[u8]&) -> Code can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+        def verify_locked(release: Release&, expires: u64, lock_path: darray[u8]&) -> Code can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             key_fingerprint: mutable darray[u8] = []
             key_status: Code = locked_key_fingerprint(&key_fingerprint)
-            key_status if key_status != Code.Ok else verify_with_key(release, parsed, expires, lock_path, key_fingerprint)
+            key_status if key_status != Code.Ok else verify_with_key(release, expires, lock_path, key_fingerprint)
 
         def locked_key_fingerprint(key_fingerprint: mutable darray[u8]&) -> Code can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             root_after_lock: mutable darray[u8] = []
             Code.InvalidConfiguration if not read_environment_root(&root_after_lock) else read_key_fingerprint(root_after_lock, key_fingerprint)
 
-        def verify_with_key(release: Release&, parsed: Model::Version, expires: u64, lock_path: darray[u8]&, key_fingerprint: darray[u8]&) -> Code can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+        def verify_with_key(release: Release&, expires: u64, lock_path: darray[u8]&, key_fingerprint: darray[u8]&) -> Code can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             root_after_key: mutable darray[u8] = []
             root_key_identity: mutable darray[u8] = []
-            Code.TrustStateUnavailable if not RegistryConfiguration::configured_root(&root_after_key) or not TrustIdentity::root_key(root_after_key, &root_key_identity) else verify_at_state(release, parsed, expires, lock_path, key_fingerprint, root_key_identity, TrustPaths::lookup(root_after_key))
+            Code.TrustStateUnavailable if not RegistryConfiguration::configured_root(&root_after_key) or not TrustIdentity::root_key(root_after_key, &root_key_identity) else verify_at_state(release, expires, lock_path, key_fingerprint, root_key_identity, TrustPaths::lookup(root_after_key))
 
-        def verify_at_state(release: Release&, parsed: Model::Version, expires: u64, lock_path: darray[u8]&, key_fingerprint: darray[u8]&, root_key_identity: darray[u8]&, state_path: darray[u8]&) -> Code can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+        def verify_at_state(release: Release&, expires: u64, lock_path: darray[u8]&, key_fingerprint: darray[u8]&, root_key_identity: darray[u8]&, state_path: darray[u8]&) -> Code can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             return Code.TrustStateUnavailable if not ByteText::equal(lock_path_for(state_path), lock_path)
             observation: mutable Observation = empty_observation()
             observe_status: Code = observe(state_path, root_key_identity, key_fingerprint, PinPolicy{require_existing: true, compare_key: true, recheck_root_key_after_clock: true}, expires, &observation)
-            observe_status if observe_status != Code.Ok else verify_observed(release, parsed, observation, state_path)
+            observe_status if observe_status != Code.Ok else verify_observed(release, observation, state_path)
 
-        # A verified release must already be the recorded release.
-        def verify_observed(release: Release&, parsed: Model::Version, observation: Observation&, state_path: darray[u8]&) -> Code can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+        # A verified release must already be recorded with the same digests.
+        def verify_observed(release: Release&, observation: Observation&, state_path: darray[u8]&) -> Code can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             previous: mutable History = empty_history()
-            find_status: Code = trust_state_find_package_history(observation.state, observation.root_after_clock, release.package, &previous.version, &previous.digest, &previous.metadata_digest)
-            find_status if find_status != Code.Ok else Code.TrustStateUnavailable if previous.version.count == 0.usize() else verified_against_history(release, parsed, previous, observation, state_path)
-
-        def verified_against_history(release: Release&, parsed: Model::Version, previous: History&, observation: Observation&, state_path: darray[u8]&) -> Code can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
-            previous_parsed: mutable Model::Version = zero_version()
-            Code.TrustStateMalformed if not SemVer::parse(previous.version, &previous_parsed) else verified_ordering(release, SemVer::compare(parsed, previous_parsed), previous, observation, state_path)
-
-        def verified_ordering(release: Release&, ordering: i64, previous: History&, observation: Observation&, state_path: darray[u8]&) -> Code can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
-            Code.RollbackDetected if ordering < 0 else Code.DigestMismatch if ordering == 0 and not same_digests(previous, release) else Code.TrustStateUnavailable if ordering > 0 else Code.Ok if observation.now <= observation.observed_clock else Code.TrustStateUnavailable if not TrustStorage::write_clock(clock_path_for(state_path), observation.now, observation.current_state_digest) else Code.Ok
+            find_status: Code = release_history(observation.state, observation.root_after_clock, release, &previous)
+            find_status if find_status != Code.Ok else Code.TrustStateUnavailable if previous.version.count == 0.usize() else Code.DigestMismatch if not same_digests(previous, release) else Code.Ok if observation.now <= observation.observed_clock else Code.TrustStateUnavailable if not TrustStorage::write_clock(clock_path_for(state_path), observation.now, observation.current_state_digest) else Code.Ok
 
         def record_locked(release: Release&, parsed: Model::Version, expires: u64, guard: IndexGuard&, key_fingerprint: darray[u8]&, lock_path: darray[u8]&) -> Code can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             Code.TrustStateUnavailable if not configured_root_readable() else record_with_root(release, parsed, expires, guard, key_fingerprint, lock_path)
@@ -313,15 +307,16 @@ module RollbackStore:
             find_status if find_status != Code.Ok else decided_by_history(observation, release, parsed, previous, state_path)
 
         def recorded_history_status(observation: Observation&, release: Release&, previous: mutable History&) -> Code can[Memory.Allocate, Abort.Panic]:
-            Code.Ok if observation.state.count == 0 else trust_state_find_package_history(observation.state, observation.root_after_clock, release.package, &previous.version, &previous.digest, &previous.metadata_digest) if PackageIdentity::valid_name(release.package) else trust_state_find(observation.state, release.package, &previous.version, &previous.digest, &previous.metadata_digest)
+            Code.Ok if observation.state.count == 0 else release_history(observation.state, observation.root_after_clock, release, previous) if PackageIdentity::valid_name(release.package) else trust_state_find(observation.state, release.package, &previous.version, &previous.digest, &previous.metadata_digest)
 
         def decided_by_history(observation: Observation&, release: Release&, parsed: Model::Version, previous: History&, state_path: darray[u8]&) -> Code? can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             return null if previous.version.count == 0.usize()
             previous_parsed: mutable Model::Version = zero_version()
             Code.TrustStateMalformed if not SemVer::parse(previous.version, &previous_parsed) else decided_by_ordering(observation, release, SemVer::compare(parsed, previous_parsed), previous, state_path)
 
-        # The same release already recorded under a pinned key only advances
-        # the clock; a newer release, or one without a pin, is appended.
+        # The same record already kept under a pinned key only advances the
+        # clock; a newer index, or one without a pin, is appended. A package's
+        # history holds only the release being recorded, so its ordering is 0.
         def decided_by_ordering(observation: Observation&, release: Release&, ordering: i64, previous: History&, state_path: darray[u8]&) -> Code? can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             Code.RollbackDetected if ordering < 0 else Code.DigestMismatch if ordering == 0 and not same_digests(previous, release) else null if ordering != 0 or not observation.key_pin_found else Code.Ok if observation.observed_clock == observation.now else Code.TrustStateUnavailable if not TrustStorage::write_clock(clock_path_for(state_path), observation.now, observation.current_state_digest) else Code.Ok
 
@@ -414,32 +409,25 @@ module RollbackStore:
         # either contaminate another registry or silently drop rollback
         # protection. Fail closed for that one package until it is explicitly
         # re-provisioned into a fresh scoped record.
-        def trust_state_find_package_history(state: darray[u8]&, root: darray[u8]&, package: darray[u8]&, version_out: mutable darray[u8]&, digest_out: mutable darray[u8]&, metadata_digest_out: mutable darray[u8]&) -> Code can[Memory.Allocate, Abort.Panic]:
-            version_out.resize(0)
-            digest_out.resize(0)
-            metadata_digest_out.resize(0)
-            scoped_status: Code = scoped_package_history(state, root, package, version_out, digest_out, metadata_digest_out)
-            scoped_status if scoped_status != Code.Ok or version_out.count > 0 else legacy_package_history(state, package, version_out, digest_out, metadata_digest_out)
+        def release_history(state: darray[u8]&, root: darray[u8]&, release: Release&, out: mutable History&) -> Code can[Memory.Allocate, Abort.Panic]:
+            scoped_status: Code = scoped_release_history(state, root, release, out)
+            scoped_status if scoped_status != Code.Ok or out.version.count > 0 else legacy_release_history(state, release, out)
 
-        def scoped_package_history(state: darray[u8]&, root: darray[u8]&, package: darray[u8]&, version_out: mutable darray[u8]&, digest_out: mutable darray[u8]&, metadata_digest_out: mutable darray[u8]&) -> Code can[Memory.Allocate, Abort.Panic]:
+        def scoped_release_history(state: darray[u8]&, root: darray[u8]&, release: Release&, out: mutable History&) -> Code can[Memory.Allocate, Abort.Panic]:
             scoped_identity: mutable darray[u8] = []
-            Code.TrustStateUnavailable if not TrustIdentity::package(root, package, &scoped_identity) else trust_state_find(state, scoped_identity, version_out, digest_out, metadata_digest_out) if state.count > 0 else Code.Ok
+            Code.TrustStateUnavailable if not TrustIdentity::package(root, release.package, &scoped_identity) else find_release(state, scoped_identity, release.version, out)
 
         # V3 rows are exclusively scoped identities, so a missing scoped row
-        # is a genuinely new package for this registry. Only v2 can carry a
+        # is a release this registry has not recorded. Only v2 can carry a
         # legacy plain-name row that is eligible for safe default path
         # migration.
-        def legacy_package_history(state: darray[u8]&, package: darray[u8]&, version_out: mutable darray[u8]&, digest_out: mutable darray[u8]&, metadata_digest_out: mutable darray[u8]&) -> Code can[Memory.Allocate, Abort.Panic]:
+        def legacy_release_history(state: darray[u8]&, release: Release&, out: mutable History&) -> Code can[Memory.Allocate, Abort.Panic]:
             return Code.Ok if not RollbackRecords::version_2(state)
-            legacy: mutable History = empty_history()
-            legacy_status: Code = trust_state_find(state, package, &legacy.version, &legacy.digest, &legacy.metadata_digest) if state.count > 0 else Code.Ok
-            legacy_status if legacy_status != Code.Ok or legacy.version.count == 0 else Code.TrustStateUnavailable if trust_state_has_override() else copied_history(legacy, version_out, digest_out, metadata_digest_out)
+            legacy_status: Code = find_release(state, release.package, release.version, out)
+            legacy_status if legacy_status != Code.Ok or out.version.count == 0 else Code.TrustStateUnavailable if trust_state_has_override() else Code.Ok
 
-        def copied_history(history: History&, version_out: mutable darray[u8]&, digest_out: mutable darray[u8]&, metadata_digest_out: mutable darray[u8]&) -> Code can[Memory.Allocate, Abort.Panic]:
-            ByteText::append(version_out, history.version)
-            ByteText::append(digest_out, history.digest)
-            ByteText::append(metadata_digest_out, history.metadata_digest)
-            Code.Ok
+        def find_release(state: darray[u8]&, identity: darray[u8]&, version: darray[u8]&, out: mutable History&) -> Code can[Memory.Allocate, Abort.Panic]:
+            rollback_result(RollbackRecords::find_release(state, identity, version, &out.version, &out.digest, &out.metadata_digest)) if state.count > 0 else Code.Ok
 
         def trust_state_finish(lock_file_descriptor: i64, code: Code) -> Code:
             Code.TrustStateUnavailable if Platform::close_file_descriptor(lock_file_descriptor) != 0 else code
