@@ -38,6 +38,10 @@ def check_manifest_problems(work):
     (broken / 'elisapkg.json').write_text('{"schema-version": 1,')
     result = subprocess.run([BIN, 'check'], cwd=broken, capture_output=True, text=True, timeout=120, check=False)
     assert 'is not a valid manifest: it is not valid JSON' in result.stderr, result
+    # Every command that reads the manifest explains why it stopped.
+    for command in (['fetch'], ['cache', 'verify'], ['package'], ['package', '--list'], ['publish', '--dry-run']):
+        result = subprocess.run([BIN, *command], cwd=broken, capture_output=True, text=True, timeout=120, check=False)
+        assert result.returncode != 0 and 'is not a valid manifest: it is not valid JSON' in result.stderr, (command, result)
 
 
 def check_dependency_changes(work):
@@ -105,6 +109,10 @@ def check_lock_and_clean(work):
     fetched = subprocess.run([BIN, 'fetch'], cwd=unlocked, capture_output=True, text=True, timeout=120, check=False)
     assert fetched.returncode == 3 and 'error: elisapkg.lock is not a lockfile this version of elisapkg can read' in fetched.stderr, fetched
     (unlocked / 'elisapkg.lock').unlink()
+    # package and publish name a missing lock without blaming --frozen.
+    for command in (['package'], ['publish', '--dry-run']):
+        result = subprocess.run([BIN, *command], cwd=unlocked, capture_output=True, text=True, timeout=120, check=False)
+        assert result.returncode == 3 and 'elisapkg.lock is missing or no longer matches' in result.stderr and '--frozen' not in result.stderr, (command, result)
     # clean says whether there was anything to remove.
     cleaned = subprocess.run([BIN, 'clean'], cwd=unlocked, capture_output=True, text=True, timeout=120, check=True)
     assert cleaned.stdout == 'nothing to clean\n', cleaned
