@@ -26,7 +26,8 @@ No command uses any of this yet, and remote operations stay disabled.
 | Lockfile records for these releases | Built (`TufLock`) |
 | Checking a release's archive before it is used | Built (`TufArchives`) |
 | Preparing a package's next release list for signing | Built (`TufPublication`) |
-| Signing and uploading it | Missing |
+| Adding signatures that a publisher made with a tool of their own | Built (`TufSigning`) |
+| Uploading a signed list | Missing |
 | Commands that use them, and dependencies in another registry | Missing |
 | Downloads over HTTPS | Missing |
 | Official conformance suite and independent security review | Missing |

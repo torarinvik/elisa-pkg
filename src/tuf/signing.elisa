@@ -1,0 +1,101 @@
+# Put signatures that were made elsewhere on metadata.
+#
+# elisapkg never handles a private key. A publisher signs the exact bytes of
+# the `signed` object with a tool of their own, and only a signature by one of
+# the role's keys is added. Nobody has to say which key made it.
+include "../integrity.elisa"
+include "../json.elisa"
+include "../text/bytes.elisa"
+include "../trust.elisa"
+include "../tuf.elisa"
+include "./canonical_json.elisa"
+include "./delegations.elisa"
+include "./header.elisa"
+include "./members.elisa"
+include "./role_keys.elisa"
+include "./signatures.elisa"
+
+module TufSigning:
+    public:
+        const enum Code of u8:
+            # Enough keys have signed. Clients accept the signatures.
+            Complete
+            # The signature was added, and the role asks for more of them.
+            MoreNeeded
+            # No key of the role made this signature for this content.
+            WrongSignature
+            AlreadySigned
+            UnknownPackage
+            Malformed
+
+        # A file without signatures, around the bytes that are to be signed.
+        def unsigned(signed: darray[u8]&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            ByteText::with_text(ByteText::with_bytes(ByteText::with_text([], "{\"signatures\":[],\"signed\":"), signed), "}")
+
+        # Add a signature of 64 bytes to a package's file. `targets` is the
+        # registry's checked targets file, which says who may sign for it.
+        # `result` is the new file, and is empty when nothing was added.
+        def with_package_signature(metadata: darray[u8]&, package: darray[u8]&, targets: darray[u8]&, signature: darray[u8]&, result: mutable darray[u8]&) -> Code can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            result.resize(0)
+            role_start: usize = TufDelegations::role_of(targets, package)
+            Code.UnknownPackage if role_start == TufMembers::missing else with_signature(metadata, targets, TufDelegations::keys_start(targets), role_start, signature, result)
+
+        # The same for any role, whose description starts at `role_start` in
+        # `authority` and whose keys are in the map at `keys_start`.
+        def with_signature(metadata: darray[u8]&, authority: darray[u8]&, keys_start: usize, role_start: usize, signature: darray[u8]&, result: mutable darray[u8]&) -> Code can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            requires keys_start < authority.count and role_start < authority.count
+            result.resize(0)
+            return Code.Malformed if Tuf::precheck_metadata_json(metadata) != Tuf::ValidationCode.WellFormed or TufHeader::signed_start(metadata) == TufMembers::missing or TufMembers::start_of(metadata, Json::root_start(metadata), "signatures", 91) == TufMembers::missing
+            signer: darray[u8] = signer_of(CanonicalJson::render(metadata, TufHeader::signed_start(metadata)), authority, keys_start, role_start, signature)
+            if signer.count == 0.usize():
+                Code.WrongSignature
+            elif has_signature_by(metadata, signer):
+                Code.AlreadySigned
+            else:
+                ByteText::replace(result, with_entry(metadata, signer, signature))
+                match TufSignatures::verify_role(result, authority, keys_start, role_start):
+                    Tuf::ValidationCode.WellFormed: Code.Complete
+                    Tuf::ValidationCode.ThresholdInsufficient: Code.MoreNeeded
+                    _:
+                        result.resize(0)
+                        Code.Malformed
+
+    private:
+        # The ID of the role's key that made this signature, or nothing.
+        def signer_of(signed: darray[u8]&, authority: darray[u8]&, keys_start: usize, role_start: usize, signature: darray[u8]&) -> darray[u8] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            role: TufRoleKeys::RoleKeys = TufRoleKeys::of_role(authority, role_start)
+            keys: darray[Json::Entry] = Json::entries(authority, keys_start)
+            for index in 0..<(role.identifiers.count / TufRoleKeys::key_identifier_size) |signer: darray[u8] = []| -> signer:
+                identifier: darray[u8] = TufRoleKeys::item(role.identifiers, index, TufRoleKeys::key_identifier_size)
+                break identifier if made_by(signed, authority, TufRoleKeys::key_value(authority, keys, identifier), signature)
+
+        def made_by(signed: darray[u8]&, authority: darray[u8]&, key_start: usize, signature: darray[u8]&) -> bool can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            key_start != TufMembers::missing and Trust::verify_detached("ed25519", TufRoleKeys::key_bytes(authority, key_start), signed, signature) == Trust::VerificationCode.Valid
+
+        def signatures_of(metadata: darray[u8]&) -> darray[Json::Entry] can[Memory.Allocate, Abort.Panic]:
+            Json::entries(metadata, TufMembers::start_of(metadata, Json::root_start(metadata), "signatures", 91))
+
+        def has_signature_by(metadata: darray[u8]&, signer: darray[u8]&) -> bool can[Memory.Allocate, Abort.Panic]:
+            signatures: darray[Json::Entry] = signatures_of(metadata)
+            for index in 0..<signatures.count |found: bool = false| -> found:
+                break true if ByteText::equal(TufMembers::text(metadata, signatures[index].value_start, "keyid"), signer)
+
+        # The file in its canonical form, with one more signature at the end.
+        def with_entry(metadata: darray[u8]&, signer: darray[u8]&, signature: darray[u8]&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            out: mutable darray[u8] =
+                signatures: darray[Json::Entry] = signatures_of(metadata)
+                for index in 0..<signatures.count |text: darray[u8] = ByteText::with_text([], "{\"signatures\":[")| -> text:
+                    text <- ByteText::with_text(ByteText::with_bytes(text, CanonicalJson::render(metadata, signatures[index].value_start)), ",")
+            out <- ByteText::with_bytes(ByteText::with_text(out, "{\"keyid\":\""), signer)
+            out <- ByteText::with_bytes(ByteText::with_text(out, "\",\"sig\":\""), hexadecimal(signature))
+            out <- ByteText::with_bytes(ByteText::with_text(out, "\"}],\"signed\":"), CanonicalJson::render(metadata, TufHeader::signed_start(metadata)))
+            ByteText::with_text(out, "}\n")
+
+        def hexadecimal(bytes: darray[u8]&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            for index in 0..<bytes.count |digits: mutable darray[u8] = []| -> digits:
+                digits <- digits.push(hexadecimal_digit(bytes[index] / 16))
+                digits <- digits.push(hexadecimal_digit(bytes[index] % 16))
+
+        def hexadecimal_digit(value: u8) -> u8:
+            requires value < 16
+            value + 48 if value < 10 else value + 87
