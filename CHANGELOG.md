@@ -88,6 +88,8 @@ change behaviour.
   lockfile was up to date; only `update NAME` worked.
 - `why` no longer says that a locked package is not locked when the registry
   package that needs it is not fetched yet. It says to run `fetch`.
+- Options accept their value after an equals sign, as in `--bin=app`, and `b`,
+  `c`, `r` and `t` are short for `build`, `check`, `run` and `test`.
 - `update --workspace` updates every member of a workspace.
 - `uninstall` takes several names. One that cannot be removed is named and does
   not stop the others.

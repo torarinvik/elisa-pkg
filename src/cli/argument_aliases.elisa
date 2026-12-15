@@ -1,9 +1,13 @@
-# Cargo's short flags and its global-option placement, rewritten into the long
-# forms the rest of the parser reads. `-q`, `-v` and `-r` become `--quiet`,
-# `--verbose` and `--release`, and output options and `--manifest-path` written
-# before the command, as in `elisapkg -q build`, move to just after it. Nothing after `--` changes:
-# those arguments belong to the program `run` or `test` starts. The `agent`
-# command's arguments belong to the agent, so they are left as written.
+# The spellings Cargo accepts, rewritten into the one form the rest of the
+# parser reads:
+# - `-q`, `-v` and `-r` become `--quiet`, `--verbose` and `--release`
+# - `--bin=app` becomes `--bin app`, for every option that takes a value
+# - `b`, `c`, `r` and `t` become `build`, `check`, `run` and `test`
+# - output options and `--manifest-path` written before the command, as in
+#   `elisapkg -q build`, move to just after it
+# Nothing after `--` changes: those arguments belong to the program `run` or
+# `test` starts. The `agent` command's arguments belong to the agent, so they
+# are left as written.
 include "../platform.elisa"
 
 module ArgumentAliases:
@@ -15,24 +19,48 @@ module ArgumentAliases:
             command_index: i64 = first_command_index(argument_count, slots)
             if command_index >= argument_count:
                 return [slots[index].cast[cstr] for index in 0..<argument_count]
-            leaves_arguments: bool = Platform::c_string_equal(slots[command_index].cast[cstr], "agent")
-            installs: bool = Platform::c_string_equal(slots[command_index].cast[cstr], "install")
-            for index in (command_index + 1)..<argument_count |arguments: mutable darray[cstr] = leading(command_index, slots), separated: mutable bool = leaves_arguments| -> arguments:
+            command: cstr = spelled_out_command(slots[command_index].cast[cstr])
+            for index in (command_index + 1)..<argument_count |arguments: mutable darray[cstr] = leading(command_index, slots, command), separated: mutable bool = Platform::c_string_equal(command, "agent")| -> arguments:
                 argument: cstr = slots[index].cast[cstr]
                 separated <- true if Platform::c_string_equal(argument, "--")
-                # `install --path PATH` is Cargo's way to install the project at PATH.
-                if not separated and installs and Platform::c_string_equal(argument, "--path"):
-                    arguments <- arguments.push("--local")
-                    arguments <- arguments.push("--manifest-path")
-                else:
-                    arguments <- arguments.push(argument if separated else spelled_out(argument))
+                arguments <- arguments.push(argument) if separated else with_argument(arguments, argument, command)
 
     private:
         # The program name, the command, then the options written
         # before it, spelled out.
-        def leading(command_index: i64, slots: cstr&&) -> darray[cstr] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
-            for index in 1..<command_index |arguments: mutable darray[cstr] = [slots[0].cast[cstr], slots[command_index].cast[cstr]]| -> arguments:
-                arguments <- arguments.push(spelled_out(slots[index].cast[cstr]))
+        def leading(command_index: i64, slots: cstr&&, command: cstr) -> darray[cstr] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            for index in 1..<command_index |arguments: mutable darray[cstr] = [slots[0].cast[cstr], command]| -> arguments:
+                arguments <- with_argument(arguments, slots[index].cast[cstr], command)
+
+        # `arguments` followed by `argument`, spelled out.
+        def with_argument(arguments: mutable darray[cstr], argument: cstr, command: cstr) -> darray[cstr] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            if option_before_value(argument, command) is option:
+                value_start: usize = Platform::c_string_length(option) + 1.usize()
+                arguments <- with_argument(arguments, option, command)
+                arguments <- arguments.push((&argument[value_start]).cast[cstr] can Unsafe.PointerCast)
+            elif Platform::c_string_equal(command, "install") and Platform::c_string_equal(argument, "--path"):
+                # `install --path PATH` is Cargo's way to install the project at PATH.
+                arguments <- arguments.push("--local")
+                arguments <- arguments.push("--manifest-path")
+            else:
+                arguments <- arguments.push(spelled_out(argument))
+            arguments
+
+        # `--bin` for `--bin=app`, or null when `argument` is not an option
+        # that takes a value followed by `=`. `init` and `new` use `--bin` and
+        # `--lib` without a value.
+        def option_before_value(argument: cstr, command: cstr) -> cstr? can[Memory.Allocate, Abort.Panic]:
+            options: darray[cstr] = ["--color", "--manifest-path", "--path", "--profile", "--version", "--registry", "--name", "--test", "--bin", "--lib"]
+            creates: bool = Platform::c_string_equal(command, "init") or Platform::c_string_equal(command, "new")
+            for index in 0..<(options.count - (2.usize() if creates else 0.usize())) |found: cstr? = null| -> found:
+                break options[index] if assigns(argument, options[index])
+
+        # Whether `argument` is `option` followed by `=`.
+        def assigns(argument: cstr, option: cstr) -> bool:
+            length: usize = Platform::c_string_length(option)
+            return false if Platform::c_string_length(argument) <= length or argument[length].u8() != 61
+            for index in 0..<length |equal: bool = true| -> equal:
+                break false if argument[index].u8() != option[index].u8()
 
         # The index of the first argument that is neither a leading option
         # nor the value of one.
@@ -43,7 +71,10 @@ module ArgumentAliases:
         # The options accepted before the command as well as after it: those
         # that change only how a command reports, and the project to use.
         def leading_option(argument: cstr) -> bool:
-            Platform::c_string_equal(argument, "-q") or Platform::c_string_equal(argument, "--quiet") or Platform::c_string_equal(argument, "-v") or Platform::c_string_equal(argument, "--verbose") or Platform::c_string_equal(argument, "--color") or Platform::c_string_equal(argument, "--manifest-path")
+            assigns(argument, "--color") or assigns(argument, "--manifest-path") or Platform::c_string_equal(argument, "-q") or Platform::c_string_equal(argument, "--quiet") or Platform::c_string_equal(argument, "-v") or Platform::c_string_equal(argument, "--verbose") or Platform::c_string_equal(argument, "--color") or Platform::c_string_equal(argument, "--manifest-path")
 
         def spelled_out(argument: cstr) -> cstr:
             "--quiet" if Platform::c_string_equal(argument, "-q") else "--verbose" if Platform::c_string_equal(argument, "-v") else "--release" if Platform::c_string_equal(argument, "-r") else argument
+
+        def spelled_out_command(command: cstr) -> cstr:
+            "build" if Platform::c_string_equal(command, "b") else "check" if Platform::c_string_equal(command, "c") else "run" if Platform::c_string_equal(command, "r") else "test" if Platform::c_string_equal(command, "t") else command
