@@ -193,6 +193,15 @@ cover swapped inodes, writable prefixes and ancestors, symlinked components,
 writable binary or receipt directories, journal recovery states, and macOS ACL
 cases in `scripts/test.sh`.
 
+Installing a package again replaces it, as Cargo and pip do, by running the
+verified removal above and then a new installation under the same lock. A file
+without a receipt, or one that no longer matches its receipt, is never
+replaced. The new binary is built and verified before the old one is removed,
+but the two steps are separate transactions: if elisapkg stops between them,
+neither version is installed, and running the command again installs the new
+one. When the binary was deleted by hand, its receipt describes nothing that is
+left and is removed alone.
+
 ## D-013: production registry metadata protocol
 
 Production registry metadata will use The Update Framework (TUF), pinned to

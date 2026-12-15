@@ -109,7 +109,7 @@ def check_receipt_publication(source: str) -> None:
 
 def check_normal_operations() -> None:
     command_source = (ROOT / "src/cli/local_install.elisa").read_text(encoding="utf-8")
-    for function, label in (("publish_new", "install"), ("remove_installed", "uninstall")):
+    for function, label in (("publish_new", "install"), ("remove_verified", "uninstall")):
         operation = function_source(command_source, function)
         retirements = positions(JOURNAL_RETIRE_CALL, operation)
         syncs = positions(ENTRY_PARENTS_SYNC_CALL, operation)

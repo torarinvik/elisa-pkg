@@ -9,7 +9,7 @@ part of the home.
 | Path | Contents |
 | --- | --- |
 | `bin/` | Binaries installed by `install --local`, and the `elisapkg` and `elisac-stage1` launchers of an installed toolchain bundle. Add it to your `PATH` to run them by name. |
-| `receipts/` | One installation receipt per binary in `bin/`, which `uninstall --local` checks before removing anything. |
+| `receipts/` | One installation receipt per binary in `bin/`, which `uninstall` checks before removing anything. |
 | `lang/elisac/NAME/` | One registered Elisa toolchain. A linked checkout has a single `toolchain` record file. |
 | `lang/bundled/` | The compiler and `elisapkg` of a toolchain bundle installed with `install-toolchain.py`, linked as the `bundled` toolchain. |
 | `lang/settings.json` | Language settings. `default-toolchain` names the toolchain builds use. |
@@ -104,5 +104,5 @@ Binaries installed into `$HOME/.local/bin` by older releases stay there. Remove
 them with their original prefix:
 
 ```sh
-ELISAPKG_INSTALL_PREFIX="$HOME/.local" elisapkg uninstall --local app
+ELISAPKG_INSTALL_PREFIX="$HOME/.local" elisapkg uninstall app
 ```

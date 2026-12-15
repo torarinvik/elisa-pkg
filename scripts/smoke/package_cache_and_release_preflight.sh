@@ -248,17 +248,36 @@ PY
   ELISAPKG_INSTALL_PREFIX="$PREFIX" "$BIN" install --list | grep -E "^app [0-9]+\.[0-9]+\.[0-9]+  $PREFIX/bin/app\$" >/dev/null
   test -x "$PREFIX/bin/app"
   ELISAPKG_INSTALL_PREFIX="$PREFIX" "$PREFIX/bin/app"
+  # A second install replaces the first, from here or by the project's path,
+  # with any profile.
+  ELISAPKG_INSTALL_PREFIX="$PREFIX" "$BIN" install --local --release 2>/dev/null >"$TEST_TMP/reinstall.out"
+  grep -Fx "replaced app at $PREFIX/bin/app" "$TEST_TMP/reinstall.out" >/dev/null
+  (cd .. && ELISAPKG_INSTALL_PREFIX="$PREFIX" "$BIN" install --path "$CASE" --profile debug 2>/dev/null) >"$TEST_TMP/reinstall.out"
+  grep -Fx "replaced app at $PREFIX/bin/app" "$TEST_TMP/reinstall.out" >/dev/null
+  # A program that was deleted by hand installs and uninstalls cleanly.
+  rm "$PREFIX/bin/app"
+  ELISAPKG_INSTALL_PREFIX="$PREFIX" "$BIN" install --local >/dev/null 2>&1
+  rm "$PREFIX/bin/app"
+  ELISAPKG_INSTALL_PREFIX="$PREFIX" "$BIN" uninstall app >/dev/null
+  test -z "$(ELISAPKG_INSTALL_PREFIX="$PREFIX" "$BIN" install --list 2>/dev/null | grep '^app ')"
+  # A file elisapkg did not install is never replaced.
+  printf '%s' mine > "$PREFIX/bin/app"
   if ELISAPKG_INSTALL_PREFIX="$PREFIX" "$BIN" install --local >/dev/null 2>"$TEST_TMP/reinstall.err"; then
-    echo "local install overwrote an existing destination" >&2
+    echo "local install overwrote a file it did not install" >&2
     exit 1
   else
     test "$?" -eq 7
   fi
-  # A second install says how to replace the first.
-  grep -F '`app` is already installed at' "$TEST_TMP/reinstall.err" >/dev/null
-  grep -F 'elisapkg uninstall --local app' "$TEST_TMP/reinstall.err" >/dev/null
+  grep -F 'elisapkg did not install it; refusing to overwrite' "$TEST_TMP/reinstall.err" >/dev/null
+  test "$(cat "$PREFIX/bin/app")" = mine
+  rm "$PREFIX/bin/app"
+  ELISAPKG_INSTALL_PREFIX="$PREFIX" "$BIN" install --local >/dev/null 2>&1
   cp "$PREFIX/bin/app" "$PREFIX/bin/app.good"
   printf '%s' x >> "$PREFIX/bin/app"
+  if ELISAPKG_INSTALL_PREFIX="$PREFIX" "$BIN" install --local >/dev/null 2>&1; then
+    echo "local install replaced a modified binary" >&2
+    exit 1
+  fi
   if ELISAPKG_INSTALL_PREFIX="$PREFIX" "$BIN" uninstall --local app >/dev/null 2>&1; then
     echo "local uninstall removed a modified binary" >&2
     exit 1

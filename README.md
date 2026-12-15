@@ -245,7 +245,7 @@ From the example project directory, use a dedicated prefix under your home direc
 export ELISAPKG_INSTALL_PREFIX="$HOME/.elisapkg-example"
 "$ELISAPKG" install --local --bin hello
 "$ELISAPKG_INSTALL_PREFIX/bin/hello"
-"$ELISAPKG" uninstall --local hello
+"$ELISAPKG" uninstall hello
 unset ELISAPKG_INSTALL_PREFIX
 ```
 
@@ -296,9 +296,9 @@ Run project commands from anywhere inside the project; elisapkg finds `elisapkg.
 | Build and run a program | `run`, or `run --bin app -- ARGS` | Builds the default binary target, then runs it in the directory you ran `elisapkg` from, passing the arguments after `--`. The command exits with the program's status. |
 | Build a release binary | `build --bin app --release` | Places the binary under `.elisapkg/build/release/`. |
 | Run the tests | `test`, or `test --test app-tests` for one | Builds and runs every test target declared in the manifest, printing `test NAME ... ok` or `FAILED` for each, then `test result: ok. 2 passed; 0 failed`. A failing target does not stop the others, and the command exits with the first failure's status. |
-| Install a local binary | `install --local`, or `install --local --bin app` for one of several | Builds the first `bin` target, or the named one, and installs it under `$HOME/.elisapkg/bin` by default. The destination uses the package name. |
+| Install a local binary | `install --local`, or `install --local --bin app` for one of several | Builds the first `bin` target, or the named one, and installs it under `$HOME/.elisapkg/bin` by default. The destination uses the package name. `install --path PATH` installs the project at PATH. Installing again replaces the earlier version. |
 | List installed binaries | `install --list` | Shows each installed program with its version and path. |
-| Remove that installation | `uninstall --local app` | Removes the binary only if it matches its installation receipt. |
+| Remove that installation | `uninstall app` | Removes the binary only if it matches its installation receipt. |
 | Use the Elisa agent | `agent install`, then `agent ARGS` | Installs a released Elisa agent core, or with `agent link PATH` uses a local checkout, and runs its `elisa-agent` command. See [the elisapkg home](docs/elisapkg-home.md#the-elisa-agent). |
 | Manage compilers | `toolchain link NAME PATH`, `toolchain list`, `toolchain default NAME` | Registers Elisa compiler checkouts and picks the one builds use, like `rustup`. See [toolchains](docs/toolchains.md). |
 | Diagnose the setup | `doctor` | Shows the elisapkg home and whether its installed programs are on `PATH`, which compiler builds select, which build sandbox this host provides, and how sources and signatures are verified. |
@@ -331,7 +331,7 @@ returns 128 plus the signal number, such as `139` for a segmentation fault.
 - **Sandbox unavailable:** Project builds run only inside the build sandbox: Seatbelt on macOS, Landlock on Linux, low integrity on Windows. On macOS, an installed `sandbox-exec` alone does not prove a profile can run. On Linux, `doctor` reports the Landlock version; a kernel without Landlock, or one booted without it in its `lsm=` list, cannot build projects. On Windows, a build stops if it cannot label its scratch directory or lower the compiler's integrity level.
 - **Windows signature checks fail:** Install OpenSSL under `C:\Program Files\OpenSSL`, or remove other users' write access to `C:\msys64`. See [compatibility](docs/compatibility.md#windows).
 - **Destination already holds a package:** `init` also refuses a directory when a directory above it is writable by other users. A group-writable directory is accepted when its group is your own private group, as under a `umask` of `0002`.
-- **Local install refused:** The installer never replaces an existing binary. To reinstall a package, run `elisapkg uninstall --local NAME` first. Otherwise use a private, trusted prefix; you can choose another absolute directory with `ELISAPKG_INSTALL_PREFIX`.
+- **Local install refused:** Installing replaces only a program elisapkg installed itself and that still matches its receipt. If another file is in the way, or the program was changed, delete that file first, or choose another private, trusted directory with `ELISAPKG_INSTALL_PREFIX`.
 - **Installed program not found:** `install` warns when the prefix's `bin` directory, `~/.elisapkg/bin` by default, is not on `PATH`. Add it to `PATH` in your shell's startup file.
 - **Files in the project changed during the build:** Every file in the project is a build input, so a build that writes its log inside the project, as in `elisapkg build > build.log`, changes its own inputs and is not published. Write logs outside the project.
 
