@@ -39,6 +39,8 @@ class Registry:
         # Versions by package, with what differs from an ordinary release.
         self.packages: dict[str, dict[str, dict[str, object]]] = {"alpha": {"1.0.0": {}}}
         self.extra: dict[str, dict[str, object]] = {}
+        # Release lists that a publisher made and signed, by package.
+        self.published: dict[str, bytes] = {}
 
     def copy(self) -> "Registry":
         return copy.deepcopy(self)
@@ -69,6 +71,8 @@ class Registry:
             targets = {target_path(package, release): target(package, release, changes) for release, changes in releases.items()}
             # One key signs every package here; the roles are still separate.
             path = self.write(folder, f"{number}.package-{package}.json", "alpha", signed("targets", number, targets=targets))
+            if package in self.published:
+                path.write_bytes(self.published[package])
             meta[f"package-{package}.json"] = described(path, number)
             roles.append({"name": f"package-{package}", "keyids": [signer.identifier for signer in self.signers["alpha"]], "threshold": 1, "terminating": True, "paths": [f"packages/{package}/*/*.tar"]})
         delegations = {"keys": {signer.identifier: signer.key for signer in self.signers["alpha"]}, "roles": roles}

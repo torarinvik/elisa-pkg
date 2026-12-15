@@ -32,6 +32,10 @@ No command uses any of this yet, and remote operations stay disabled.
 | Downloads over HTTPS | Missing |
 | Official conformance suite and independent security review | Missing |
 
+`scripts/tuf/roundtrip_regression.py` connects these pieces in one test: it
+publishes packages to a signed registry in a local folder, then finds, chooses
+and checks them as a client.
+
 ## Specification and interoperability
 
 - Implement
