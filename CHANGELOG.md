@@ -54,6 +54,7 @@ change behaviour.
 - A build without a compiler says how to set one up, and `doctor` shows only
   what depends on this computer.
 - `test --test NAME` lists the test targets when NAME is not one.
+- A failed test says which status its program exited with.
 - Installing a program again replaces the version elisapkg installed earlier.
   It used to require `uninstall` first. Other files are still never replaced.
 - `uninstall NAME` no longer needs `--local`.
@@ -69,6 +70,12 @@ change behaviour.
 
 - Editing `elisapkg.json` without changing dependencies no longer stops builds
   of a project with registry packages until you run `elisapkg resolve`.
+- A damaged `elisapkg.lock`, or one with merge conflicts, is an error. It used to
+  be replaced without a word, which could select other versions.
+- An `elisapkg.json` that cannot be read stops the command. It used to be
+  passed over, so a project in a parent directory could be used instead.
+- `add`, `remove` and `build` say which file they could not write in a
+  read-only project. They used to fail without a message.
 - `new` and `init` accept paths with `..`, such as `elisapkg new ../app`.
 - `install --local` accepts `--release` and `--profile`, which its help always
   listed.

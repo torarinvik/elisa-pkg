@@ -35,8 +35,8 @@ with tempfile.TemporaryDirectory(prefix='cli-review-', dir=ROOT / 'build') as di
         result = subprocess.run([BIN, *command], cwd=project,
                                 capture_output=True, timeout=120, check=False)
         assert result.returncode == 3 and lockfile.read_text() == '{"lock-version":99}\n', (command, result)
-        # Each refusal says what is wrong and how to update the lock.
-        assert b'error: elisapkg.lock' in result.stderr and b'run `elisapkg resolve`' in result.stderr, (command, result)
+        # Each refusal says what is wrong and what to do about the lock.
+        assert b'error: elisapkg.lock' in result.stderr and b'restore it from version control, or delete it' in result.stderr, (command, result)
         # A lock of an unknown version is not called out of date.
         assert b'is not a lockfile this version of elisapkg can read' in result.stderr, (command, result)
     lockfile.unlink()

@@ -61,8 +61,12 @@ module ProjectTransaction:
                 return -1 if state >= 0 or state != -21
             1 if Platform::is_directory(guard_path) == 1 else -1
 
-        def invalid_journal_file(size_result: i64) -> bool:
-            size_result < 0 and size_result != -2
+        # Whether looking up a journal file failed for another reason than its
+        # absence, which is reported.
+        def unreadable_journal_file(size_result: i64) -> bool can[Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            return false if size_result >= 0 or size_result == -2
+            report_recovery_error("error: cannot read the project's state in .elisapkg; check that the directory belongs to you and that you can read it\n")
+            true
 
         def transaction_cleanup() -> bool can[Global{Read,Write}]:
             can Global{Read,Write}:
@@ -127,13 +131,9 @@ module ProjectTransaction:
             can Global{Read,Write}:
                 # Preserve legacy guards before opening a lock file that would
                 # change how recovery classifies them.
-                return false if transaction_guard_state() != 0
-                region state_root_scope:
-                    state_root: mutable darray[u8] = []
-                    ByteText::append_text(&state_root, ".elisapkg")
-                    return false if not:
-                        ProjectFiles::make_directory(&state_root)
-                        transaction_lock_acquire()
+                return claim_refused() if transaction_guard_state() != 0
+                return false if not state_directory_ready()
+                return claim_refused() if not transaction_lock_acquire()
                 region journal_exists_scope:
                     journal_exists: bool =
                         Platform::package_file_size(phase_path) != -2 or
@@ -144,17 +144,19 @@ module ProjectTransaction:
                         Platform::package_file_size(staged_missing_lock_path) != -2
                     if journal_exists:
                         _ = transaction_lock_release()
-                        return false
+                        return claim_refused()
                 region guard_scope:
                     guard: mutable darray[u8] = []
                     ByteText::append_text(&guard, guard_path)
+                    # The lock is held and no guard exists, so nobody else is editing.
                     if Platform::make_directory(guard_path, 448.u16()) != 0:
                         _ = transaction_lock_release()
+                        report_recovery_error("error: could not write in .elisapkg; check that the directory is writable and that the disk is not full\n")
                         return false
                     if not live_files_match(original_manifest, expected_lock_state, expected_lock):
                         _ = transaction_abort_begin(guard)
-                        return false
-                if not ProjectFiles::write_c_string_file(original_manifest_path, original_manifest):
+                        return claim_refused()
+                if not written(original_manifest_path, original_manifest):
                     _ = transaction_cleanup()
                     return false
                 if not record_prepared_state():
@@ -186,12 +188,12 @@ module ProjectTransaction:
             if not live_file_matches(original_manifest_path, live_manifest_path):
                 report_recovery_error("error: manifest changed before transaction publication\n")
                 return false
-            return false if not ProjectFiles::write_c_string_file(staged_manifest_path, new_manifest)
+            return false if not written(staged_manifest_path, new_manifest)
             region state_scope:
                 state: mutable darray[u8] = []
                 ByteText::append_text(&state, manifest_pending)
-                return false if not ProjectFiles::write_c_string_file(phase_path, &state)
-            ProjectFiles::write_c_string_file(live_manifest_path, new_manifest)
+                return false if not written(phase_path, &state)
+            written(live_manifest_path, new_manifest)
 
         def publish_lock(new_lock: darray[u8]&) -> LockPublication can[Global.Read, Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Console.Write]:
             # Record the intended bytes before replacing the live lockfile so
@@ -214,7 +216,7 @@ module ProjectTransaction:
                 if not original_matches:
                     report_recovery_error("error: lockfile changed before transaction publication\n")
                     return LockPublication.JournalFailed
-            LockPublication.JournalFailed if not ProjectFiles::write_c_string_file(staged_lock_path, new_lock) else LockPublication.Published if ProjectFiles::write_c_string_file(live_lock_path, new_lock) else LockPublication.WriteFailed
+            LockPublication.JournalFailed if not written(staged_lock_path, new_lock) else LockPublication.Published if written(live_lock_path, new_lock) else LockPublication.WriteFailed
 
         def restore() -> bool can[Global{Read,Write}, Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Console.Write]:
             can Global{Read,Write}:
@@ -222,6 +224,26 @@ module ProjectTransaction:
                 restored: bool = restore_journal()
                 released: bool = transaction_lock_release()
                 restored and released
+
+        # Atomically replace the file at `path`, or say that it cannot be done.
+        def written(path: cstr, value: darray[u8]&) -> bool can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Console.Write]:
+            return true if ProjectFiles::write_c_string_file(path, value)
+            report_recovery_error("error: could not write ")
+            report_recovery_error(path)
+            report_recovery_error("; check that the project directory is writable and that the disk is not full\n")
+            false
+
+        # Create `.elisapkg`, which holds the journal, or say that it cannot
+        # be done.
+        def state_directory_ready() -> bool can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Console.Write]:
+            return true if ProjectFiles::make_directory(ByteText::with_text([], ".elisapkg"))
+            report_recovery_error("error: could not create .elisapkg; check that the project directory is writable\n")
+            false
+
+        # Refuse to begin a transaction. Always false.
+        def claim_refused() -> bool can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Console.Write]:
+            report_recovery_error("error: could not claim the package transaction; another edit may be active or the manifest or lockfile may have changed\n")
+            false
 
     private:
         def valid_replacement_document(document: darray[u8]&) -> bool can[Memory.Allocate, Abort.Panic]:
@@ -267,14 +289,14 @@ module ProjectTransaction:
                 lock_is_original: mutable bool = false
                 if not classify_live_lock(original_lock_present, original_lock, &lock_is_original):
                     false
-                elif not manifest_is_original and not ProjectFiles::write_c_string_file(live_manifest_path, &original_manifest):
+                elif not manifest_is_original and not written(live_manifest_path, &original_manifest):
                     false
-                elif not lock_is_original and not (ProjectFiles::write_c_string_file(live_lock_path, &original_lock) if original_lock_present else ProjectFiles::remove_c_string_file(live_lock_path)):
+                elif not lock_is_original and not (written(live_lock_path, &original_lock) if original_lock_present else ProjectFiles::remove_c_string_file(live_lock_path)):
                     false
                 else:
                     restored_state: mutable darray[u8] = []
                     ByteText::append_text(&restored_state, rolled_back)
-                    ProjectFiles::write_c_string_file(phase_path, &restored_state) and remove_transaction_files()
+                    written(phase_path, &restored_state) and remove_transaction_files()
 
         # The caller prepared its edit before taking the guard. Another
         # transaction may have committed in that interval, so compare the live
@@ -303,7 +325,7 @@ module ProjectTransaction:
                 original_lock: mutable darray[u8] = []
                 state: mutable darray[u8] = []
                 ByteText::append_text(&state, prepared_with_lock if lock_state >= 0 else prepared_without_lock)
-                (lock_state == -2 or (read_document(live_lock_path, &original_lock) and ProjectFiles::write_c_string_file(original_lock_path, &original_lock))) and ProjectFiles::write_c_string_file(phase_path, &state)
+                (lock_state == -2 or (read_document(live_lock_path, &original_lock) and written(original_lock_path, &original_lock))) and written(phase_path, &state)
 
         # Whether every backup and staged replacement file is absent.
         # Returns false when any of them is not a valid journal file.
@@ -315,7 +337,7 @@ module ProjectTransaction:
                     Platform::package_file_size(staged_manifest_path), Platform::package_file_size(staged_lock_path),
                     Platform::package_file_size(staged_missing_lock_path)]
                 for index in 0..<states.count:
-                    return false if invalid_journal_file(states[index])
+                    return false if unreadable_journal_file(states[index])
                     absent <- false if states[index] != -2
             true
 
@@ -394,13 +416,13 @@ module ProjectTransaction:
                 # needs an operator.
                 region unlocked_state_scope:
                     transaction_state: i64 = Platform::package_file_size(phase_path)
-                    return false if invalid_journal_file(transaction_state)
+                    return false if unreadable_journal_file(transaction_state)
                     guard_state: i64 = transaction_guard_state()
                     if guard_state < 0:
                         report_recovery_error("error: invalid project transaction guard at .elisapkg/transaction.guard; preserve it for recovery\n")
                         return false
                     lock_state: i64 = Platform::package_file_size(kernel_lock_path)
-                    return false if invalid_journal_file(lock_state)
+                    return false if unreadable_journal_file(lock_state)
                     staged_files_absent: mutable bool = false
                     return false if not read_staged_files_state(&staged_files_absent)
                     # Once the lock file exists, an editor may hold it just before
@@ -410,17 +432,14 @@ module ProjectTransaction:
                     elif guard_state == 1 and lock_state == -2:
                         report_recovery_error("error: this transaction guard predates automatic recovery; preserve its journal and guard for operator recovery\n")
                         return false
-                region state_root_scope:
-                    state_root: mutable darray[u8] = []
-                    ByteText::append_text(&state_root, ".elisapkg")
-                    return false if not ProjectFiles::make_directory(&state_root)
+                return false if not state_directory_ready()
                 if not transaction_lock_acquire():
                     report_recovery_error("error: could not acquire the project transaction lock; wait for any active edit to finish, then retry\n")
                     return false
                 # Read the journal and guard again now that the lock is held.
                 transaction_state: i64 = Platform::package_file_size(phase_path)
                 guard_state: i64 = transaction_guard_state()
-                if invalid_journal_file(transaction_state) or guard_state < 0:
+                if unreadable_journal_file(transaction_state) or guard_state < 0:
                     _ = transaction_lock_release()
                     false
                 elif transaction_state == -2:
@@ -456,7 +475,7 @@ module ProjectTransaction:
                 region state_scope:
                     state: mutable darray[u8] = []
                     ByteText::append_text(&state, committed)
-                    if not ProjectFiles::write_c_string_file(phase_path, &state):
+                    if not written(phase_path, &state):
                         _ = transaction_lock_release()
                         return false
                 transaction_cleanup()
