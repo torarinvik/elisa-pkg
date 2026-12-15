@@ -23,7 +23,8 @@ No command uses any of this yet, and remote operations stay disabled.
 | The releases listed in that file, with their dependencies | Built (`TufReleases`) |
 | Refusing revoked releases, and keeping yanked ones only when locked | Built (`TufCatalog`) |
 | Choosing releases for a whole project from one refresh | Built (`TufResolution`) |
-| Writing these releases to a lockfile, and dependencies in another registry | Missing |
+| Lockfile records for these releases | Built (`TufLock`) |
+| Commands that use them, and dependencies in another registry | Missing |
 | Downloads over HTTPS | Missing |
 | Official conformance suite and independent security review | Missing |
 

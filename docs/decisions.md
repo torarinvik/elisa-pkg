@@ -656,3 +656,22 @@ exclusively without waiting. Only the directories' own names are removed, below
 `.elisapkg/build`, and links are not followed. A failure to lock or remove is
 ignored, since a build does not depend on it. Fixture:
 `scripts/cli/interrupted_build_regression.py`.
+
+## D-025: what a lock records about a signed registry
+
+An earlier plan was to record the version of the signed file that lists each
+release, and who signed it. Both are left out.
+
+- **They say nothing about the release.** A package's signed file gets a new
+  version whenever the package publishes or withdraws anything. Recording it
+  would make every lock out of date although the locked releases are the same.
+- **They could not be trusted there.** A lock is an ordinary project file that
+  anyone with access to the project can change. Signatures, versions and rollback
+  are checked against the protected trust state, never against the lock.
+- **The release itself is pinned.** The archive's digest and the dependencies
+  are recorded. If the registry later gives the same version another archive or
+  other dependencies, `TufLock::changed_release` reports it.
+
+A lock is accepted only when its registry records are byte for byte what
+elisapkg writes for them, so an added member or other spacing is refused.
+Fixture: `scripts/tuf/lock_regression.py`.
