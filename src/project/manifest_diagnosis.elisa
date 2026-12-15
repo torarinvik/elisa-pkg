@@ -1,0 +1,118 @@
+# Say what is wrong with a manifest that `ProjectManifest::validate`
+# rejected. The checks follow the validator's order, so the first problem
+# named here is the one that made the manifest invalid. Used only to
+# explain a rejection; it never decides whether a manifest is valid.
+include "../json.elisa"
+include "../package/manifest.elisa"
+include "../package/package_identity.elisa"
+include "../package/targets.elisa"
+include "../platform.elisa"
+include "../text/bytes.elisa"
+include "./files.elisa"
+
+module ManifestDiagnosis:
+    public:
+        # The first problem in the manifest `raw` of the project at `root`,
+        # as a phrase such as "target `app` has entry `src/main.elisa`,
+        # which does not exist", or empty when none of these checks fails.
+        def first_problem(raw: darray[u8]&, root: darray[u8]&) -> darray[u8] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            if not Json::valid_document(raw):
+                ByteText::with_text([], "it is not valid JSON")
+            elif contains_null_byte(raw) or not Json::unique_object_keys(raw):
+                ByteText::with_text([], "an object in it lists the same key twice")
+            elif not Manifest::allowed_keys(raw):
+                ByteText::with_text([], "it has a key elisapkg does not know; docs/manifest.md lists the keys")
+            elif not schema_version_is_one(raw):
+                ByteText::with_text([], "`schema-version` must be 1")
+            else:
+                identity: darray[u8] = package_problem(raw)
+                if identity.count > 0.usize():
+                    identity
+                elif not Manifest::valid_optional_package_strings(raw):
+                    ByteText::with_text([], "a `package` field such as `description` or `license` is not a valid string")
+                elif not Manifest::valid_pattern_array(raw, "include") or not Manifest::valid_pattern_array(raw, "exclude"):
+                    ByteText::with_text([], "`include` and `exclude` must be lists of relative path patterns")
+                else:
+                    targets: darray[u8] = targets_problem(raw, root)
+                    targets if targets.count > 0.usize() else dependencies_problem(raw)
+
+    private:
+        def contains_null_byte(raw: darray[u8]&) -> bool:
+            for index in 0..<raw.count |found: bool = false| -> found:
+                found <- true if raw[index] == 0
+
+        def schema_version_is_one(raw: darray[u8]&) -> bool:
+            schema_version: mutable u64 = 0.u64()
+            object_start: usize = Json::root_start(raw)
+            Json::object_unsigned_value(raw, object_start, Json::root_object_end(raw, object_start), "schema-version", &schema_version) and schema_version == 1.u64()
+
+        def package_problem(raw: darray[u8]&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            object_start: usize = Json::root_start(raw)
+            package_start: mutable usize = 0.usize()
+            package_end: mutable usize = 0.usize()
+            name: mutable darray[u8] = []
+            version: mutable darray[u8] = []
+            if not Json::object_value_span(raw, object_start, Json::root_object_end(raw, object_start), "package", &package_start, &package_end):
+                ByteText::with_text([], "it has no `package` object with a `name` and a `version`")
+            elif not Json::object_string_value(raw, package_start, package_end, "name", &name) or not PackageIdentity::valid_name(name):
+                ByteText::with_text([], "`package.name` must be a package name: lowercase letters, digits and single hyphens, such as my-app")
+            elif not Json::object_string_value(raw, package_start, package_end, "version", &version) or not PackageIdentity::valid_version(version):
+                ByteText::with_text([], "`package.version` must be a version such as 0.1.0")
+            else:
+                []
+
+        # The first target that lacks a usable name, kind or entry file.
+        def targets_problem(raw: darray[u8]&, root: darray[u8]&) -> darray[u8] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            targets: ManifestTargets::TargetsArray = ManifestTargets::targets_array(raw)
+            if not ManifestTargets::valid_targets_array(raw, targets) or Json::skip_whitespace(raw, targets.start + 1.usize(), targets.finish) == targets.finish:
+                ByteText::with_text([], "`targets` must list at least one target, such as {\"name\": \"app\", \"kind\": \"bin\", \"entry\": \"src/main.elisa\"}")
+            else:
+                while cursor < targets.finish |cursor: usize = Json::skip_whitespace(raw, targets.start + 1.usize(), targets.finish), object_end: usize = 0.usize(), problem: darray[u8] = []| -> problem:
+                    object_end <- Json::object_end(raw, cursor) if raw[cursor] == 123 else cursor
+                    problem <- ByteText::with_text([], "each entry of `targets` must be an object") if object_end <= cursor or object_end >= targets.finish else target_problem(raw, root, cursor, object_end)
+                    break problem if problem.count > 0.usize()
+                    cursor <- Json::skip_whitespace(raw, object_end + 1.usize(), targets.finish)
+                    cursor <- Json::skip_whitespace(raw, cursor + 1.usize(), targets.finish) if cursor < targets.finish and raw[cursor] == 44 else cursor
+
+        def target_problem(raw: darray[u8]&, root: darray[u8]&, object_start: usize, object_end: usize) -> darray[u8] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            name: mutable darray[u8] = []
+            kind: mutable darray[u8] = []
+            entry: mutable darray[u8] = []
+            if not Json::object_string_value(raw, object_start, object_end, "name", &name) or not PackageIdentity::valid_name(name):
+                ByteText::with_text([], "a target has no valid `name`; target names follow the package name rules, such as app")
+            elif not Json::object_string_value(raw, object_start, object_end, "kind", &kind) or not ManifestTargets::valid_kind(kind):
+                quoted("target `", name, "` needs a `kind` of bin, lib or test")
+            elif not Json::object_string_value(raw, object_start, object_end, "entry", &entry):
+                quoted("target `", name, "` has no `entry` file, such as \"src/main.elisa\"")
+            elif not Manifest::is_safe_relative_entry(entry):
+                quoted_twice("target `", name, "` has entry `", entry, "`, which is not a relative path inside the project")
+            elif not entry_exists(root, entry):
+                quoted_twice("target `", name, "` has entry `", entry, "`, which does not exist or is not a regular file")
+            else:
+                []
+
+        def dependencies_problem(raw: darray[u8]&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            if not Manifest::valid_dependency_map(raw, "dependencies"):
+                ByteText::with_text([], "`dependencies` must map each package name to {\"path\": \"../lib\"} or {\"registry\": \"primary\", \"version\": \"^1.2.0\"}")
+            elif not Manifest::valid_dependency_map(raw, "dev-dependencies"):
+                ByteText::with_text([], "`dev-dependencies` must map each package name to {\"path\": \"../lib\"} or {\"registry\": \"primary\", \"version\": \"^1.2.0\"}")
+            elif not Manifest::dependency_maps_disjoint(raw):
+                ByteText::with_text([], "a package is listed in both `dependencies` and `dev-dependencies`")
+            else:
+                []
+
+        def entry_exists(root: darray[u8]&, entry: darray[u8]&) -> bool can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            terminated_path: darray[u8] = ProjectFiles::with_null_terminator(ProjectFiles::path_join_bytes(root, entry))
+            Platform::package_file_size((&terminated_path[0]).cast[cstr] can Unsafe.PointerCast) >= 0
+
+        def quoted(before: cstr, value: darray[u8]&, after: cstr) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            text: mutable darray[u8] = ByteText::with_text([], before)
+            ByteText::append(&text, value)
+            ByteText::append_text(&text, after)
+            text
+
+        def quoted_twice(before: cstr, first: darray[u8]&, between: cstr, second: darray[u8]&, after: cstr) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            text: mutable darray[u8] = quoted(before, first, between)
+            ByteText::append(&text, second)
+            ByteText::append_text(&text, after)
+            text

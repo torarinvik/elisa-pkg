@@ -20,6 +20,26 @@ with tempfile.TemporaryDirectory(prefix='cli-review-', dir=ROOT / 'build') as di
     project = work / 'project'
     conflict_init = subprocess.run([BIN, 'init', work / 'conflict', '--lib', '--bin'], capture_output=True, timeout=120, check=False)
     assert conflict_init.returncode == 2, conflict_init
+    # An invalid manifest is explained by its first problem.
+    broken = work / 'broken'
+    run([BIN, 'init', broken, '--name', 'broken'], stdout=subprocess.DEVNULL)
+    good_manifest = json.loads((broken / 'elisapkg.json').read_text())
+    for change, expected in (
+            (lambda m: m['targets'][0].update(entry='src/missing.elisa'),
+             'target `broken` has entry `src/missing.elisa`, which does not exist'),
+            (lambda m: m['targets'][0].update(kind='binary'), 'target `broken` needs a `kind` of bin, lib or test'),
+            (lambda m: m['package'].update(version='1.0'), '`package.version` must be a version such as 0.1.0'),
+            (lambda m: m.update(colour='red'), 'it has a key elisapkg does not know'),
+            (lambda m: m.update(targets=[]), '`targets` must list at least one target')):
+        manifest = json.loads(json.dumps(good_manifest))
+        change(manifest)
+        (broken / 'elisapkg.json').write_text(json.dumps(manifest))
+        result = subprocess.run([BIN, 'check'], cwd=broken, capture_output=True, text=True, timeout=120, check=False)
+        assert result.returncode != 0, result
+        assert 'error: elisapkg.json is not a valid manifest: ' + expected in result.stderr, (expected, result)
+    (broken / 'elisapkg.json').write_text('{"schema-version": 1,')
+    result = subprocess.run([BIN, 'check'], cwd=broken, capture_output=True, text=True, timeout=120, check=False)
+    assert 'is not a valid manifest: it is not valid JSON' in result.stderr, result
     # tree, why and outdated resolve a missing lock themselves, as build
     # does, but --locked still refuses to write one.
     unlocked = work / 'unlocked'
