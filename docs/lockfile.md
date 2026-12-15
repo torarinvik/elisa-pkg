@@ -1,6 +1,6 @@
 # `elisapkg.lock` schemas version 2, 3 and 4
 
-The lockfile records the exact resolution policy and selected package bytes. It is generated but intended to be committed. `--locked` and `--frozen` never edit it; a missing or byte-different lock is an error. Normal `resolve` writes the file only after validation succeeds. `fetch` validates the root manifest fingerprint first; for a lock with registry packages (v3 and v4) it then checks every exact record against freshly authenticated metadata before caching the archive.
+The lockfile records the exact resolution policy and selected package bytes. It is generated but intended to be committed. `--locked` and `--frozen` never edit it; a missing or byte-different lock is an error. Normal `resolve` writes the file only after validation succeeds. No command replaces a lock it cannot read, such as a damaged one or one with merge conflicts, because that would lose the versions it records: restore it from version control, or delete it to select versions again. `fetch` validates the root manifest fingerprint first; for a lock with registry packages (v3 and v4) it then checks every exact record against freshly authenticated metadata before caching the archive.
 
 Use `fetch --locked` without package arguments to select releases from
 `elisapkg.lock`. A named `fetch PACKAGE VERSION` selects a release independently

@@ -166,11 +166,6 @@ module ResolutionCommand:
                 CliOutput::write_error(explanation)
                 CliStatus::usage
 
-        def stale_lock() -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
-            can Global.Read:
-                CliOutput::write_error("error: elisapkg.lock is missing or does not match elisapkg.json; run `elisapkg resolve`\n")
-                CliStatus::resolution_failed
-
         def requirement_valid(requirement: darray[u8]&) -> bool can[Memory.Allocate, Abort.Panic]:
             parsed_requirement: mutable SemVer::Requirement = SemVer::Requirement{lower: Model::Version{major: 0, minor: 0, patch: 0, prerelease: false}, upper: Model::Version{major: 0, minor: 0, patch: 0, prerelease: false}, has_lower: false, has_upper: false, include_lower: false, include_upper: false}
             SemVer::parse_requirement(requirement, &parsed_requirement)
@@ -349,7 +344,7 @@ module ResolutionCommand:
         # permissions, corruption, or a hostile filesystem.
         def read_preferred_lock(lock_state: i64, out: mutable darray[u8]&) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             can Global.Read:
-                (CliStatus::success if ProjectFiles::read_project_document("elisapkg.lock", out) else CliStatus::resolution_failed) if lock_state >= 0 else CliStatus::success if lock_state == -2 else report_unreadable_lock()
+                (CliStatus::success if ProjectFiles::read_project_document("elisapkg.lock", out) else report_unreadable_lock()) if lock_state >= 0 else CliStatus::success if lock_state == -2 else report_unreadable_lock()
 
         def report_unreadable_lock() -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             can Global.Read:
@@ -383,7 +378,7 @@ module ResolutionCommand:
                 if lock_state == -2:
                     lock_refused(run.options, "elisapkg.lock does not exist", "write")
                 elif not Lockfile::readable(preferred_lock):
-                    lock_refused(run.options, "elisapkg.lock is not a lockfile this version of elisapkg can read", "replace")
+                    CliProblem::unusable_lock(preferred_lock)
                 elif LockValidation::matches_manifest(manifest.raw, preferred_lock, manifest.name, manifest.version, start):
                     report_resolved(reported, run)
                 else:
@@ -418,6 +413,9 @@ module ResolutionCommand:
 
         def resolve_new_lock(start: darray[u8]&, run: ResolveRun, manifest: ManifestDocument&, reported: ManifestDocument&, lock_state: i64, preferred_lock: darray[u8]&) -> CliStatus::ExitStatus can[Global{Read,Write}, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             can Global{Read,Write}:
+                # Replacing a lock that cannot be read would silently drop the
+                # versions it selected.
+                return CliProblem::unusable_lock(preferred_lock) if preferred_lock.count > 0.usize() and not Lockfile::readable(preferred_lock)
                 lock: darray[u8] = LockResolution::canonical_with_options(manifest.name, manifest.version, manifest.raw, start, run.options, preferred_lock)
                 if lock.count == 0.usize():
                     _ =
@@ -442,9 +440,7 @@ module ResolutionCommand:
         # lock, and commit. A failed publication restores the project.
         def publish_resolved_lock(lock: darray[u8]&, raw: darray[u8]&, lock_state: i64, preferred_lock: darray[u8]&, transaction_owned: bool) -> i64 can[Global{Read,Write}, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             can Global{Read,Write}:
-                if not transaction_owned and not ProjectTransaction::begin_with_lock(raw, lock_state, preferred_lock):
-                    CliOutput::write_error("error: could not claim the package transaction; another edit may be active or the manifest or lockfile may have changed\n")
-                    return CliStatus::security_failed
+                return CliStatus::security_failed if not transaction_owned and not ProjectTransaction::begin_with_lock(raw, lock_state, preferred_lock)
                 publication: ProjectTransaction::LockPublication =
                     owned_lock: mutable darray[u8] = lock.clone()
                     ProjectTransaction::publish_lock(&owned_lock)
