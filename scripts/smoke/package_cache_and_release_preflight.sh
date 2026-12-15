@@ -169,16 +169,12 @@ PY
     mkdir -p "$SOURCE_STATE_DIR"
     SOURCE_STATE_FILE="$SOURCE_STATE_DIR/fingerprinted-input.elisa"
     printf '%s\n' 'nested package source must be fingerprinted' > "$SOURCE_STATE_FILE"
-    "$BIN" resolve >/dev/null
+    SOURCE_DIGEST_BEFORE="$(source_digest)"
     printf '%s\n' '# input mutation probe' >> "$SOURCE_STATE_FILE"
-    if "$BIN" resolve --frozen >/dev/null 2>&1; then
-      echo "frozen resolution omitted nested source input under $SOURCE_STATE_DIR" >&2
+    if [[ "$(source_digest)" = "$SOURCE_DIGEST_BEFORE" ]]; then
+      echo "the source digest omitted nested source input under $SOURCE_STATE_DIR" >&2
       exit 1
-    else
-      test "$?" -eq 3
     fi
-    printf '%s\n' 'nested package source must be fingerprinted' > "$SOURCE_STATE_FILE"
-    "$BIN" resolve --frozen >/dev/null
   done
   rm -rf src/.elisapkg src/build src/target
   "$BIN" resolve >/dev/null

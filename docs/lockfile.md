@@ -17,7 +17,7 @@ The first local release emits:
 {
   "lock-version": 2,
   "resolver": "elisapkg-v2",
-  "package": {"name": "elisapkg", "version": "0.1.0", "manifest-digest": "sha256:<hex>", "source-digest": "sha256:<hex>"},
+  "package": {"name": "elisapkg", "version": "0.2.0", "manifest-digest": "sha256:<hex>"},
   "packages": []
 }
 ```
@@ -77,12 +77,15 @@ The active parent chain is tracked separately from the queue, so a cycle is a
 resolution error while a shared diamond dependency remains valid.
 
 The root package record and each local record carry `manifest-digest`, a SHA-256
-digest of the exact validated manifest bytes, and `source-digest`, a SHA-256
-digest of the complete sanitized source tree under that package root. The tree
+digest of the exact validated manifest bytes. Each local record also carries
+`source-digest`, a SHA-256 digest of the complete sanitized source tree under
+that package root. The root record has none: editing a project's own sources
+does not make its lock out of date, and build receipts record those sources
+instead. Locks written before 0.2.0 have a root `source-digest`. The tree
 fingerprint sorts logical relative paths and combines each path with its raw
 SHA-256 content digest; manifest and lock bytes have dedicated fields and are
 excluded from this fingerprint to avoid a self-reference. These fields detect
-root and dependency source drift in frozen resolution.
+changes to the root manifest and to dependency sources in frozen resolution.
 
 Local graph fingerprinting is bounded to 256 MiB of source file bytes across
 the root and all reachable path dependencies, with the existing 64 MiB per-file

@@ -38,6 +38,9 @@ change behaviour.
 
 ### Fixed
 
+- Editing your own sources no longer makes `elisapkg.lock` out of date, so
+  `--locked` and `--frozen` fail only when the manifest or a dependency
+  changed. Run `elisapkg resolve` once to update a lock from an older version.
 - Projects of one user can use different releases of the same registry
   package. The second project used to fail with "registry metadata rollback
   detected".
