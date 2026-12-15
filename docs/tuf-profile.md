@@ -25,6 +25,8 @@ No command uses any of this yet, and remote operations stay disabled.
 | Choosing releases for a whole project from one refresh | Built (`TufResolution`) |
 | Lockfile records for these releases | Built (`TufLock`) |
 | Checking a release's archive before it is used | Built (`TufArchives`) |
+| Preparing a package's next release list for signing | Built (`TufPublication`) |
+| Signing and uploading it | Missing |
 | Commands that use them, and dependencies in another registry | Missing |
 | Downloads over HTTPS | Missing |
 | Official conformance suite and independent security review | Missing |

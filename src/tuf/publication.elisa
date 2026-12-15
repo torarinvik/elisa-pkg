@@ -1,0 +1,174 @@
+# The next version of a package's release list, ready to be signed.
+#
+# Everything about a release is read from its archive, so the list cannot say
+# anything else than the package does. A list is handed out only when the
+# checks that clients make would accept it.
+include "../archive.elisa"
+include "../integrity.elisa"
+include "../json.elisa"
+include "../package/package_identity.elisa"
+include "../registry/release_metadata.elisa"
+include "../resolution/solver.elisa"
+include "../text/bytes.elisa"
+include "../tuf.elisa"
+include "./archives.elisa"
+include "./canonical_json.elisa"
+include "./catalog.elisa"
+include "./header.elisa"
+include "./members.elisa"
+include "./releases.elisa"
+include "./timestamp.elisa"
+
+module TufPublication:
+    public:
+        const enum Code of u8:
+            Ok
+            # The archive, or the manifest inside, is not a package's.
+            MalformedArchive
+            # Others could not get a dependency that is not in a registry.
+            NotPublishable
+            # The manifest does not say which compilers the package needs.
+            MissingCompilerRequirement
+            # The list so far is not one of this package and registry.
+            OtherPackage
+            AlreadyPublished
+            UnknownVersion
+            # A revoked release stays revoked.
+            AlreadyRevoked
+            # The new list would be refused, for example as too large.
+            Refused
+
+        # Add the release in `archive` to `current`, the package's checked file,
+        # or to nothing for its first release. `expires` is in Unix seconds.
+        def with_release(current: darray[u8]&, registry: darray[u8]&, archive: darray[u8]&, expires: u64, signed: mutable darray[u8]&) -> Code can[Memory.Allocate, Abort.Panic]:
+            signed.resize(0)
+            manifest: darray[u8] = manifest_of(archive)
+            return Code.MalformedArchive if manifest.count == 0.usize()
+            package: darray[u8] = package_field(manifest, "name")
+            version: darray[u8] = package_field(manifest, "version")
+            if package_field(manifest, "elisa").count == 0.usize():
+                Code.MissingCompilerRequirement
+            elif current.count > 0.usize() and TufReleases::problem(current, package, registry) != Tuf::ValidationCode.WellFormed:
+                Code.OtherPackage
+            elif current.count > 0.usize() and TufCatalog::status(current, version, registry) != TufCatalog::Status.Unlisted:
+                Code.AlreadyPublished
+            else:
+                target: darray[u8] = new_target(manifest, package, version, registry, archive)
+                Code.NotPublishable if target.count == 0.usize() else finished(with_target(listed_targets(current), target), current, package, registry, expires, signed)
+
+        # Change the status of one release in `current`, a package's checked file.
+        def with_status(current: darray[u8]&, package: darray[u8]&, registry: darray[u8]&, version: darray[u8]&, status: TufCatalog::Status, expires: u64, signed: mutable darray[u8]&) -> Code can[Memory.Allocate, Abort.Panic]:
+            requires status == TufCatalog::Status.Published or status == TufCatalog::Status.Yanked or status == TufCatalog::Status.Revoked
+            signed.resize(0)
+            return Code.OtherPackage if TufReleases::problem(current, package, registry) != Tuf::ValidationCode.WellFormed
+            before: TufCatalog::Status = TufCatalog::status(current, version, registry)
+            if before == TufCatalog::Status.Unlisted:
+                Code.UnknownVersion
+            elif before == TufCatalog::Status.Revoked and status != TufCatalog::Status.Revoked:
+                Code.AlreadyRevoked
+            else:
+                finished(targets_with_status(current, version, status), current, package, registry, expires, signed)
+
+    private:
+        const specification_version: cstr = "1.0.31"
+
+        # The manifest in an archive that clients would accept, or nothing.
+        def manifest_of(archive: darray[u8]&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            manifest: mutable darray[u8] = []
+            found: bool = Archive::read_ustar_entry(archive, ByteText::with_text([], "elisapkg.json"), &manifest)
+            manifest if found and Json::valid_document(manifest) and Json::unique_object_keys(manifest) else []
+
+        def package_field(manifest: darray[u8]&, field: cstr) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            TufMembers::text(manifest, TufMembers::start_of(manifest, Json::root_start(manifest), "package", 123), field)
+
+        # `"PATH":{...}` for a release, or nothing when it cannot be published.
+        def new_target(manifest: darray[u8]&, package: darray[u8]&, version: darray[u8]&, registry: darray[u8]&, archive: darray[u8]&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            location: TufCatalog::Archive = location_of(package, version, archive)
+            details: darray[u8] =
+                dependencies: mutable darray[Solver::Constraint] = []
+                return [] if not ReleaseMetadata::dependencies(manifest, &dependencies) or TufArchives::problem(package, version, dependencies, location, archive) != TufArchives::Code.Ok
+                release_details(registry, package, version, package_field(manifest, "elisa"), dependencies)
+            target_text(location, details)
+
+        def target_text(location: TufCatalog::Archive&, details: darray[u8]&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            out: mutable darray[u8] = with_string([], location.path)
+            out <- ByteText::with_text(out, ":{\"custom\":{\"elisapkg\":")
+            out <- ByteText::with_bytes(out, details)
+            out <- with_string(ByteText::with_text(out, "},\"hashes\":{\"sha256\":"), location.digest)
+            out <- ByteText::with_decimal(ByteText::with_text(out, "},\"length\":"), location.length)
+            ByteText::with_text(out, "}")
+
+        def location_of(package: darray[u8]&, version: darray[u8]&, archive: darray[u8]&) -> TufCatalog::Archive can[Memory.Allocate, Abort.Panic]:
+            digest: mutable darray[u8] = []
+            hashed: bool = Integrity::sha256_hex(archive, &digest)
+            TufCatalog::Archive{path: release_path(package, version, digest), digest: digest, length: archive.count.u64() if hashed else 0.u64()}
+
+        def release_details(registry: darray[u8]&, package: darray[u8]&, version: darray[u8]&, elisa: darray[u8]&, dependencies: darray[Solver::Constraint]&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            out: mutable darray[u8] = ByteText::with_text([], "{\"archive-format\":\"ustar-v1\",\"schema-version\":1,\"status\":\"published\"")
+            out <- with_member(with_member(out, "registry", registry), "package", package)
+            out <- with_member(with_member(out, "version", version), "elisa", elisa)
+            out <- with_dependencies(ByteText::with_text(out, ",\"dependencies\":["), dependencies, registry)
+            ByteText::with_text(out, "]}")
+
+        def release_path(package: darray[u8]&, version: darray[u8]&, digest: darray[u8]&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            folder: darray[u8] = ByteText::with_text(ByteText::with_bytes(ByteText::with_text([], "packages/"), package), "/")
+            ByteText::with_text(ByteText::with_bytes(ByteText::with_text(ByteText::with_bytes(folder, version), "/"), digest), ".tar")
+
+        # A manifest names no registry of its own, so its dependencies come from
+        # the registry that the package is published to.
+        def with_dependencies(out: darray[u8], dependencies: darray[Solver::Constraint]&, registry: darray[u8]&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            for index in 0..<dependencies.count |text: darray[u8] = out| -> text:
+                opening: darray[u8] = with_string(ByteText::with_text(text, "{\"registry\":" if index == 0 else ",{\"registry\":"), registry)
+                text <- ByteText::with_text(with_member(with_member(opening, "package", dependencies[index].package), "requirement", dependencies[index].requirement), "}")
+
+        def with_member(out: darray[u8], name: cstr, value: darray[u8]&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            with_string(ByteText::with_text(ByteText::with_text(ByteText::with_text(out, ",\""), name), "\":"), value)
+
+        # The checks of a manifest allow no quotes, backslashes or control
+        # characters in any of these values, so none has to be escaped.
+        def with_string(out: darray[u8], value: darray[u8]&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            ByteText::with_text(ByteText::with_bytes(ByteText::with_text(out, "\""), value), "\"")
+
+        def targets_start(current: darray[u8]&) -> usize can[Memory.Allocate, Abort.Panic]:
+            TufMembers::start_of(current, TufHeader::signed_start(current), "targets", 123)
+
+        # What stands between the braces of the releases so far.
+        def listed_targets(current: darray[u8]&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            return [] if current.count == 0.usize()
+            canonical: darray[u8] = CanonicalJson::render(current, targets_start(current))
+            ByteText::with_range([], canonical, 1.usize(), canonical.count - 1.usize())
+
+        def with_target(targets: darray[u8], target: darray[u8]&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            ByteText::with_bytes(targets if targets.count == 0.usize() else ByteText::with_text(targets, ","), target)
+
+        def targets_with_status(current: darray[u8]&, version: darray[u8]&, status: TufCatalog::Status) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            entries: darray[Json::Entry] = Json::entries(current, targets_start(current))
+            for index in 0..<entries.count |targets: darray[u8] = []| -> targets:
+                targets <-
+                    details: usize = TufMembers::start_of(current, TufMembers::start_of(current, entries[index].value_start, "custom", 123), "elisapkg", 123)
+                    written: usize = TufMembers::start_of(current, details, "status", 34)
+                    changes: bool = ByteText::equal(TufMembers::text(current, details, "version"), version)
+                    with_target(targets, target_with_status(current, entries[index], written, status_name(status) if changes else TufMembers::text(current, details, "status")))
+
+        def target_with_status(current: darray[u8]&, entry: Json::Entry, written: usize, status: darray[u8]) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            before: darray[u8] = ByteText::with_range([], current, entry.name_start - 1.usize(), written)
+            ByteText::with_range(with_string(before, status), current, Json::value_end(current, written), entry.value_end)
+
+        def status_name(status: TufCatalog::Status) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            ByteText::with_text([], "yanked" if status == TufCatalog::Status.Yanked else "revoked" if status == TufCatalog::Status.Revoked else "published")
+
+        # Put the list together in the form that is signed, and check it.
+        def finished(targets: darray[u8], current: darray[u8]&, package: darray[u8]&, registry: darray[u8]&, expires: u64, signed: mutable darray[u8]&) -> Code can[Memory.Allocate, Abort.Panic]:
+            signed <-
+                unsigned: darray[u8] = unsigned_list(targets, 1.u64() if current.count == 0.usize() else TufHeader::version(current) + 1.u64(), expires)
+                return Code.Refused if Tuf::precheck_metadata_json(unsigned) != Tuf::ValidationCode.WellFormed or TufReleases::problem(unsigned, package, registry) != Tuf::ValidationCode.WellFormed
+                CanonicalJson::render(unsigned, TufHeader::signed_start(unsigned))
+            Code.Ok
+
+        def unsigned_list(targets: darray[u8]&, version: u64, expires: u64) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            out: mutable darray[u8] = ByteText::with_text([], "{\"signatures\":[],\"signed\":{\"_type\":\"targets\",\"spec_version\":\"")
+            out <- ByteText::with_text(ByteText::with_text(out, specification_version), "\"")
+            out <- with_member(out, "expires", TufTimestamp::text(expires))
+            out <- ByteText::with_decimal(ByteText::with_text(out, ",\"version\":"), version)
+            out <- ByteText::with_bytes(ByteText::with_text(out, ",\"targets\":{"), targets)
+            ByteText::with_text(out, "}}}")
