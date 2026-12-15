@@ -290,7 +290,7 @@ Run project commands from anywhere inside the project; elisapkg finds `elisapkg.
 | Find newer releases | `outdated` | Lists locked registry packages whose signed index has a newer stable release that is not yanked. It changes nothing. `update NAME` moves to the newest release your version requirement allows; for a newer one, change the requirement in `elisapkg.json` first. |
 | Check a committed lockfile | `resolve --frozen` | Verifies the lockfile without rewriting it. |
 | Verify locked dependencies | `fetch --locked` | Checks local sources and verifies signed releases from the configured file-backed registry. Use `fetch --offline` to check cached registry releases. Builds use only fetched releases and never contact the registry. |
-| Inspect normalized metadata | `metadata` | Prints machine-readable package metadata as JSON. |
+| Describe the project to a tool | `metadata` | Prints the project's folder, package fields, targets and dependencies as one line of JSON. |
 | Build everything | `build`, or `build --all-targets` to include tests | Builds every `bin` and `lib` target in manifest order, stopping at the first failure. Name one target with `--bin`, `--lib` or `--test`. |
 | Check without building | `check`, or `check --all-targets` to include tests | Type-checks and verifies the same targets `build` would compile, in the build sandbox. It writes no artifact. |
 | Build and run a program | `run`, or `run --bin app -- ARGS` | Builds the default binary target, then runs it in the directory you ran `elisapkg` from, passing the arguments after `--`. The command exits with the program's status. |

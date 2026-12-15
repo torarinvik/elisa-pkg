@@ -23,6 +23,8 @@ change behaviour.
   each target's result.
 - `doctor` shows the elisapkg home and whether installed programs are on
   `PATH`.
+- `metadata` also prints the project's folder, package fields, targets and
+  dependencies.
 - Commands known from Cargo and pip, such as `list` and `freeze`, say what to
   run instead.
 
@@ -39,6 +41,7 @@ change behaviour.
 - `--json` is accepted only by commands that print JSON.
 - `check` checks every `bin` and `lib` target, as `build` compiles them, instead
   of only the default one. `check --all-targets` adds the tests.
+- `package.description` can contain any text, including quotes and backslashes.
 - When a local dependency cannot be used, the error names the package or file
   and says why: the folder moved, the manifest is missing or invalid, the
   package has another name, or packages depend on each other in a circle.

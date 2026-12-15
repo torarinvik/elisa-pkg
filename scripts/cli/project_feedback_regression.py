@@ -5,6 +5,7 @@ holds no package, `add` and `update` report what changed, `tree`, `why`
 and `outdated` resolve a missing lock, and `clean` says whether it
 removed anything."""
 import json
+import os
 import subprocess
 import tempfile
 from pathlib import Path
@@ -51,6 +52,27 @@ def check_manifest_problems(work):
     for command in (['check-manifest'], ['build'], ['tree'], ['why', 'x'], ['outdated'], ['run'], ['test'], ['fetch'], ['cache', 'verify'], ['package'], ['package', '--list'], ['publish', '--dry-run']):
         result = subprocess.run([BIN, *command], cwd=broken, capture_output=True, text=True, timeout=120, check=False)
         assert result.returncode == 2 and 'is not a valid manifest: it is not valid JSON' in result.stderr, (command, result)
+
+
+def check_metadata(work):
+    """`metadata` prints the manifest's sections unchanged, and the folder."""
+    # Windows file names hold neither quotes nor backslashes.
+    project = work / ('meta data' if os.name == 'nt' else 'meta "data" \\ x')
+    (project / 'src').mkdir(parents=True)
+    (project / 'src' / 'main.elisa').write_text('')
+    manifest = {'schema-version': 1,
+                'package': {'name': 'meta', 'version': '1.2.3', 'description': 'two  spaces, a \\ and "quotes: {[" é'},
+                'targets': [{'name': 'meta', 'kind': 'bin', 'entry': 'src/main.elisa'}]}
+    expected = {'root': os.path.realpath(project), 'dependencies': {}, 'dev-dependencies': {}, **manifest}
+    for indent in (None, 4):
+        (project / 'elisapkg.json').write_text(json.dumps(manifest, indent=indent, ensure_ascii=False), encoding='utf-8')
+        result = subprocess.run([BIN, 'metadata'], cwd=project / 'src', capture_output=True, encoding='utf-8', timeout=120, check=False)
+        assert result.returncode == 0 and result.stdout.count('\n') == 1, result
+        assert json.loads(result.stdout) == expected, (result.stdout, expected)
+    manifest['dependencies'] = expected['dependencies'] = {'near': {'path': '../near'}}
+    (project / 'elisapkg.json').write_text(json.dumps(manifest), encoding='utf-8')
+    result = subprocess.run([BIN, 'metadata'], cwd=project, capture_output=True, encoding='utf-8', timeout=120, check=False)
+    assert json.loads(result.stdout) == expected, (result, expected)
 
 
 def check_dependency_changes(work):
@@ -176,6 +198,7 @@ def main():
         work = Path(directory)
         check_manifest_problems(work)
         check_dependency_changes(work)
+        check_metadata(work)
         check_removal_report(work)
         check_unusable_dependency_paths(work)
         check_lock_and_clean(work)

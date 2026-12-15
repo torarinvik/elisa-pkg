@@ -1,0 +1,77 @@
+# `elisapkg metadata`: print the project's manifest as one line of JSON, for
+# editors and scripts. Like `cargo metadata` it always prints JSON, so
+# `--json` is accepted and changes nothing.
+include "../../json.elisa"
+include "../../platform.elisa"
+include "../../project/files.elisa"
+include "../../project/manifest.elisa"
+include "../../text/bytes.elisa"
+include "../messages/problems.elisa"
+include "../output.elisa"
+include "../project_context.elisa"
+include "../status.elisa"
+
+module MetadataCommand:
+    public:
+        # Print the `package`, `targets` and dependency sections of the project
+        # in the current directory, and the directory itself as `root`.
+        def run() -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global.Read:
+                return CliProblem::missing_manifest() if not ProjectContext::manifest_exists()
+                raw: mutable darray[u8] = []
+                valid: bool =
+                    name: mutable darray[u8] = []
+                    version: mutable darray[u8] = []
+                    ProjectFiles::read_project_document("elisapkg.json", &raw) and ProjectManifest::validate(raw, &name, &version)
+                root: mutable darray[u8] = []
+                if not valid:
+                    CliProblem::invalid_manifest()
+                elif not ProjectFiles::canonical_existing_path(ByteText::with_text([], "."), &root):
+                    CliOutput::write_error("error: the project directory cannot be read\n")
+                    CliStatus::operation_failed
+                else:
+                    CliOutput::write_ok("{\"schema-version\":1,\"root\":")
+                    CliOutput::write_bytes(1, json_string(root))
+                    write_section(raw, "package", "{}")
+                    write_section(raw, "targets", "[]")
+                    write_section(raw, "dependencies", "{}")
+                    write_section(raw, "dev-dependencies", "{}")
+                    CliOutput::write_ok("}\n")
+                    CliStatus::success
+
+    private:
+        # Write `,"KEY":` and the value of `key`, or `otherwise` when the
+        # manifest leaves that section out. The manifest is valid, so its
+        # sections are complete JSON values.
+        def write_section(raw: darray[u8]&, key: cstr, otherwise: cstr) -> void can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global.Read:
+                CliOutput::write_ok(",\"")
+                CliOutput::write_ok(key)
+                CliOutput::write_ok("\":")
+                _ =
+                    start: usize = Json::root_value_offset(raw, key)
+                    finish: usize = raw.count if start >= raw.count else Json::array_end(raw, start) if raw[start] == 91 else Json::object_end(raw, start)
+                    CliOutput::write_bytes(1, ByteText::with_text([], otherwise) if finish >= raw.count else compact(raw, start, finish + 1.usize()))
+
+        # The JSON text in `start..<finish` without whitespace between tokens.
+        def compact(raw: darray[u8]&, start: usize, finish: usize) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            requires start <= finish and finish <= raw.count
+            for index in start..<finish |text: mutable darray[u8] = [], quoted: bool = false, escaped: bool = false| -> text:
+                text <- text.push(raw[index]) if quoted or not Json::is_whitespace(raw[index])
+                quoted <- not quoted if raw[index] == 34 and not escaped
+                escaped <- quoted and raw[index] == 92 and not escaped
+
+        # `value` as a JSON string, with quotes, backslashes and control
+        # characters escaped.
+        def json_string(value: darray[u8]&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            escaped: darray[u8] =
+                digits: darray[u8] = ByteText::with_text([], "0123456789abcdef")
+                for index in 0..<value.count |text: mutable darray[u8] = [34]| -> text:
+                    if value[index] < 32:
+                        text <- ByteText::with_text(text, "\\u00")
+                        text <- text.push(digits[(value[index] / 16).usize()])
+                        text <- text.push(digits[(value[index] % 16).usize()])
+                    else:
+                        text <- text.push(92) if value[index] == 34 or value[index] == 92
+                        text <- text.push(value[index])
+            ByteText::with_text(escaped, "\"")
