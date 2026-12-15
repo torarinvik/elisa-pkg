@@ -1,0 +1,174 @@
+# The side of `elisapkg registry` for whoever runs a registry: prepare its next
+# snapshot and timestamp, add signatures to them, and store an update.
+#
+# As for publishers, elisapkg never sees a private key. Only `update` changes
+# the registry's folder, and only after checking the whole update.
+include "../../integrity.elisa"
+include "../../platform.elisa"
+include "../../project/files.elisa"
+include "../../registry/tuf/client.elisa"
+include "../../registry/tuf/store.elisa"
+include "../../registry/tuf/update.elisa"
+include "../../text/bytes.elisa"
+include "../../tuf.elisa"
+include "../../tuf/header.elisa"
+include "../../tuf/maintenance.elisa"
+include "../../tuf/members.elisa"
+include "../../tuf/refresh.elisa"
+include "../../tuf/signing.elisa"
+include "../../tuf/timestamp.elisa"
+include "../messages/publication_refusal.elisa"
+include "../messages/registry_refusal.elisa"
+include "../messages/signing_steps.elisa"
+include "../output.elisa"
+include "../status.elisa"
+include "./registry_publisher_command.elisa"
+
+module RegistryOperatorCommand:
+    public:
+        # `registry snapshot NAME FOLDER OUTPUT [LIST...]`: list the signed
+        # release lists in `paths`, or only renew the snapshot.
+        def snapshot(source: RegistryPublisherCommand::Source&, output: darray[u8]&, paths: darray[darray[u8]]&) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global.Read:
+                return PublicationRefusal::occupied(output) if ProjectFiles::path_occupied(output)
+                expires: mutable u64 = 0.u64()
+                signed: mutable darray[u8] = []
+                position: mutable usize = 0.usize()
+                problem: Tuf::ValidationCode = |expires, signed, position|
+                    lists: darray[darray[u8]] =
+                        offers: mutable darray[TufUpdate::Offer] = []
+                        if read_offers(paths, Tuf::maximum_metadata_file_bytes, &offers) is refused:
+                            return refused
+                        [offers[index].content.clone() for index in 0..<offers.count]
+                    now: mutable u64 = 0.u64()
+                    current: mutable TufRefresh::Files = TufRefresh::no_files()
+                    if inspected(source, &current, &now) is refused:
+                        return refused
+                    expires <- now + snapshot_lifetime_seconds
+                    TufMaintenance::next_snapshot(current, source.name, lists, now, expires, &signed, &position)
+                if problem == Tuf::ValidationCode.WellFormed:
+                    write_prepared(source, "prepared snapshot ", signed, expires, output)
+                elif position < paths.count:
+                    RegistryRefusal::file_problem(paths[position], problem)
+                else:
+                    RegistryRefusal::file_problem(output, problem)
+
+        # `registry timestamp NAME FOLDER OUTPUT [SNAPSHOT]`: name the signed
+        # snapshot at `path`, or the current one when `path` is empty.
+        def timestamp(source: RegistryPublisherCommand::Source&, output: darray[u8]&, path: darray[u8]&) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global.Read:
+                return PublicationRefusal::occupied(output) if ProjectFiles::path_occupied(output)
+                expires: mutable u64 = 0.u64()
+                signed: mutable darray[u8] = []
+                problem: Tuf::ValidationCode = |expires, signed|
+                    now: mutable u64 = 0.u64()
+                    current: mutable TufRefresh::Files = TufRefresh::no_files()
+                    if inspected(source, &current, &now) is refused:
+                        return refused
+                    named: mutable darray[u8] = current.snapshot.clone()
+                    return PublicationRefusal::unreadable_file(path) if path.count > 0.usize() and not Platform::read_bounded_file(path, Tuf::maximum_metadata_file_bytes, &named)
+                    expires <- now + timestamp_lifetime_seconds
+                    TufMaintenance::next_timestamp(current, named, now, expires, &signed)
+                if problem == Tuf::ValidationCode.WellFormed:
+                    write_prepared(source, "prepared timestamp ", signed, expires, output)
+                elif path.count > 0.usize():
+                    RegistryRefusal::file_problem(path, problem)
+                else:
+                    RegistryRefusal::file_problem(ByteText::with_text([], "snapshot.json"), problem)
+
+        # `registry sign NAME FOLDER FILE SIGNATURE OUTPUT`: add a signature to
+        # a snapshot or timestamp. The file itself says which of them it is.
+        def sign(source: RegistryPublisherCommand::Source&, path: darray[u8]&, signature_path: darray[u8]&, output: darray[u8]&) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global.Read:
+                return PublicationRefusal::occupied(output) if ProjectFiles::path_occupied(output)
+                result: mutable darray[u8] = []
+                added: TufSigning::Code = |result|
+                    metadata: darray[u8] =
+                        content: mutable darray[u8] = []
+                        return PublicationRefusal::unreadable_file(path) if not Platform::read_bounded_file(path, Tuf::maximum_metadata_file_bytes, &content)
+                        TufSigning::with_envelope(content)
+                    is_snapshot: bool = ByteText::equal_text(TufMaintenance::type_of(metadata), "snapshot")
+                    return PublicationRefusal::not_a_registry_file(path) if not is_snapshot and not ByteText::equal_text(TufMaintenance::type_of(metadata), "timestamp")
+                    signature: mutable darray[u8] = []
+                    return PublicationRefusal::unreadable_file(signature_path) if not Platform::read_bounded_file(signature_path, SigningSteps::maximum_signature_file_bytes, &signature)
+                    current: mutable TufRefresh::Files = TufRefresh::no_files()
+                    _ = |current|
+                        now: mutable u64 = 0.u64()
+                        if inspected(source, &current, &now) is refused:
+                            return refused
+                        now
+                    # An older one was prepared before someone else's update.
+                    return RegistryRefusal::file_problem(path, Tuf::ValidationCode.UnexpectedVersion) if TufHeader::version(metadata) != TufHeader::version(current.snapshot if is_snapshot else current.timestamp) + 1.u64()
+                    TufSigning::with_registry_signature(metadata, "snapshot" if is_snapshot else "timestamp", current.root, signature, &result)
+                return PublicationRefusal::signature_problem(signature_path, source.name, added) if added != TufSigning::Code.Complete and added != TufSigning::Code.MoreNeeded
+                if SigningSteps::written(output, result) is refused:
+                    return refused
+                report_signed(result, added == TufSigning::Code.Complete, output)
+
+        # `registry update NAME FOLDER FILE...`: store a signed timestamp with
+        # every other new file that it leads to.
+        def update(source: RegistryPublisherCommand::Source&, paths: darray[darray[u8]]&) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global.Read:
+                plan: mutable darray[TufUpdate::Stored] = []
+                outcome: TufUpdate::Outcome = |plan|
+                    offers: mutable darray[TufUpdate::Offer] = []
+                    if read_offers(paths, Integrity::maximum_input, &offers) is refused:
+                        return refused
+                    prepared: TufUpdate::Outcome = |plan|
+                        now: mutable u64 = 0.u64()
+                        current: mutable TufRefresh::Files = TufRefresh::no_files()
+                        if inspected(source, &current, &now) is refused:
+                            return refused
+                        TufUpdate::prepare(current, source.name, source.folder, offers, now, &plan)
+                    TufUpdate::store(source.folder, offers, plan) if prepared.code == TufUpdate::Code.Ok else prepared
+                report_stored(source, plan) if outcome.code == TufUpdate::Code.Ok else RegistryRefusal::update_problem(outcome)
+
+    private:
+        # A client can be kept from seeing an update until the timestamp that
+        # it has expires, so that time is short. The snapshot's only limits how
+        # long its key is needed in one stretch.
+        const timestamp_lifetime_seconds: u64 = 604800.u64()
+        const snapshot_lifetime_seconds: u64 = 7776000.u64()
+
+        def inspected(source: RegistryPublisherCommand::Source&, current: mutable TufRefresh::Files&, now: mutable u64&) -> CliStatus::ExitStatus? can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global.Read:
+                outcome: TufClient::Outcome = TufClient::inspect(source.name, source.folder, current, now)
+                null if outcome.code == TufClient::Code.Ok else RegistryRefusal::registry_problem(source.name, outcome)
+
+        def read_offers(paths: darray[darray[u8]]&, limit: usize, offers: mutable darray[TufUpdate::Offer]&) -> CliStatus::ExitStatus? can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global.Read:
+                for index in 0..<paths.count |offers|:
+                    content: mutable darray[u8] = []
+                    return PublicationRefusal::unreadable_file(paths[index]) if not Platform::read_bounded_file(paths[index], limit, &content)
+                    offers.push(TufUpdate::Offer{path: paths[index].clone(), content: content})
+                null
+
+        def write_prepared(source: RegistryPublisherCommand::Source&, opening: cstr, signed: darray[u8]&, expires: u64, output: darray[u8]&) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global.Read:
+                if SigningSteps::written(output, signed) is refused:
+                    return refused
+                SigningSteps::write_parts(opening, ByteText::with_decimal([], TufHeader::version(TufSigning::unsigned(signed))), ", valid until ")
+                SigningSteps::write_parts("", TufTimestamp::text(expires), "\n\n")
+                SigningSteps::explain(output, "the registry's Ed25519 key for it", source.name, source.folder, [])
+                CliStatus::success
+
+        def report_signed(metadata: darray[u8]&, complete: bool, output: darray[u8]&) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global.Read:
+                SigningSteps::write_parts("signed ", TufMaintenance::type_of(metadata), " ")
+                SigningSteps::write_parts("", ByteText::with_decimal([], TufHeader::version(metadata)), " in `")
+                SigningSteps::write_parts("", output, "`\n\n")
+                if not complete:
+                    CliOutput::write_ok("  it needs signatures by more keys; add the next one to that file\n")
+                elif ByteText::equal_text(TufMaintenance::type_of(metadata), "snapshot"):
+                    CliOutput::write_ok("  next, name it in a new timestamp with `elisapkg registry timestamp`\n")
+                else:
+                    CliOutput::write_ok("  next, store it and the other new files with `elisapkg registry update`\n")
+                CliStatus::success
+
+        def report_stored(source: RegistryPublisherCommand::Source&, plan: darray[TufUpdate::Stored]&) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global.Read:
+                SigningSteps::write_parts("updated registry ", source.name, " in `")
+                SigningSteps::write_parts("", source.folder, "`\n\n")
+                for index in 0..<plan.count:
+                    SigningSteps::write_parts("  ", plan[index].name, "\n")
+                CliStatus::success

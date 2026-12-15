@@ -303,6 +303,7 @@ Run project commands from anywhere inside the project; elisapkg finds `elisapkg.
 | Manage compilers | `toolchain link NAME PATH`, `toolchain list`, `toolchain default NAME` | Registers Elisa compiler checkouts and picks the one builds use, like `rustup`. See [toolchains](docs/toolchains.md). |
 | Check a signed registry | `registry trust NAME ROOT`, `registry check NAME FOLDER [PACKAGE...]` | Verifies a copy of a signed registry in a folder, with its packages. Nothing is downloaded, and other commands do not use signed registries yet. See [the TUF profile](docs/tuf-profile.md). |
 | Prepare a signed release | `registry release NAME FOLDER ARCHIVE OUTPUT`, then `registry sign` | Writes the exact bytes that a publisher signs, and adds the signature. `registry yank`, `unyank` and `revoke` change an earlier release. elisapkg never sees the private key and uploads nothing. See [the guide](docs/publishing-to-a-signed-registry.md). |
+| Run a signed registry | `registry snapshot`, `registry timestamp`, then `registry update` | Accepts signed releases into a registry in a folder, and renews its files before they expire. An update is checked as a whole before anything is stored. See [the guide](docs/running-a-signed-registry.md). |
 | Diagnose the setup | `doctor` | Shows the elisapkg home and whether its installed programs are on `PATH`, which compiler builds select, and which build sandbox this host provides. |
 | Check the verification cache | `cache verify`, or `cache gc --dry-run` | Checks the cached verification records, or lists the entries no lockfile uses anymore without removing them. |
 | Remove generated build outputs | `clean` | Removes known local build and package outputs and extracted registry releases, or says there is nothing to clean; the verified download cache is kept. |
@@ -360,6 +361,7 @@ The local registry fixture verifies detached Ed25519 signatures, expiry, cached 
 | [The elisapkg home](docs/elisapkg-home.md) | What elisapkg keeps in `~/.elisapkg`, its overrides, and moving from older releases |
 | [CI and regression checks](docs/ci.md) | Development checks and host requirements |
 | [Publishing to a signed registry](docs/publishing-to-a-signed-registry.md) | Adding and withdrawing releases, step by step |
+| [Running a signed registry](docs/running-a-signed-registry.md) | Accepting releases, and renewing the registry's files |
 | [TUF profile](docs/tuf-profile.md) | Requirements for future production registry support |
 
 Source lives in `src/`. Build and regression tooling lives in `scripts/`. With the toolchain configured, `make build` builds the CLI, `make lint` checks layout and Elisa semantics, and `make test` runs the regression suite on macOS or Linux. On Windows, `scripts/windows_smoke.sh` covers the platform layer from an MSYS2 clang shell.

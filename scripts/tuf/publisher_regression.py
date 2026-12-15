@@ -130,13 +130,13 @@ def check_refusals(publisher: Publisher) -> None:
     text.write_text("no archive")
     publisher.refused("a file that is no archive", 2, "is not a package archive", "release", text)
     publisher.refused("an archive that does not exist", 4, "cannot read `missing.tar`", "release", "missing.tar")
-    publisher.refused("a signature by another key", 5, "is not a signature of this list", "sign", "beta", prepared, publisher.signature(prepared, role="root"))
+    publisher.refused("a signature by another key", 5, "is not a signature of this file by a key of `beta`", "sign", "beta", prepared, publisher.signature(prepared, role="root"))
     publisher.refused("a signature that is none", 5, "64 raw Ed25519 bytes", "sign", "beta", prepared, text)
     publisher.refused("the list of another package", 5, "is not the next release list of `alpha`", "sign", "alpha", prepared, good)
     publisher.refused("a list that is none", 5, "is not the next release list of `beta`", "sign", "beta", text, good)
     changed = publisher.new_file()
     changed.write_bytes(prepared.read_bytes().replace(b'"length":', b'"length":1'))
-    publisher.refused("a list that was changed", 5, "is not a signature of this list", "sign", "beta", changed, good)
+    publisher.refused("a list that was changed", 5, "is not a signature of this file", "sign", "beta", changed, good)
 
     # An existing file is never replaced, and an older copy of a list is noticed.
     before = prepared.read_bytes()

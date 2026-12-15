@@ -47,9 +47,8 @@ If the package needs signatures by several keys, the command says so. Pass
 `signed.json` to the next person, who signs the same `to-sign.json` and runs
 `registry sign` with `signed.json` as the list and a new name for the output.
 
-Send the signed list and the archive to whoever runs the registry. They store
-both and sign the registry's new `snapshot.json` and `timestamp.json`, which
-elisapkg has no command for. You can then check a fresh copy as a client would:
+Send the signed list and the archive to whoever runs the registry. They add both
+as [their own guide](running-a-signed-registry.md) describes. You can then check a fresh copy as a client would:
 
     elisapkg registry check main ../registry PACKAGE
 

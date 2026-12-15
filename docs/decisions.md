@@ -701,3 +701,19 @@ hardware key, and for a package that several people have to sign for.
   own timestamp, which should expire much sooner.
 
 Fixture: `scripts/tuf/publisher_regression.py`.
+
+## D-027: how a registry in a folder is updated and renewed
+
+- **`registry update` takes every file of an update at once.** Storing them one
+  by one would be simpler, but a forgotten archive or list would then leave a
+  registry that clients refuse.
+- **Only the timestamp is ever replaced, and it is written last.** Nothing
+  refers to the other files until then.
+- **Expired timestamps and snapshots can still be renewed.** `TufClient::inspect`
+  checks everything that a client checks except the expiry of these two files.
+  An expired root or list of packages is refused, since a renewal would not help.
+- **A timestamp is valid for 7 days and a snapshot for 90.** Whoever can withhold
+  files from a client can hide an update until the timestamp expires. A day would
+  be safer, but is too short for someone who signs by hand.
+
+Fixture: `scripts/tuf/operator_regression.py`.

@@ -19,7 +19,7 @@ from registry_fixture import Registry
 
 PROBE = f'''include "{ROOT / "src/platform.elisa"}"
 include "{ROOT / "src/cli/output.elisa"}"
-include "{ROOT / "src/registry/tuf_client.elisa"}"
+include "{ROOT / "src/registry/tuf/client.elisa"}"
 
 def printed(number: u8) -> void can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
     can Global.Read:
@@ -54,8 +54,8 @@ def members(path: str, declaration: str) -> list[str]:
     return re.findall(r"^\s+(\w+)$", body, re.MULTILINE)
 
 
-STORE = members("src/registry/tuf_store.elisa", "Code")
-CLIENT = members("src/registry/tuf_client.elisa", "Code")
+STORE = members("src/registry/tuf/store.elisa", "Code")
+CLIENT = members("src/registry/tuf/client.elisa", "Code")
 REFUSALS = {index: name for name, index in CODES.items()}
 
 

@@ -15,7 +15,7 @@ from registry_fixture import Registry, digest_of, needs, target_path
 
 PROBE = f'''include "{ROOT / "src/platform.elisa"}"
 include "{ROOT / "src/cli/output.elisa"}"
-include "{ROOT / "src/registry/tuf_resolution.elisa"}"
+include "{ROOT / "src/registry/tuf/resolution.elisa"}"
 
 def printed(line: darray[u8]&) -> void can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
     can Global.Read:

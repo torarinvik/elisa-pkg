@@ -29,7 +29,8 @@ Remote operations stay disabled.
 | Preparing a package's next release list for signing | Built (`TufPublication`) |
 | Adding signatures that a publisher made with a tool of their own | Built (`TufSigning`) |
 | Preparing and signing release lists from the command line | Built (`elisapkg registry`, see [the guide](publishing-to-a-signed-registry.md)) |
-| Signing the registry's own snapshot and timestamp | Missing |
+| Preparing, signing and storing the registry's snapshot and timestamp | Built (`elisapkg registry`, see [the guide](running-a-signed-registry.md)) |
+| Creating a registry, adding packages to it and changing keys | Missing |
 | Uploading a signed list | Missing |
 | Trusting a registry, and checking a copy of one in a folder | Built (`elisapkg registry`) |
 | Resolving, fetching and publishing with a signed registry, and dependencies in another one | Missing |
@@ -39,7 +40,8 @@ Remote operations stay disabled.
 `scripts/tuf/roundtrip_regression.py` connects these pieces in one test: it
 publishes packages to a signed registry in a local folder, then finds, chooses
 and checks them as a client. `scripts/tuf/publisher_regression.py` does the same
-with the commands that a publisher runs.
+with the commands that a publisher runs, and
+`scripts/tuf/operator_regression.py` with those of whoever runs the registry.
 
 ## Specification and interoperability
 
@@ -206,7 +208,9 @@ change if they prove too small for a real registry.
 ## Freshness, persistence, and offline behavior
 
 - Each role's maximum expiry horizon and refresh schedule must be explicitly
-  bounded in the deployment profile. At refresh start, capture one fixed
+  bounded in the deployment profile. elisapkg writes timestamps that are valid
+  for 7 days, snapshots for 90 days and release lists for one year (D-026,
+  D-027). At refresh start, capture one fixed
   update time and use it for every expiry decision in that metadata chain. The
   client rejects expired active role metadata, including the final trusted
   root, and detects wall-clock rollback against persisted trusted observations.
