@@ -123,6 +123,12 @@ def check_help(work, home):
             (['test', '--bin', 'app'], 'unexpected argument `--bin` for `elisapkg test`')):
         result = elisapkg(arguments, work / 'app', home)
         assert result.returncode == 2 and f'error: {expected}\n' in result.stderr, (arguments, result)
+    # --json is refused where it would print text, and listed only there.
+    for command in ('build', 'clean', 'doctor'):
+        result = elisapkg([command, '--json'], work / 'app', home)
+        assert result.returncode == 2 and 'this command has no JSON output; --json works with' in result.stderr, (command, result)
+    completions = elisapkg(['completions', 'bash'], work, home).stdout
+    assert ' tree) flags="--help --json ' in completions and '--json' not in completions.split(' clean) ')[1].split(';;')[0], completions
     for flag in ('--version', '-V', 'version'):
         assert elisapkg([flag], work, home).stdout.startswith('elisapkg '), flag
 
