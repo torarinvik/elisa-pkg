@@ -22,6 +22,8 @@ change behaviour.
   `-vv` means `-v`.
 - `registry trust` and `registry check` verify a copy of a signed registry in a
   folder. Other commands do not use signed registries yet.
+- `registry release`, `yank`, `unyank`, `revoke` and `sign` prepare and sign a
+  package's next release list. elisapkg never sees the private key.
 - Cargo's short flags `-q`, `-v` and `-r`, and `--quiet`, `--verbose` and
   `--color` before the command.
 - `init` keeps an existing entry file.

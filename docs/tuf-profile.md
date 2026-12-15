@@ -6,7 +6,8 @@ registry support is implemented or ready to enable.
 
 ## What is built so far
 
-No command uses any of this yet, and remote operations stay disabled.
+Only `elisapkg registry` uses this, on a copy of a registry in a local folder.
+Remote operations stay disabled.
 
 | Part | State |
 | --- | --- |
@@ -27,6 +28,8 @@ No command uses any of this yet, and remote operations stay disabled.
 | Checking a release's archive before it is used | Built (`TufArchives`) |
 | Preparing a package's next release list for signing | Built (`TufPublication`) |
 | Adding signatures that a publisher made with a tool of their own | Built (`TufSigning`) |
+| Preparing and signing release lists from the command line | Built (`elisapkg registry`, see [the guide](publishing-to-a-signed-registry.md)) |
+| Signing the registry's own snapshot and timestamp | Missing |
 | Uploading a signed list | Missing |
 | Trusting a registry, and checking a copy of one in a folder | Built (`elisapkg registry`) |
 | Resolving, fetching and publishing with a signed registry, and dependencies in another one | Missing |
@@ -35,7 +38,8 @@ No command uses any of this yet, and remote operations stay disabled.
 
 `scripts/tuf/roundtrip_regression.py` connects these pieces in one test: it
 publishes packages to a signed registry in a local folder, then finds, chooses
-and checks them as a client.
+and checks them as a client. `scripts/tuf/publisher_regression.py` does the same
+with the commands that a publisher runs.
 
 ## Specification and interoperability
 
