@@ -182,7 +182,8 @@ def check_lock(client: Client, registry: Registry) -> None:
 
 
 def main() -> int:
-    with tempfile.TemporaryDirectory(prefix="elisapkg-tuf-store-") as raw:
+    # A trust folder below the shared /tmp is refused, so use the build folder.
+    with tempfile.TemporaryDirectory(prefix="elisapkg-tuf-store-", dir=ROOT / "build") as raw:
         work = Path(raw).resolve()
         probe = compile_probe(work, PROBE)
         for check in (check_enrolling, check_saving, check_roots, check_damage, check_lock):
