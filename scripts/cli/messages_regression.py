@@ -115,7 +115,7 @@ def check_help(work, home):
     # Commands known from other tools point to elisapkg's own.
     for familiar, advice in (('list', 'elisapkg install --list'), ('freeze', 'elisapkg resolve'),
                              ('rm', 'elisapkg remove NAME'), ('lint', 'elisapkg check'),
-                             ('yank', 'needs a network registry')):
+                             ('yank', 'elisapkg registry yank'), ('login', 'needs a network registry')):
         result = elisapkg([familiar], work, home)
         assert result.returncode == 2 and f'unknown command `{familiar}`' in result.stderr, result
         assert advice in result.stderr and 'did you mean' not in result.stderr, result
