@@ -1,0 +1,152 @@
+# Lockfiles whose registry packages come from a signed (TUF) registry.
+#
+# A record pins what a release is: its registry, version, archive and
+# dependencies. It leaves out the version of the signed file that lists the
+# release, since that changes whenever the package publishes anything else.
+# A lock is untrusted input. It can narrow a choice, and never adds trust.
+include "../integrity.elisa"
+include "../json.elisa"
+include "../package/model.elisa"
+include "../package/package_identity.elisa"
+include "../platform/path_order.elisa"
+include "../registry/tuf_resolution.elisa"
+include "../resolution/semver.elisa"
+include "../resolution/solver.elisa"
+include "../text/bytes.elisa"
+include "../tuf.elisa"
+include "../tuf/members.elisa"
+include "./lockfile.elisa"
+
+module TufLock:
+    public:
+        struct Record:
+            package: darray[u8]
+            version: darray[u8]
+            registry: darray[u8]
+            archive_size: u64
+            archive_digest: darray[u8]
+            dependencies: darray[Solver::Constraint]
+
+        def record(release: TufResolution::Release&, registry: darray[u8]&) -> Record can[Memory.Allocate, Abort.Panic]:
+            Record{package: release.package.clone(), version: release.version.clone(), registry: registry.clone(), archive_size: release.archive.length, archive_digest: release.archive.digest.clone(), dependencies: release.dependencies.clone()}
+
+        # The whole lock of the project whose manifest is `raw`. `records` are
+        # in package order, and `local_records` is the text of its local ones.
+        # Empty when the lock would be too large to read again.
+        def document(name: darray[u8]&, version: darray[u8]&, raw: darray[u8]&, records: darray[Record]&, local_records: darray[u8]&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            complete: darray[u8] =
+                header: darray[u8] = Lockfile::header(Lockfile::Format.Signed, name, version, raw)
+                return [] if header.count == 0.usize()
+                ByteText::with_text(Lockfile::with_local_section(ByteText::with_bytes(header, rendered(records)), local_records), "]\n}\n" if local_records.count == 0.usize() else "\n  ]\n}\n")
+            complete if complete.count <= Json::maximum_document_bytes else []
+
+        # The registry records of a lock, or null when they are not exactly as
+        # `document` writes them.
+        def records(lock: darray[u8]&) -> darray[Record]? can[Memory.Allocate, Abort.Panic]:
+            return null if not Json::valid_document(lock) or not Json::unique_object_keys(lock) or not Lockfile::version_is(lock, Lockfile::signed_version)
+            start: usize = Json::root_value_offset(lock, "packages")
+            return null if start >= lock.count or lock[start] != 91
+            found: darray[Record] =
+                entries: darray[Json::Entry] = Json::entries(lock, start)
+                return null if entries.count > Solver::maximum_candidates
+                [record_at(lock, entries[index].value_start) for index in 0..<entries.count]
+            expected: darray[u8] = ByteText::with_text(rendered(found), "\n  ],")
+            found if in_order(found) and start + 1.usize() + expected.count <= lock.count and ByteText::range_equals(lock, start + 1.usize(), start + 1.usize() + expected.count, expected) else null
+
+        # What the solver should prefer, to keep the locked releases.
+        def preferences(records: darray[Record]&) -> darray[Solver::Preference] can[Memory.Allocate, Abort.Panic]:
+            for index in 0..<records.count |preferred: mutable darray[Solver::Preference] = []| -> preferred:
+                preferred <- |preferred|
+                    version: mutable Model::Version = Model::Version{major: 0, minor: 0, patch: 0, prerelease: false}
+                    _ = SemVer::parse(records[index].version, &version)
+                    preferred.push(Solver::Preference{package: records[index].package.clone(), version: version})
+
+        # The first package whose locked release now is another archive, or has
+        # other dependencies, under the same version. A release never changes,
+        # so the registry or the lock has been tampered with.
+        def changed_release(locked: darray[Record]&, current: darray[Record]&) -> darray[u8]? can[Memory.Allocate, Abort.Panic]:
+            for index in 0..<current.count |changed: darray[u8]? = null| -> changed:
+                break current[index].package.clone() if differs_from_lock(locked, current[index])
+
+    private:
+        def rendered(records: darray[Record]&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            for index in 0..<records.count |out: darray[u8] = []| -> out:
+                out <- with_record(out if index == 0 else ByteText::with_text(out, ","), records[index])
+
+        def with_record(out: mutable darray[u8], record: Record&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            out <- ByteText::with_text(out, "\n    {\"name\":\"")
+            out <- ByteText::with_bytes(out, record.package)
+            out <- ByteText::with_text(out, "\",\"version\":\"")
+            out <- ByteText::with_bytes(out, record.version)
+            out <- ByteText::with_text(out, "\",\"source\":{\"type\":\"signed-registry\",\"registry\":\"")
+            out <- ByteText::with_bytes(out, record.registry)
+            out <- ByteText::with_text(out, "\"},\"archive-size\":")
+            out <- ByteText::with_decimal(out, record.archive_size)
+            out <- ByteText::with_text(out, ",\"archive-digest\":\"sha256:")
+            out <- ByteText::with_bytes(out, record.archive_digest)
+            out <- ByteText::with_text(out, "\",\"dependencies\":[")
+            ByteText::with_text(ByteText::with_bytes(out, rendered_dependencies(record.dependencies)), "]}")
+
+        # The order in signed metadata has no meaning, so write them by name.
+        def rendered_dependencies(dependencies: darray[Solver::Constraint]&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            order: darray[usize] = sorted_positions([dependencies[index].package.clone() for index in 0..<dependencies.count])
+            for position in 0..<order.count |out: mutable darray[u8] = []| -> out:
+                out <- ByteText::with_text(out, "{\"name\":\"" if position == 0 else ",{\"name\":\"")
+                out <- ByteText::with_bytes(out, dependencies[order[position]].package)
+                out <- ByteText::with_text(out, "\",\"requirement\":\"")
+                out <- ByteText::with_text(ByteText::with_bytes(out, spaced(dependencies[order[position]].requirement)), "\"}")
+
+        def sorted_positions(names: darray[darray[u8]]) -> darray[usize] can[Memory.Allocate, Abort.Panic]:
+            positions: mutable darray[usize] = [index.usize() for index in 0..<names.count]
+            CollectedPathOrder::sort_indices(&positions, names)
+            positions
+
+        # A requirement may hold tabs and line breaks between its parts, which
+        # mean the same as spaces and cannot stand in a JSON string.
+        def spaced(requirement: darray[u8]&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            [32.u8() if requirement[index] < 32 else requirement[index] for index in 0..<requirement.count]
+
+        # A member that is missing or invalid reads as empty or zero.
+        def record_at(lock: darray[u8]&, start: usize) -> Record can[Memory.Allocate, Abort.Panic]:
+            Record{package: TufMembers::text(lock, start, "name"), version: TufMembers::text(lock, start, "version"), registry: TufMembers::text(lock, TufMembers::start_of(lock, start, "source", 123), "registry"), archive_size: TufMembers::positive_number(lock, start, "archive-size"), archive_digest: digest_at(lock, start), dependencies: dependencies_at(lock, TufMembers::start_of(lock, start, "dependencies", 91))}
+
+        def digest_at(lock: darray[u8]&, start: usize) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            written: darray[u8] = TufMembers::text(lock, start, "archive-digest")
+            prefix: usize = ByteText::text_length("sha256:")
+            ByteText::with_range([], written, prefix, written.count) if written.count > prefix else []
+
+        def dependencies_at(lock: darray[u8]&, start: usize) -> darray[Solver::Constraint] can[Memory.Allocate, Abort.Panic]:
+            return [] if start == TufMembers::missing
+            entries: darray[Json::Entry] = Json::entries(lock, start)
+            [Solver::Constraint{package: TufMembers::text(lock, entries[index].value_start, "name"), requirement: TufMembers::text(lock, entries[index].value_start, "requirement")} for index in 0..<entries.count]
+
+        # Whether every record is valid and they are sorted by name, once each.
+        def in_order(records: darray[Record]&) -> bool can[Memory.Allocate, Abort.Panic]:
+            for index in 0..<records.count |valid: bool = true| -> valid:
+                break false if not is_valid(records[index]) or index > 0 and not ByteText::less(records[index - 1].package, records[index].package)
+
+        def is_valid(record: Record&) -> bool can[Memory.Allocate, Abort.Panic]:
+            return false if not:
+                PackageIdentity::valid_name(record.package)
+                is_stable_version(record.version)
+                Tuf::valid_registry_identity_bytes(record.registry)
+                record.archive_size > 0.u64()
+                record.archive_size <= Tuf::maximum_archive_bytes
+                Integrity::valid_sha256_hex(record.archive_digest)
+                record.dependencies.count <= Tuf::maximum_dependencies_per_release
+            for index in 0..<record.dependencies.count |valid: bool = true| -> valid:
+                break false if not is_valid_dependency(record.dependencies[index])
+
+        # Three numbers and nothing more, written without leading zeros.
+        def is_stable_version(written: darray[u8]&) -> bool can[Memory.Allocate, Abort.Panic]:
+            version: mutable Model::Version = Model::Version{major: 0, minor: 0, patch: 0, prerelease: false}
+            SemVer::parse(written, &version) and ByteText::equal(SemVer::text(version), written)
+
+        def is_valid_dependency(dependency: Solver::Constraint&) -> bool:
+            parsed: mutable SemVer::Requirement = SemVer::unbounded_requirement()
+            PackageIdentity::valid_name(dependency.package) and SemVer::parse_requirement(dependency.requirement, &parsed)
+
+        def differs_from_lock(locked: darray[Record]&, current: Record&) -> bool can[Memory.Allocate, Abort.Panic]:
+            for index in 0..<locked.count |different: bool = false| -> different:
+                if ByteText::equal(locked[index].package, current.package):
+                    break ByteText::equal(locked[index].version, current.version) and not ByteText::equal(with_record([], locked[index]), with_record([], current))

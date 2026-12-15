@@ -97,7 +97,13 @@ journal after a completed transaction. An existing guard blocks recovery, so a
 second process cannot restore the old pair during a live edit. A leftover guard
 after interruption remains fail-closed and requires explicit operator recovery.
 
-Registry entries will add the registry identity, exact version, immutable source descriptor, archive size and SHA-256 digest, authenticated metadata version, signer/delegation identity, and normalized dependency edges. Absolute paths, credentials, host-specific temporary locations, and mutable branch names do not belong in a published lockfile.
+Lock version 5 is prepared for signed registries, which no command uses yet, so
+every command still refuses such a lock as one it cannot read. Each record under
+`packages` names the registry, the exact version, the archive's size and
+SHA-256 digest, and the release's dependencies. `local-packages` is always
+present and may be empty. D-025 says what the records leave out and why.
+
+Absolute paths, credentials, host-specific temporary locations, and mutable branch names do not belong in a lockfile.
 
 Local path resolution walks reachable local dependencies transitively, starting from the root's `dependencies` and `dev-dependencies`; queued packages contribute only their own `dependencies`. Paths are normalized relative to the project root (`a/../b` is recorded as `b`), duplicate package names must resolve to the same path and version, and package records are sorted by canonical package name before serialization.
 The active parent chain is tracked separately from the queue, so a cycle is a
