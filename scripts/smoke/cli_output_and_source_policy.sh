@@ -43,16 +43,14 @@ mkdir -p "$TEST_TMP/.config/gcloud"
 (
   cd "$ANCESTOR_FIXTURE"
   "$BIN" resolve >/dev/null
-  cp src/main.elisa "$TEST_TMP/ancestor-project-main.good"
+  SOURCE_DIGEST_BEFORE="$(source_digest)"
   printf '%s\n' '# source identity must include this package file' >> src/main.elisa
-  if "$BIN" resolve --frozen >/dev/null 2>&1; then
-    echo "source under a credential-named ancestor was omitted from the lock digest" >&2
-    exit 1
-  else
-    test "$?" -eq 3
-  fi
-  cp "$TEST_TMP/ancestor-project-main.good" src/main.elisa
+  # Editing the project's own sources leaves its lock current.
   "$BIN" resolve --frozen >/dev/null
+  if [[ "$(source_digest)" = "$SOURCE_DIGEST_BEFORE" ]]; then
+    echo "source under a credential-named ancestor was omitted from the source digest" >&2
+    exit 1
+  fi
 )
 
 # If the package root itself is a credential-store directory, its children

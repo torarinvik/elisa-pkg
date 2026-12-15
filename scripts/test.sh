@@ -10,6 +10,11 @@ ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 # A file's permission bits in octal. GNU stat takes -c; BSD and macOS stat
 # take -f, which GNU stat accepts too but reads as a filesystem query.
 file_mode() { stat -c '%a' "$1" 2>/dev/null || stat -f '%Lp' "$1"; }
+# The digest of every source file of the project in the current directory.
+source_digest() {
+  "$BIN" publish --dry-run --json 2>/dev/null |
+    python3 -c 'import json, sys; print(json.load(sys.stdin)["source-tree-digest"])'
+}
 python3 "$ROOT/scripts/check_source_layout.py"
 "$ROOT/scripts/build.sh"
 BIN="$ROOT/build/elisapkg"

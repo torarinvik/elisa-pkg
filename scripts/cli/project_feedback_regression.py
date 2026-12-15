@@ -68,6 +68,17 @@ def check_dependency_changes(work):
     library_manifest.write_text(library_manifest.read_text().replace('"0.1.0"', '"0.2.0"'))
     updated = subprocess.run([BIN, 'update'], cwd=readd, capture_output=True, text=True, timeout=120, check=True)
     assert updated.stdout == 'updated readd-lib 0.1.0 -> 0.2.0\n', updated
+    # Editing or adding the project's own sources keeps its lock current; a
+    # changed dependency does not.
+    (readd / 'NOTES.txt').write_text('a new file\n')
+    with (readd / 'src/main.elisa').open('a') as source:
+        source.write('# edited\n')
+    for mode in ('--locked', '--frozen'):
+        run([BIN, 'resolve', mode], cwd=readd, stdout=subprocess.DEVNULL)
+    with (work / 'readd-lib/src/lib.elisa').open('a') as source:
+        source.write('# edited\n')
+    changed = subprocess.run([BIN, 'resolve', '--locked'], cwd=readd, capture_output=True, text=True, timeout=120, check=False)
+    assert changed.returncode == 3 and 'no longer matches' in changed.stderr, changed
 
 
 def check_removal_report(work):
