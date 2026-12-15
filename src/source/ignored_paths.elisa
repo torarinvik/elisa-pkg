@@ -1,0 +1,68 @@
+# The files and folders that a package's `ignore` list leaves out of its
+# source tree. Nothing in them is read, fingerprinted, copied or packaged.
+include "../json.elisa"
+include "../platform.elisa"
+include "../platform/snapshot_paths.elisa"
+include "../project/files.elisa"
+include "../text/bytes.elisa"
+
+module IgnoredPaths:
+    public:
+        const maximum_paths: usize = 256.usize()
+
+        # Read the `ignore` list of the manifest `raw` into `out`: paths below
+        # the package root, each followed by NUL. A missing list is empty.
+        # Returns false when the list is malformed.
+        def read_list(raw: darray[u8]&, out: mutable darray[u8]&) -> bool can[Memory.Allocate, Abort.Panic]:
+            out.resize(0)
+            start: usize = Json::root_value_offset(raw, "ignore")
+            return true if start >= raw.count
+            return false if raw[start] != 91
+            finish: usize = Json::array_end(raw, start)
+            finish > start and finish < raw.count and read_between(raw, start + 1.usize(), finish, out)
+
+        # The list of the package at `root`. It is empty when the manifest
+        # cannot be read or is malformed, which its own checks report.
+        def below(root: darray[u8]&) -> darray[u8] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            usable, paths =
+                raw: mutable darray[u8] = []
+                listed: mutable darray[u8] = []
+                (Platform::read_bounded_file(ProjectFiles::path_join(root, "elisapkg.json"), Json::maximum_document_bytes, &raw) and read_list(raw, &listed), listed)
+            paths if usable else []
+
+        # Whether `path` or a folder it is in is one of the paths `ignored`.
+        def covers(ignored: darray[u8]&, path: darray[u8]&) -> bool can[Memory.Allocate, Abort.Panic]:
+            for index in 1..=path.count |covered: bool = false| -> covered:
+                if index == path.count or path[index] == 47:
+                    covered <-
+                        parent: darray[u8] = ByteText::with_range([], path, 0.usize(), index)
+                        covered or ByteText::contains_null_terminator_field(ignored, parent)
+
+    private:
+        # Read the strings between the brackets of the list.
+        def read_between(raw: darray[u8]&, start: usize, finish: usize, out: mutable darray[u8]&) -> bool can[Memory.Allocate, Abort.Panic]:
+            requires start <= finish and finish < raw.count
+            while true |out, cursor: usize = Json::skip_whitespace(raw, start, finish), count: usize = 0.usize()|:
+                return true if cursor == finish
+                return false if count >= maximum_paths or raw[cursor] != 34
+                count <- count + 1.usize()
+                cursor <- |out|
+                    path_end: usize = while end < finish and raw[end] != 34 |end: usize = cursor + 1.usize()| -> end:
+                        end <- end + 1.usize()
+                    return false if path_end >= finish
+                    _ =
+                        path: darray[u8] = ByteText::with_range([], raw, cursor + 1.usize(), path_end)
+                        return false if not valid_path(path)
+                        ByteText::append_terminated(out, path)
+                    Json::skip_whitespace(raw, path_end + 1.usize(), finish)
+                return true if cursor == finish
+                return false if raw[cursor] != 44
+                cursor <- Json::skip_whitespace(raw, cursor + 1.usize(), finish)
+
+        # A path below the package root, without wildcards, which would
+        # silently match nothing, or escapes. A package needs its manifest
+        # and lock.
+        def valid_path(path: darray[u8]&) -> bool:
+            plain: bool = for index in 0..<path.count |plain_so_far: bool = true| -> plain_so_far:
+                break false if path[index] < 32 or path[index] == 127 or path[index] == 42 or path[index] == 92
+            plain and SnapshotPaths::relative_path_safe(path) and not SnapshotPaths::root_control_file(path)
