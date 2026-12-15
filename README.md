@@ -301,6 +301,7 @@ Run project commands from anywhere inside the project; elisapkg finds `elisapkg.
 | Remove that installation | `uninstall app` | Removes the binary only if it matches its installation receipt. |
 | Use the Elisa agent | `agent install`, then `agent ARGS` | Installs a released Elisa agent core, or with `agent link PATH` uses a local checkout, and runs its `elisa-agent` command. See [the elisapkg home](docs/elisapkg-home.md#the-elisa-agent). |
 | Manage compilers | `toolchain link NAME PATH`, `toolchain list`, `toolchain default NAME` | Registers Elisa compiler checkouts and picks the one builds use, like `rustup`. See [toolchains](docs/toolchains.md). |
+| Check a signed registry | `registry trust NAME ROOT`, `registry check NAME FOLDER [PACKAGE...]` | Verifies a copy of a signed registry in a folder, with its packages. Nothing is downloaded, and other commands do not use signed registries yet. See [the TUF profile](docs/tuf-profile.md). |
 | Diagnose the setup | `doctor` | Shows the elisapkg home and whether its installed programs are on `PATH`, which compiler builds select, and which build sandbox this host provides. |
 | Check the verification cache | `cache verify`, or `cache gc --dry-run` | Checks the cached verification records, or lists the entries no lockfile uses anymore without removing them. |
 | Remove generated build outputs | `clean` | Removes known local build and package outputs and extracted registry releases, or says there is nothing to clean; the verified download cache is kept. |

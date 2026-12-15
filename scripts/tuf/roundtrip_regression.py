@@ -11,6 +11,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 
@@ -151,6 +152,48 @@ class World:
         assert (result.returncode, result.stdout.splitlines()) == (0, expected), f"{description}: exit {result.returncode}: {result.stdout}"
 
 
+class User:
+    """Someone at a terminal, who runs `elisapkg registry` beside the registry."""
+
+    def __init__(self, world: World) -> None:
+        self.world = world
+        trust = world.work / "terminal"
+        trust.mkdir(mode=0o700)
+        self.environment = {"PATH": "/usr/bin:/bin", "HOME": str(trust), "ELISAPKG_TRUST_STATE": str(trust / "state")}
+
+    def expect(self, description: str, status: int, text: str, *arguments: str) -> None:
+        result = subprocess.run([str(ROOT / "build/elisapkg"), "registry", *arguments], cwd=self.world.work, env=self.environment, capture_output=True, text=True, timeout=120, check=False)
+        shown, silent = (result.stdout, result.stderr) if status == 0 else (result.stderr, result.stdout)
+        assert result.returncode == status and text in shown and silent == "", f"{description}: exit {result.returncode}: {result.stdout}{result.stderr}"
+
+
+def check_commands(world: World) -> None:
+    user, root = User(world), world.work / "enrolled/root.json"
+    user.expect("a registry that is not trusted", 7, "elisapkg registry trust NAME ROOT", "check", "main", "registry")
+    user.expect("a root file that is none", 5, "not a root file with enough valid signatures", "trust", "main", "registry/timestamp.json")
+    user.expect("a root file", 0, f"trusted registry main by the root file sha256:{digest_of(root.read_bytes())}\n", "trust", "main", "enrolled/root.json")
+    user.expect("a root file again", 7, "`main` is already trusted", "trust", "main", "enrolled/root.json")
+    user.expect("a registry", 0, "registry main is valid\n", "check", "main", "registry")
+    user.expect("a package and its dependency", 0, "registry main is valid; checked 3 releases of 2 packages\n", "check", "main", "registry", "alpha")
+    user.expect("one release", 0, "checked 1 release of 1 package\n", "check", "main", str(world.folder), "beta")
+    user.expect("a package that does not exist", 3, "no package named `gamma`", "check", "main", "registry", "gamma")
+    shutil.copytree(world.folder, world.work / "older")
+    world.yank("alpha", "1.0.0")
+    user.expect("a newer registry", 0, "is valid", "check", "main", "registry")
+    user.expect("an older copy", 5, "`timestamp.json` is older than what this registry showed before", "check", "main", "older")
+    world.registry.extra["timestamp"] = {"expires": "2020-01-01T00:00:00Z"}
+    world.registry.versions["timestamp"] += 1
+    world.registry.publish("expired")
+    user.expect("an expired registry", 5, "registry `main` is refused: `timestamp.json` has expired", "check", "main", "expired")
+    stored = next((world.folder / "packages/beta/0.1.0").iterdir())
+    content = stored.read_bytes()
+    stored.write_bytes(content[:600] + bytes([content[600] ^ 1]) + content[601:])
+    user.expect("a changed archive", 5, "the archive of beta 0.1.0 is not the one that the registry signed", "check", "main", "registry", "beta")
+    stored.unlink()
+    user.expect("a missing archive", 4, "the archive of beta 0.1.0 is missing", "check", "main", "registry", "beta")
+    user.expect("a folder that is no registry", 5, "`timestamp.json` is missing", "check", "main", "enrolled")
+
+
 def alpha_release(version: str) -> bytes:
     return release(manifest(version, package={"elisa": ">=0.1.0 <1.0.0"}, dependencies={"beta": {"registry": "primary", "version": "^0.1.0"}}))
 
@@ -172,6 +215,8 @@ def main() -> int:
         stored_beta.write_bytes(beta[:600] + bytes([beta[600] ^ 1]) + beta[601:])
         changed = world.run("get", world.folder, "alpha", "^1.0.0").returncode
         assert changed == WRONG_CONTENT, f"a changed archive: exit {changed}"
+        stored_beta.write_bytes(beta)
+        check_commands(world)
     print("TUF round trip regression passed")
     return 0
 

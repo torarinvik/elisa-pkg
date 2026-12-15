@@ -1,0 +1,117 @@
+# `elisapkg registry`: trust a signed registry, and check one in a folder.
+#
+# Nothing here uses a network. A registry is trusted by its root file, which
+# has to come from somewhere else than the registry.
+include "../../integrity.elisa"
+include "../../package/package_identity.elisa"
+include "../../platform.elisa"
+include "../../registry/tuf_client.elisa"
+include "../../registry/tuf_store.elisa"
+include "../../resolution/semver.elisa"
+include "../../resolution/solver.elisa"
+include "../../text/bytes.elisa"
+include "../../tuf.elisa"
+include "../../tuf/archives.elisa"
+include "../../tuf/catalog.elisa"
+include "../messages/problems.elisa"
+include "../messages/registry_refusal.elisa"
+include "../output.elisa"
+include "../status.elisa"
+
+module RegistryCommand:
+    public:
+        # Run `registry trust NAME ROOT` or `registry check NAME FOLDER [PACKAGE...]`.
+        def run(argument_count: i64, slots: cstr&&) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global.Read:
+                return usage_error() if argument_count < 5
+                name: darray[u8] = ByteText::with_bounded_text([], slots[3].cast[cstr])
+                place: darray[u8] = ByteText::with_bounded_text([], slots[4].cast[cstr])
+                action: cstr = slots[2].cast[cstr]
+                if Platform::c_string_equal(action, "trust") and argument_count == 5:
+                    trust(name, place)
+                elif Platform::c_string_equal(action, "check"):
+                    invalid: i64 = first_invalid_package(argument_count, slots)
+                    check(name, place, argument_count, slots) if invalid < 0 else CliProblem::invalid_package_name(ByteText::with_bounded_text([], slots[invalid].cast[cstr]))
+                else:
+                    usage_error()
+
+    private:
+        def usage_error() -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global.Read:
+                CliProblem::invalid_arguments("registry", "`registry` takes `trust` or `check`, with the arguments below")
+
+        # ---------- trust ----------------------------------------------------------------
+
+        def trust(name: darray[u8]&, path: darray[u8]&) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global.Read:
+                root: mutable darray[u8] = []
+                if not Platform::read_bounded_file(path, Tuf::maximum_metadata_file_bytes, &root):
+                    CliOutput::write_error("error: cannot read the root file `")
+                    CliOutput::write_bytes(2, path)
+                    CliOutput::write_error("`\n")
+                    return CliStatus::source_failed
+                enrolled: TufStore::Code = TufStore::enroll(name, root)
+                if enrolled != TufStore::Code.Ok:
+                    RegistryRefusal::store_problem(name, enrolled)
+                else:
+                    CliOutput::write_ok("trusted registry ")
+                    CliOutput::write_bytes(1, name)
+                    CliOutput::write_ok(" by the root file sha256:")
+                    _ =
+                        digest: mutable darray[u8] = []
+                        return CliStatus::operation_failed if not Integrity::sha256_hex(root, &digest)
+                        CliOutput::write_bytes(1, digest)
+                    CliOutput::write_ok("\n")
+                    CliStatus::success
+
+        # ---------- check ----------------------------------------------------------------
+
+        # The index of the first package argument that is no package name, or -1.
+        def first_invalid_package(argument_count: i64, slots: cstr&&) -> i64 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            for index in 5..<argument_count |found: i64 = -1| -> found:
+                break index if not PackageIdentity::valid_name(ByteText::with_bounded_text([], slots[index].cast[cstr]))
+
+        def anything_of(package: cstr) -> Solver::Constraint can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            Solver::Constraint{package: ByteText::with_bounded_text([], package), requirement: ByteText::with_text([], ">=0.0.0")}
+
+        # Refresh the registry from `folder`, and check every release of the
+        # named packages and of those they depend on, archives included.
+        def check(name: darray[u8]&, folder: darray[u8]&, argument_count: i64, slots: cstr&&) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global.Read:
+                collection: mutable TufClient::Collection = TufClient::empty_collection()
+                outcome: TufClient::Outcome = |collection|
+                    packages: darray[Solver::Constraint] = [anything_of(slots[index].cast[cstr]) for index in 5..<argument_count]
+                    TufClient::collect(name, folder, packages, &collection)
+                check_releases(name, folder, collection) if outcome.code == TufClient::Code.Ok else RegistryRefusal::registry_problem(name, outcome)
+
+        def check_releases(name: darray[u8]&, folder: darray[u8]&, collection: TufClient::Collection&) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global.Read:
+                for index in 0..<collection.candidates.count |collection, name, folder|:
+                    checked: i64 = check_archive(collection, collection.candidates[index], name, folder)
+                    return checked if checked != CliStatus::success
+                report_valid(name, collection.packages.count, collection.candidates.count)
+
+        def check_archive(collection: TufClient::Collection&, candidate: Solver::Candidate&, registry: darray[u8]&, folder: darray[u8]&) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global.Read:
+                version: darray[u8] = SemVer::text(candidate.version)
+                code: TufArchives::Code =
+                    # Both come from the same checked list, so there always is one.
+                    archive: TufCatalog::Archive = get TufCatalog::archive(list_of(collection.packages, candidate.package), version, registry) else TufCatalog::Archive{path: [], digest: [], length: 0.u64()}
+                    content: mutable darray[u8] = []
+                    TufArchives::read(folder, candidate.package, version, candidate.dependencies, archive, &content)
+                CliStatus::success if code == TufArchives::Code.Ok else RegistryRefusal::archive_problem(candidate.package, version, code)
+
+        def list_of(packages: darray[TufClient::Package]&, name: darray[u8]&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            for index in 0..<packages.count |metadata: darray[u8] = []| -> metadata:
+                break packages[index].metadata.clone() if ByteText::equal(packages[index].name, name)
+
+        def report_valid(name: darray[u8]&, package_count: usize, release_count: usize) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global.Read:
+                CliOutput::write_ok("registry ")
+                CliOutput::write_bytes(1, name)
+                CliOutput::write_ok(" is valid")
+                if package_count > 0.usize():
+                    counted: darray[u8] = ByteText::with_text(ByteText::with_decimal(ByteText::with_text([], "; checked "), release_count.u64()), " release of " if release_count == 1.usize() else " releases of ")
+                    CliOutput::write_bytes(1, ByteText::with_text(ByteText::with_decimal(counted, package_count.u64()), " package" if package_count == 1.usize() else " packages"))
+                CliOutput::write_ok("\n")
+                CliStatus::success

@@ -19,7 +19,7 @@ ROOT = Path(__file__).resolve().parents[2]
 BIN = ROOT / 'build/elisapkg'
 COMMANDS = ['init', 'new', 'check-manifest', 'add', 'remove', 'update', 'resolve', 'tree', 'why',
             'outdated', 'search', 'info', 'metadata', 'check', 'build', 'run', 'test', 'clean', 'fetch', 'cache', 'package', 'publish',
-            'install', 'uninstall', 'toolchain', 'agent', 'doctor', 'completions', 'help']
+            'install', 'uninstall', 'toolchain', 'registry', 'agent', 'doctor', 'completions', 'help']
 
 # (arguments, expected exit status), run in a fresh project named `app`.
 FAILURES = [
@@ -57,6 +57,10 @@ FAILURES = [
     (['init', '--color', 'purple'], 2), (['init', '.'], 2),
     (['toolchain'], 2), (['toolchain', 'bogus'], 2), (['toolchain', 'link', 'Bad', '.'], 2),
     (['toolchain', 'link', 'dev', '/no/such/checkout'], 2),
+    (['registry'], 2), (['registry', 'bogus', 'main', '.'], 2), (['registry', 'trust', 'main'], 2),
+    (['registry', 'trust', 'main', 'missing.json'], 4), (['registry', 'trust', 'Main', 'elisapkg.json'], 2),
+    (['registry', 'trust', 'main', 'elisapkg.json'], 5), (['registry', 'check', 'main', '.'], 7),
+    (['registry', 'check', 'main', '.', 'Bad'], 2),
     (['completions'], 2), (['completions', 'tcsh'], 2), (['completions', 'bash', 'zsh'], 2),
     (['--manifest-path'], 2), (['tree', '--manifest-path', '/no/such/project'], 2),
     (['add', 'foo', '--path', '../x', '--manifest-path', '/no/such/project'], 2),
