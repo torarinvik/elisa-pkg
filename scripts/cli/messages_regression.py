@@ -8,6 +8,7 @@ expected status and write an `error:` line to standard error: a command never
 fails silently. The `error:` label is colored only when standard error is a
 terminal or `--color always` asks, and never under `NO_COLOR`.
 """
+import json
 import os
 import pty
 import subprocess
@@ -118,6 +119,27 @@ def check_help(work, home):
         result = elisapkg([familiar], work, home)
         assert result.returncode == 2 and f'unknown command `{familiar}`' in result.stderr, result
         assert advice in result.stderr and 'did you mean' not in result.stderr, result
+    # Options known from Cargo say what to do instead; a misspelled one is
+    # still corrected.
+    for option, advice in (('-j4', 'parallel jobs'), ('--jobs', 'parallel jobs'), ('--features=x', 'no optional features'),
+                           ('--target', 'only for the computer it runs on'), ('--all', '--all-targets'), ('-p', '--manifest-path PATH')):
+        result = elisapkg(['build', option], work / 'app', home)
+        assert result.returncode == 2 and f'unexpected argument `{option}`' in result.stderr, result
+        assert advice in result.stderr and 'did you mean' not in result.stderr, result
+    assert elisapkg(['--help', 'build'], work, home).stdout == elisapkg(['help', 'build'], work, home).stdout
+    assert elisapkg(['--help', 'buidl'], work, home).returncode == 2
+    assert elisapkg(['-q', '--help'], work, home).stdout == overview.stdout
+    number = elisapkg(['--version'], work, home).stdout.split()[1]
+    for spelling in ('version', '--version'):
+        result = elisapkg([spelling, '--json'], work, home)
+        assert json.loads(result.stdout) == {'schema-version': 1, 'version': number}, result
+    # `pip install .` and `cargo install --path .` mean the same here.
+    for folder in ('.', './src', str(work / 'app')):
+        result = elisapkg(['install', folder], work / 'app', home)
+        assert result.returncode == 2 and f'elisapkg install --path {folder}\n' in result.stderr, result
+    for package in ('src', './missing'):
+        result = elisapkg(['install', package], work / 'app', home)
+        assert result.returncode == 5 and 'cannot install programs from a registry yet' in result.stderr, result
     for command in ('toolchain', 'agent'):
         result = elisapkg([command, 'link'], work, home)
         assert result.returncode == 2 and f'Usage: elisapkg {command} ' in result.stderr, result

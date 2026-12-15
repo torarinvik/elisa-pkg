@@ -65,6 +65,7 @@ orchestration short and delegates each phase to a focused module:
 | --- | --- |
 | `CliArguments`, `CliOutput`, `CliStatus`, `ProjectContext` | Argument grammar, output policy (quiet mode and the colors of the `error:`, `warning:` and `note:` labels), exit statuses, and project discovery |
 | `CliHelp`, `CliProblem`, `CliCompletions` (`src/cli/messages/`) | The command overview, one help page per command and the nearest command to a misspelled one; the `error:` lines for invalid arguments, package names and manifests, followed by the command's usage; and the bash, zsh and fish completion scripts, built from the same command table |
+| `FamiliarOptions` (`src/cli/messages/`) | What to use instead of an option that people know from Cargo and elisapkg does not have |
 | `BuildCommand` | Orders a build: read the project, prepare inputs, reuse a cached artifact, or compile. `check` runs the same steps with `-emit check` and publishes nothing |
 | `BuildTargetsCommand` (`src/cli/commands/`) | Chooses what `build` compiles and `check` checks: one named target, every `bin` and `lib` target, or with `--all-targets` the tests too |
 | `BuildTarget` | Reads the manifest and selects the compiled target |
