@@ -115,6 +115,10 @@ change behaviour.
   so installing a package's second program no longer replaces the first.
 - Stopping a build with Ctrl-C also stops the compiler, which used to keep running
   and could write files that `clean` had just removed.
+- A build no longer fails now and then, without a reason, after another build was
+  killed. The killed compiler's file in `/tmp` was in the way of a later one.
+- A compiler that ends without a message is reported with its exit status or
+  signal, instead of a pointer to messages that are not there.
 - The copies of the sources that interrupted builds left in `.elisapkg/build` are
   removed by the next build and by `clean`.
 - `publish --dry-run` refuses a package with a local dependency, which nobody

@@ -67,6 +67,11 @@ module CompilerProcess:
             value[position + 2.usize()] <- 0
             true
 
+        def is_empty_log(path: cstr) -> bool can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            path_bytes: darray[u8] = ByteText::with_bounded_text([], path)
+            log: mutable darray[u8] = []
+            Platform::read_bounded_file(path_bytes, 1.usize(), &log) and log.count == 0.usize()
+
         # The callback file path inside a prepared "CALLBACK_PATH=" parameter.
         def callback_path(parameter: darray[u8]&) -> cstr can[Unsafe.PointerCast]:
             (&parameter[Platform::c_string_length(callback_environment_prefix)]).cast[cstr] can Unsafe.PointerCast
@@ -155,13 +160,14 @@ module CompilerProcess:
             arguments
 
         # `isolation_rules` are the Linux sandbox rules; macOS uses the profile.
-        def spawn(invocation: Invocation, isolation_rules: darray[u8]&, sdk_root: darray[u8]&, developer_directory: darray[u8]&, sandbox_work_directory_file_descriptor: i64, compiler_stdout_file_descriptor: i64, compiler_stderr_file_descriptor: i64) -> i64 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+        def spawn(invocation: Invocation, isolation_rules: darray[u8]&, sdk_root: darray[u8]&, developer_directory: darray[u8]&, sandbox_work_directory_file_descriptor: i64, compiler_stdout_file_descriptor: i64, compiler_stderr_file_descriptor: i64) -> i64 can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             # The compiler was resolved against the fixed child PATH above;
             # invoking its absolute path keeps execution and sandbox policy aligned.
             # Every entry buffer stays alive until the child has executed.
             environment: mutable ChildEnvironment = child_environment(invocation, sdk_root, developer_directory)
             arguments: mutable darray[cstr] = child_arguments(environment, invocation)
-            forked_compiler(&environment, &arguments, isolation_rules, sandbox_work_directory_file_descriptor, compiler_stdout_file_descriptor, compiler_stderr_file_descriptor)
+            can Global.Read:
+                forked_compiler(&environment, &arguments, isolation_rules, sandbox_work_directory_file_descriptor, compiler_stdout_file_descriptor, compiler_stderr_file_descriptor)
 
         def child_environment(invocation: Invocation, sdk_root: darray[u8]&, developer_directory: darray[u8]&) -> ChildEnvironment can[Memory.Allocate, Abort.Panic]:
             callback_parameter: mutable darray[u8] = []
@@ -210,7 +216,7 @@ module CompilerProcess:
             static else:
                 return ["/usr/bin/sandbox-exec", "-D", ((&environment.callback_parameter[0]).cast[cstr] can Unsafe.PointerCast), "-p", invocation.profile, "/usr/bin/env"]
 
-        def forked_compiler(environment: mutable ChildEnvironment&, arguments: mutable darray[cstr]&, isolation_rules: darray[u8]&, sandbox_work_directory_file_descriptor: i64, compiler_stdout_file_descriptor: i64, compiler_stderr_file_descriptor: i64) -> i64 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+        def forked_compiler(environment: mutable ChildEnvironment&, arguments: mutable darray[cstr]&, isolation_rules: darray[u8]&, sandbox_work_directory_file_descriptor: i64, compiler_stdout_file_descriptor: i64, compiler_stderr_file_descriptor: i64) -> i64 can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             static if ELISA_TARGET_OS_WINDOWS:
                 # Windows starts the compiler whole: in the scratch directory, at
                 # low integrity so it can write only there, in a job with the
@@ -219,11 +225,13 @@ module CompilerProcess:
                 policy: WindowsChildPolicy = WindowsChildPolicy{working_directory: sandbox_work_directory_file_descriptor, limits_profile: 1, sandboxed: true, writable_directory: sandbox_work_directory_file_descriptor}
                 return Platform::spawn_process(arguments, streams, policy)
             child_argument_vector: mutable cstr&& = (&arguments[0]).cast[mutable cstr&&] can Unsafe.PointerCast
-            started_child(Platform::fork_process(), environment, isolation_rules, sandbox_work_directory_file_descriptor, compiler_stdout_file_descriptor, compiler_stderr_file_descriptor, child_argument_vector)
+            can Global.Read:
+                started_child(Platform::fork_process(), environment, isolation_rules, sandbox_work_directory_file_descriptor, compiler_stdout_file_descriptor, compiler_stderr_file_descriptor, child_argument_vector)
 
         # The forked child runs the compiler; the parent gets its identifier.
-        def started_child(child_process_identifier: i64, environment: mutable ChildEnvironment&, isolation_rules: darray[u8]&, sandbox_work_directory_file_descriptor: i64, compiler_stdout_file_descriptor: i64, compiler_stderr_file_descriptor: i64, child_argument_vector: mutable cstr&&) -> i64 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
-            run_child(&environment.callback_parameter, environment.callback_digits_offset, isolation_rules, sandbox_work_directory_file_descriptor, compiler_stdout_file_descriptor, compiler_stderr_file_descriptor, child_argument_vector) if child_process_identifier == 0
+        def started_child(child_process_identifier: i64, environment: mutable ChildEnvironment&, isolation_rules: darray[u8]&, sandbox_work_directory_file_descriptor: i64, compiler_stdout_file_descriptor: i64, compiler_stderr_file_descriptor: i64, child_argument_vector: mutable cstr&&) -> i64 can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global.Read:
+                run_child(&environment.callback_parameter, environment.callback_digits_offset, isolation_rules, sandbox_work_directory_file_descriptor, compiler_stdout_file_descriptor, compiler_stderr_file_descriptor, child_argument_vector) if child_process_identifier == 0
             child_process_identifier
 
         # Read standard input from the null device and send output to the captures.
@@ -234,11 +242,23 @@ module CompilerProcess:
             if null_file_descriptor > 2:
                 _ = Platform::close_file_descriptor(null_file_descriptor)
 
+        # Create the callback file, which is named after this process. A file of
+        # that name was left by an older process with the same number, for
+        # example when its build was killed, so it is replaced. Neither step
+        # follows a symbolic link, and another user's file cannot be removed.
+        def claimed_callback_file(path: cstr) -> bool can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            Platform::create_exclusive_file(path) == 0 or Platform::unlink_path(path) == 0 and Platform::create_exclusive_file(path) == 0
+
         # In the forked child: claim the callback file, isolate the process,
         # wire its standard streams, and execute the sandboxed compiler. Never returns.
-        def run_child(callback_parameter: mutable darray[u8]&, callback_digits_offset: usize, isolation_rules: darray[u8]&, sandbox_work_directory_file_descriptor: i64, compiler_stdout_file_descriptor: i64, compiler_stderr_file_descriptor: i64, child_argument_vector: mutable cstr&&) -> void can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+        def run_child(callback_parameter: mutable darray[u8]&, callback_digits_offset: usize, isolation_rules: darray[u8]&, sandbox_work_directory_file_descriptor: i64, compiler_stdout_file_descriptor: i64, compiler_stderr_file_descriptor: i64, child_argument_vector: mutable cstr&&) -> void can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             Platform::exit_process(126) if not set_callback_path_process_identifier(callback_parameter, callback_digits_offset, Platform::process_identifier())
-            Platform::exit_process(126) if Platform::create_exclusive_file(callback_path(callback_parameter)) != 0
+            if not claimed_callback_file(callback_path(callback_parameter)):
+                can Global.Read:
+                    CliOutput::write_error("error: the compiler needs the file `")
+                    CliOutput::write_error(callback_path(callback_parameter))
+                    CliOutput::write_error("`, which cannot be created; remove what is there, or run the command again to use another name\n")
+                Platform::exit_process(126)
             Platform::exit_process(126) if Platform::set_process_group() != 0 or Platform::set_process_limits(1) != 0 or Platform::change_directory_to_descriptor(sandbox_work_directory_file_descriptor) != 0
             Platform::release_interruption_in_child()
             wire_standard_streams(compiler_stdout_file_descriptor, compiler_stderr_file_descriptor)
@@ -314,6 +334,11 @@ module CompilerProcess:
             return LogCapture{descriptor: raised_descriptor, diagnostic: ""} if raised_descriptor >= 0
             _ = Platform::unlink_path((&path[0]).cast[cstr] can Unsafe.PointerCast)
             LogCapture{descriptor: raised_descriptor, diagnostic: "error: unable to secure the compiler stdout capture descriptor\n" if capture_stdout else "error: unable to secure the compiler stderr capture descriptor\n"}
+
+        # Whether the compiler wrote nothing at all. A log that cannot be read
+        # whole is too long to be empty.
+        def gave_no_message(stdout_path: cstr, stderr_path: cstr) -> bool can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            is_empty_log(stdout_path) and is_empty_log(stderr_path)
 
         # Attempt every close and unlink even if forwarding fails.
         # Show the compiler's output with snapshot paths rewritten, then remove the logs.
