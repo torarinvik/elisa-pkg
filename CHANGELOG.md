@@ -16,6 +16,10 @@ change behaviour.
   new library.
 - `install --path PATH` installs the project at PATH, as in Cargo.
 - `install --list` shows the programs elisapkg installed.
+- Cargo options that elisapkg does not have, such as `-j` and `--features`, say
+  what to do instead, and `install .` points to `install --path .`.
+- `--help COMMAND` shows that command's help, `version --json` prints JSON, and
+  `-vv` means `-v`.
 - `registry trust` and `registry check` verify a copy of a signed registry in a
   folder. Other commands do not use signed registries yet.
 - Cargo's short flags `-q`, `-v` and `-r`, and `--quiet`, `--verbose` and
@@ -103,6 +107,8 @@ change behaviour.
   `add --path ../one --path ../two`. If one cannot be added, none is.
 - `install` gives a program the name of its `bin` target instead of the package's,
   so installing a package's second program no longer replaces the first.
+- Stopping a build with Ctrl-C also stops the compiler, which used to keep running
+  and could write files that `clean` had just removed.
 - The copies of the sources that interrupted builds left in `.elisapkg/build` are
   removed by the next build and by `clean`.
 - `publish --dry-run` refuses a package with a local dependency, which nobody

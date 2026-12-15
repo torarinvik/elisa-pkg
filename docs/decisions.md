@@ -645,9 +645,18 @@ Fixture: `scripts/cli/ignore_regression.py`.
 ## D-024: what interrupted builds leave
 
 A build copies its sources into a private directory below `.elisapkg/build` and
-removes it when it ends. Stopping it with Ctrl-C skips that, and each copy can be
-as large as the project. Catching the signal would not cover a crash or a lost
-terminal, so the next build cleans up instead, as `clean` does.
+removes it when it ends.
+
+While the compiler runs, elisapkg holds back the signals that ask it to stop,
+such as Ctrl-C. When one is waiting, elisapkg kills the compiler and everything
+it started, removes the private files, and then lets the signal end it as usual.
+Without this the compiler, which has a process group of its own, would keep
+running and writing to the project. Signals that elisapkg was started to ignore,
+as with `nohup`, are still ignored.
+
+That does not cover a crash, `kill -9`, or a signal that arrives while the
+sources are still being copied. Each copy can be as large as the project, so the
+next build removes what is left, as `clean` does.
 
 A directory may also belong to a build that is still running. Every build
 therefore holds a shared `flock` on `.elisapkg/build.flock` until its process

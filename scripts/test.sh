@@ -21,7 +21,27 @@ BIN="$ROOT/build/elisapkg"
 # Keep every fixture and probe under one private directory so interrupted or
 # successful runs cannot leave stale test files in the shared build tree.
 TEST_TMP="$(mktemp -d "$ROOT/build/test.XXXXXX")"
-trap 'rm -rf -- "$TEST_TMP"' EXIT
+# Say where a failed suite stopped. A step may also fail on purpose, as `grep`
+# does when nothing should match, so note each one and show the last notes only
+# when the suite itself fails. Most steps send their output to a file in
+# TEST_TMP, so show the ends of the newest ones before the folder is removed.
+finish_suite() {
+  local status="$1" file
+  if [[ "$status" -ne 0 && -s "$TEST_TMP/failed-steps" ]]; then
+    echo "error: the suite stopped with status $status; the last steps that failed:" >&2
+    tail -n 3 "$TEST_TMP/failed-steps" >&2
+    while IFS= read -r file; do
+      if [[ -s "$file" ]]; then
+        echo "--- the end of $(basename "$file"):" >&2
+        tail -n 20 "$file" >&2
+      fi
+    done < <(ls -t "$TEST_TMP"/*.err "$TEST_TMP"/*.out 2>/dev/null | head -n 2)
+  fi
+  rm -rf -- "$TEST_TMP"
+}
+set -E
+trap 'echo "  ${BASH_SOURCE[0]}:$LINENO: $BASH_COMMAND" >>"$TEST_TMP/failed-steps"' ERR
+trap 'finish_suite "$?"' EXIT
 # The Elisa binary uses this same wrapper through execvp. Keep the smoke test
 # independent of whatever compiler happens to be first on the developer's PATH.
 if [[ -n "${ELISA_COMPILER_ROOT:-}" ]]; then
