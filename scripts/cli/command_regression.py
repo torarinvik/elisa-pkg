@@ -89,6 +89,18 @@ with tempfile.TemporaryDirectory(prefix='cli-review-', dir=ROOT / 'build') as di
     result = subprocess.run([BIN, 'doctor'], cwd=blocked_project,
                             capture_output=True, timeout=120, check=False)
     assert result.returncode == 0 and b'elisapkg doctor\n' in result.stdout, result
+    # doctor names the home and says whether installed programs are on PATH.
+    with tempfile.TemporaryDirectory(prefix='doctor-home-') as doctor_home:
+        doctor_home = os.path.realpath(doctor_home)
+        programs = os.path.join(doctor_home, 'bin')
+        for search_path, verdict in ((os.environ['PATH'], 'not on PATH'),
+                                     (programs + os.pathsep + os.environ['PATH'], 'on PATH')):
+            environment = dict(os.environ, ELISAPKG_HOME=doctor_home, PATH=search_path)
+            environment.pop('ELISAPKG_INSTALL_PREFIX', None)
+            doctor = subprocess.run([BIN, 'doctor'], cwd=work, env=environment, capture_output=True,
+                                    text=True, timeout=120, check=True)
+            assert f'home: {doctor_home}\n' in doctor.stdout, doctor
+            assert f'installed programs: {programs}, {verdict}' in doctor.stdout, doctor
     result = subprocess.run([BIN, 'uninstall', '--local'], cwd=blocked_project,
                             capture_output=True, timeout=120, check=False)
     assert result.returncode == 2, result

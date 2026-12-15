@@ -18,7 +18,8 @@ and its runtime object) and the tools the compiler links with:
 
 Pick the route for your platform below, then continue with
 [using elisapkg](#use-elisapkg). Run `elisapkg doctor` after installing: it
-shows which compiler builds select and which sandbox the host provides.
+shows the elisapkg home, whether installed programs are on your `PATH`, which
+compiler builds select and which sandbox the host provides.
 
 ### macOS
 
@@ -299,7 +300,7 @@ Run project commands from anywhere inside the project; elisapkg finds `elisapkg.
 | Remove that installation | `uninstall --local app` | Removes the binary only if it matches its installation receipt. |
 | Use the Elisa agent | `agent install`, then `agent ARGS` | Installs a released Elisa agent core, or with `agent link PATH` uses a local checkout, and runs its `elisa-agent` command. See [the elisapkg home](docs/elisapkg-home.md#the-elisa-agent). |
 | Manage compilers | `toolchain link NAME PATH`, `toolchain list`, `toolchain default NAME` | Registers Elisa compiler checkouts and picks the one builds use, like `rustup`. See [toolchains](docs/toolchains.md). |
-| Diagnose the setup | `doctor` | Shows which compiler builds select, which build sandbox this host provides, and how sources and signatures are verified. |
+| Diagnose the setup | `doctor` | Shows the elisapkg home and whether its installed programs are on `PATH`, which compiler builds select, which build sandbox this host provides, and how sources and signatures are verified. |
 | Check the verification cache | `cache verify`, or `cache gc --dry-run` | Checks the cached verification records, or lists the entries no lockfile uses anymore without removing them. |
 | Remove generated build outputs | `clean` | Removes known local build and package outputs and extracted registry releases; the verified download cache is kept. |
 | Complete commands in the shell | `completions bash` | Prints a completion script for bash, zsh or fish; `elisapkg help completions` says where each shell loads it from. |
