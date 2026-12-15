@@ -1,0 +1,97 @@
+# What the resolver may choose from a package's signed releases.
+#
+# Every function expects metadata that passed `TufReleases::problem`. Revoked
+# releases are never offered, not even when a lock names them. Yanked ones are
+# offered as yanked, and the solver takes those only when a lock names them.
+include "../json.elisa"
+include "../package/model.elisa"
+include "../resolution/semver.elisa"
+include "../resolution/solver.elisa"
+include "../text/bytes.elisa"
+include "../tuf.elisa"
+include "./header.elisa"
+include "./members.elisa"
+
+module TufCatalog:
+    public:
+        const enum Status of u8:
+            Unlisted
+            Published
+            Yanked
+            Revoked
+            # It depends on a package of another registry. The solver knows
+            # packages by name only, so it could pick this registry's package
+            # of the same name instead. Such a release is not offered.
+            NeedsAnotherRegistry
+
+        # How to fetch and check one release.
+        struct Archive:
+            path: darray[u8]
+            digest: darray[u8]
+            length: u64
+
+        # The releases that the solver may choose. There may be none, which the
+        # solver itself would call malformed.
+        def candidates(metadata: darray[u8]&, package: darray[u8]&, registry: darray[u8]&) -> darray[Solver::Candidate] can[Memory.Allocate, Abort.Panic]:
+            targets: darray[Json::Entry] = listed(metadata)
+            for index in 0..<targets.count |offered: mutable darray[Solver::Candidate] = []| -> offered:
+                status: Status = status_at(metadata, targets[index], registry)
+                offered <- offered.push(candidate(metadata, targets[index], package, status == Status.Yanked)) if status == Status.Published or status == Status.Yanked
+
+        # Why a version is or is not offered, for a lock that names it and for
+        # messages about versions that cannot be chosen.
+        def status(metadata: darray[u8]&, version: darray[u8]&, registry: darray[u8]&) -> Status can[Memory.Allocate, Abort.Panic]:
+            targets: darray[Json::Entry] = listed(metadata)
+            for index in 0..<targets.count |found: Status = Status.Unlisted| -> found:
+                break status_at(metadata, targets[index], registry) if ByteText::equal(TufMembers::text(metadata, details_start(metadata, targets[index]), "version"), version)
+
+        # The archive of a version that may be used, or null for any other.
+        def archive(metadata: darray[u8]&, version: darray[u8]&, registry: darray[u8]&) -> Archive? can[Memory.Allocate, Abort.Panic]:
+            targets: darray[Json::Entry] = listed(metadata)
+            for index in 0..<targets.count |found: Archive? = null| -> found:
+                break usable_archive(metadata, targets[index], registry) if ByteText::equal(TufMembers::text(metadata, details_start(metadata, targets[index]), "version"), version)
+
+    private:
+        def listed(metadata: darray[u8]&) -> darray[Json::Entry] can[Memory.Allocate, Abort.Panic]:
+            Json::entries(metadata, TufMembers::start_of(metadata, TufHeader::signed_start(metadata), "targets", 123))
+
+        def details_start(metadata: darray[u8]&, target: Json::Entry) -> usize can[Memory.Allocate, Abort.Panic]:
+            TufMembers::start_of(metadata, TufMembers::start_of(metadata, target.value_start, "custom", 123), "elisapkg", 123)
+
+        def dependencies_at(metadata: darray[u8]&, target: Json::Entry) -> darray[Json::Entry] can[Memory.Allocate, Abort.Panic]:
+            Json::entries(metadata, TufMembers::start_of(metadata, details_start(metadata, target), "dependencies", 91))
+
+        # A revoked release stays revoked whatever else is true of it.
+        def status_at(metadata: darray[u8]&, target: Json::Entry, registry: darray[u8]&) -> Status can[Memory.Allocate, Abort.Panic]:
+            written: darray[u8] = TufMembers::text(metadata, details_start(metadata, target), "status")
+            if not ByteText::equal_text(written, "published") and not ByteText::equal_text(written, "yanked"):
+                Status.Revoked
+            elif needs_another_registry(metadata, target, registry):
+                Status.NeedsAnotherRegistry
+            else:
+                Status.Yanked if ByteText::equal_text(written, "yanked") else Status.Published
+
+        def needs_another_registry(metadata: darray[u8]&, target: Json::Entry, registry: darray[u8]&) -> bool can[Memory.Allocate, Abort.Panic]:
+            dependencies: darray[Json::Entry] = dependencies_at(metadata, target)
+            for index in 0..<dependencies.count |elsewhere: bool = false| -> elsewhere:
+                break true if not ByteText::equal(TufMembers::text(metadata, dependencies[index].value_start, "registry"), registry)
+
+        def candidate(metadata: darray[u8]&, target: Json::Entry, package: darray[u8]&, yanked: bool) -> Solver::Candidate can[Memory.Allocate, Abort.Panic]:
+            constraints: darray[Solver::Constraint] =
+                dependencies: darray[Json::Entry] = dependencies_at(metadata, target)
+                [Solver::Constraint{package: TufMembers::text(metadata, dependencies[index].value_start, "package"), requirement: TufMembers::text(metadata, dependencies[index].value_start, "requirement")} for index in 0..<dependencies.count]
+            Solver::Candidate{package: package.clone(), version: version_at(metadata, target), dependencies: constraints, yanked: yanked}
+
+        def version_at(metadata: darray[u8]&, target: Json::Entry) -> Model::Version can[Memory.Allocate, Abort.Panic]:
+            parsed: mutable Model::Version = Model::Version{major: 0, minor: 0, patch: 0, prerelease: false}
+            # The releases were checked, so this version is well formed.
+            _ = SemVer::parse(TufMembers::text(metadata, details_start(metadata, target), "version"), &parsed)
+            parsed
+
+        def usable_archive(metadata: darray[u8]&, target: Json::Entry, registry: darray[u8]&) -> Archive? can[Memory.Allocate, Abort.Panic]:
+            status: Status = status_at(metadata, target, registry)
+            archive_at(metadata, target) if status == Status.Published or status == Status.Yanked else null
+
+        def archive_at(metadata: darray[u8]&, target: Json::Entry) -> Archive can[Memory.Allocate, Abort.Panic]:
+            hashes: usize = TufMembers::start_of(metadata, target.value_start, "hashes", 123)
+            Archive{path: ByteText::with_range([], metadata, target.name_start, target.name_end), digest: TufMembers::text(metadata, hashes, "sha256"), length: TufMembers::positive_number(metadata, target.value_start, "length")}
