@@ -16,7 +16,7 @@ No command uses any of this yet, and remote operations stay disabled.
 | Durable rollback protection for accepted versions | Built (`Registry`) |
 | Checking a root, and replacing it with the next version | Built (`TufRoot`) |
 | Refreshing every file in order, and starting over after replaced keys | Built (`TufRefresh`) |
-| Saving accepted files between refreshes | Missing |
+| Saving accepted files between refreshes, and refreshing from a folder | Built (`TufStore`, `TufClient`) |
 | Timestamp, snapshot and targets, with expiry, exact bytes and version links | Built (`TufChain`) |
 | Refusing a snapshot that drops a package or moves one back | Built (`TufChain`) |
 | Which keys may publish a package, and the package's own signed file | Built (`TufDelegations`) |
