@@ -1,0 +1,58 @@
+# The archives of releases from a signed registry.
+#
+# Nothing in an archive is parsed before its size and digest match what the
+# registry signed, and nothing is handed out unless it is the named release.
+include "../archive.elisa"
+include "../integrity.elisa"
+include "../platform.elisa"
+include "../project/files.elisa"
+include "../registry/release_archive.elisa"
+include "../resolution/solver.elisa"
+include "../text/bytes.elisa"
+include "./catalog.elisa"
+
+module TufArchives:
+    public:
+        const enum Code of u8:
+            Ok
+            Missing
+            Unreadable
+            # The bytes are not the ones that the registry signed.
+            WrongContent
+            # The bytes are right, but are no archive that elisapkg accepts.
+            MalformedArchive
+            # The manifest inside has another name, version or dependencies.
+            OtherRelease
+
+        # The file that holds an archive, below a registry's targets folder. Its
+        # name starts with the digest once more, as TUF asks of registries with
+        # consistent snapshots.
+        def file_name(archive: TufCatalog::Archive&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            name_start: usize = while position > 0.usize() and archive.path[position - 1.usize()] != 47 |position: usize = archive.path.count| -> position:
+                position <- position - 1.usize()
+            directory: darray[u8] = ByteText::with_range([], archive.path, 0.usize(), name_start)
+            ByteText::with_range(ByteText::with_text(ByteText::with_bytes(directory, archive.digest), "."), archive.path, name_start, archive.path.count)
+
+        # Read a release's archive from `folder` and check it. `content` stays
+        # empty unless everything is right.
+        def read(folder: darray[u8]&, package: darray[u8]&, version: darray[u8]&, dependencies: darray[Solver::Constraint]&, archive: TufCatalog::Archive&, content: mutable darray[u8]&) -> Code can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            content.resize(0)
+            code: Code = |content|
+                path: darray[u8] = ByteText::with_bytes(ByteText::with_text(folder.clone(), "/"), file_name(archive))
+                if not ProjectFiles::path_occupied(path):
+                    Code.Missing
+                elif not Platform::read_bounded_file(path, Archive::maximum_archive_bytes, content):
+                    Code.Unreadable
+                else:
+                    problem(package, version, dependencies, archive, content)
+            content.resize(0) if code != Code.Ok
+            code
+
+        def problem(package: darray[u8]&, version: darray[u8]&, dependencies: darray[Solver::Constraint]&, archive: TufCatalog::Archive&, content: darray[u8]&) -> Code can[Memory.Allocate, Abort.Panic]:
+            digest: mutable darray[u8] = []
+            if content.count.u64() != archive.length or not Integrity::sha256_hex(content, &digest) or not ByteText::equal(digest, archive.digest):
+                Code.WrongContent
+            elif not Archive::verify_ustar_archive(content):
+                Code.MalformedArchive
+            else:
+                Code.Ok if RegistryArchive::holds_release(package, version, dependencies, content) else Code.OtherRelease
