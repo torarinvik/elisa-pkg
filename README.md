@@ -301,7 +301,7 @@ Run project commands from anywhere inside the project; elisapkg finds `elisapkg.
 | Remove that installation | `uninstall app` | Removes the binary only if it matches its installation receipt. |
 | Use the Elisa agent | `agent install`, then `agent ARGS` | Installs a released Elisa agent core, or with `agent link PATH` uses a local checkout, and runs its `elisa-agent` command. See [the elisapkg home](docs/elisapkg-home.md#the-elisa-agent). |
 | Manage compilers | `toolchain link NAME PATH`, `toolchain list`, `toolchain default NAME` | Registers Elisa compiler checkouts and picks the one builds use, like `rustup`. See [toolchains](docs/toolchains.md). |
-| Diagnose the setup | `doctor` | Shows the elisapkg home and whether its installed programs are on `PATH`, which compiler builds select, which build sandbox this host provides, and how sources and signatures are verified. |
+| Diagnose the setup | `doctor` | Shows the elisapkg home and whether its installed programs are on `PATH`, which compiler builds select, and which build sandbox this host provides. |
 | Check the verification cache | `cache verify`, or `cache gc --dry-run` | Checks the cached verification records, or lists the entries no lockfile uses anymore without removing them. |
 | Remove generated build outputs | `clean` | Removes known local build and package outputs and extracted registry releases, or says there is nothing to clean; the verified download cache is kept. |
 | Complete commands in the shell | `completions bash` | Prints a completion script for bash, zsh or fish; `elisapkg help completions` says where each shell loads it from. |
@@ -324,7 +324,7 @@ returns 128 plus the signal number, such as `139` for a segmentation fault.
 ## Troubleshooting
 
 - **Missing compiler, wrapper, or runtime:** Check that your Elisa compiler checkout has `bin/elisac-stage1` (`bin/elisac-stage1.exe` on Windows), `scripts/elisac_stage1.sh`, and `build/runtime/elisacore_runtime.o`. Bootstrap the compiler in that checkout first if its Stage1 or runtime artifacts are missing.
-- **Cannot find the build compiler:** Run `doctor` to see which compiler builds select. Link a checkout with `elisapkg toolchain link NAME PATH`, or set `ELISAPKG_COMPILER` to the absolute path of the trusted compiler wrapper.
+- **No Elisa compiler is set up:** Run `doctor` to see which compiler builds select. Link a checkout with `elisapkg toolchain link NAME PATH`, or set `ELISAPKG_COMPILER` to the absolute path of the trusted compiler wrapper.
 - **Manifest or target not found:** Run the command inside the project; elisapkg looks for `elisapkg.json` in the current directory and its parents, but not past a directory other users can write to. Otherwise check the target's `name` and `kind` in `elisapkg.json`. Use [the manifest reference](docs/manifest.md) when defining a new target.
 - **Frozen lock is stale:** Review the source or dependency changes. If they're intentional, run `resolve` and review the updated `elisapkg.lock`.
 - **Project transaction recovery failed:** Let any active package edit finish, then retry. If recovery still fails, preserve `elisapkg.json`, `elisapkg.lock` if present, and the files named `.elisapkg/transaction.*` together for inspection. Run `elisapkg doctor` for toolchain diagnostics while recovery is blocked.
