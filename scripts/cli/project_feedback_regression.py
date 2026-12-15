@@ -124,6 +124,18 @@ def check_dependency_changes(work):
     assert updated.stdout == 'elisapkg.lock is already up to date\n', updated
     library_manifest = work / 'readd-lib' / 'elisapkg.json'
     library_manifest.write_text(library_manifest.read_text().replace('"0.1.0"', '"0.2.0"'))
+    # A dry run reports the same and leaves the project, even one without a lock, as it was.
+    lock = readd / 'elisapkg.lock'
+    before = lock.read_bytes()
+    for arguments in (['--dry-run'], ['readd-lib', '--dry-run'], ['--dry-run', 'readd-lib']):
+        dry = subprocess.run([BIN, 'update', *arguments], cwd=readd, capture_output=True, text=True, timeout=120, check=True)
+        assert dry.stdout == 'updated readd-lib 0.1.0 -> 0.2.0\n', (arguments, dry)
+        assert dry.stderr == 'note: this was a dry run; nothing was changed\n', (arguments, dry)
+        assert lock.read_bytes() == before, arguments
+    lock.unlink()
+    run([BIN, 'update', '--dry-run'], cwd=readd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    assert not lock.exists()
+    lock.write_bytes(before)
     updated = subprocess.run([BIN, 'update'], cwd=readd, capture_output=True, text=True, timeout=120, check=True)
     assert updated.stdout == 'updated readd-lib 0.1.0 -> 0.2.0\n', updated
     # Editing or adding the project's own sources keeps its lock current; a

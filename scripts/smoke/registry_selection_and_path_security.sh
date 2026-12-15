@@ -308,6 +308,13 @@ if selected != {"foo": "2.0.0"}:
 PY
 (
   cd "$REGISTRY_GRAPH_APP"
+  cp elisapkg.lock "$TEST_TMP/before-dry-run.lock"
+  ELISAPKG_REGISTRY_DIR="$REGISTRY_GRAPH_ROOT" \
+  ELISAPKG_REGISTRY_TRUST_ROOT="$REGISTRY_GRAPH_KEY" \
+  ELISAPKG_TRUST_STATE="$REGISTRY_GRAPH_STATE" \
+    "$BIN" update foo --dry-run >"$TEST_TMP/dry-run.out" 2>/dev/null
+  grep -Fx "updated foo 2.0.0 -> 2.1.0" "$TEST_TMP/dry-run.out" >/dev/null
+  cmp elisapkg.lock "$TEST_TMP/before-dry-run.lock"
   ELISAPKG_REGISTRY_DIR="$REGISTRY_GRAPH_ROOT" \
   ELISAPKG_REGISTRY_TRUST_ROOT="$REGISTRY_GRAPH_KEY" \
   ELISAPKG_TRUST_STATE="$REGISTRY_GRAPH_STATE" \

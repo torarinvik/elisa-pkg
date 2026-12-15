@@ -5,6 +5,7 @@ include "../json.elisa"
 include "../package/manifest.elisa"
 include "../text/bytes.elisa"
 include "./files.elisa"
+include "./manifest_diagnosis.elisa"
 
 module ProjectWorkspace:
     public:
@@ -18,6 +19,19 @@ module ProjectWorkspace:
         def read_members(members: mutable darray[u8]&) -> bool can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             raw: mutable darray[u8] = []
             ProjectFiles::read_project_document(file_name, &raw) and Json::valid_document(raw) and schema_version_one(raw) and listed_members(raw, members)
+
+        # Why `read_members` refused the workspace file, as a phrase without a
+        # full stop. It follows the same order.
+        def first_problem() -> darray[u8] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            raw: mutable darray[u8] = []
+            if not ProjectFiles::read_project_document(file_name, &raw):
+                ByteText::with_text([], "it cannot be read as a regular file of at most 1 MiB")
+            elif Json::error_offset(raw) is offset:
+                ManifestDiagnosis::located(ByteText::with_text([], "it is not valid JSON, starting"), raw, offset)
+            elif not schema_version_one(raw):
+                ByteText::with_text([], "`schema-version` must be 1")
+            else:
+                members_problem(raw)
 
     private:
         # Returned in place of a cursor for a malformed member; a real cursor
@@ -39,6 +53,30 @@ module ProjectWorkspace:
                 cursor <- next_member(raw, cursor, finish, members)
                 return false if cursor == malformed_member
             members.count > 0.usize() and member_count(members) <= maximum_members
+
+        # Walk the members as `read_member_strings` does, up to the refused one.
+        def members_problem(raw: darray[u8]&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            start: usize = Json::root_value_offset(raw, "members")
+            finish: usize = Json::array_end(raw, start) if start < raw.count else 0.usize()
+            if finish <= start or finish >= raw.count or raw[start] != 91:
+                ByteText::with_text([], "it has no `members` list")
+            else:
+                members: mutable darray[u8] = []
+                while cursor < finish |members, cursor: usize = Json::skip_whitespace(raw, start + 1.usize(), finish)|:
+                    after: usize = next_member(raw, cursor, finish, &members)
+                    return refused_member(raw, cursor, finish, members) if after == malformed_member
+                    cursor <- after
+                ByteText::with_text([], "`members` is empty" if members.count == 0.usize() else "`members` lists more than 256 packages")
+
+        # What is wrong with the member at `cursor`, after the valid `members`.
+        def refused_member(raw: darray[u8]&, cursor: usize, finish: usize, members: darray[u8]&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            close: usize = closing_quote(raw, cursor + 1.usize(), finish)
+            if raw[cursor] != 34 or close >= finish or raw[close] != 34:
+                ManifestDiagnosis::located(ByteText::with_text([], "`members` holds something other than a plain path"), raw, cursor)
+            else:
+                member: darray[u8] = ByteText::with_range([], raw, cursor + 1.usize(), close)
+                named: darray[u8] = ByteText::with_bytes(ByteText::with_text([], "member `"), member)
+                ByteText::with_text(named, "` is listed twice" if listed(members, member) else "` is not a relative path")
 
         # Read the member string at `cursor` into `members`. Returns the cursor
         # of the next member or `finish`, or `malformed_member`.

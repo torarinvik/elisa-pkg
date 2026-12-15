@@ -57,6 +57,14 @@ def check_manifests(app, util):
     expect_failure(app, '../util/elisapkg.json is not a valid manifest: it is not valid JSON')
     manifest.write_text(good.replace('"util"', '"other"', 1))
     expect_failure(app, 'the package in ../util is named `other`, not `util`')
+    content = json.loads(good)
+    library = next(target for target in content['targets'] if target['kind'] == 'lib')
+    content['targets'].append({**library, 'name': 'second'})
+    manifest.write_text(json.dumps(content))
+    expect_failure(app, 'the package in ../util has several libraries', 'keep one target')
+    content['targets'] = [{**library, 'kind': 'bin'}]
+    manifest.write_text(json.dumps(content))
+    expect_failure(app, 'the package in ../util has no library', '"kind": "lib"')
     manifest.write_text(good)
     entry = util / 'src' / 'lib.elisa'
     source = entry.read_text()

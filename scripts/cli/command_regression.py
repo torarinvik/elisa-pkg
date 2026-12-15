@@ -500,16 +500,23 @@ with tempfile.TemporaryDirectory(prefix='cli-review-', dir=ROOT / 'build') as di
         refused = subprocess.run([BIN, *arguments], cwd=workspace, capture_output=True,
                                  text=True, timeout=120, check=False)
         assert refused.returncode == 2 and 'error:' in refused.stderr, (arguments, refused)
-    for members in ('["app", "app"]', '["/absolute"]', '[]', '["app",]'):
+    for members, problem in (('["app", "app"]', 'member `app` is listed twice'),
+                             ('["/absolute"]', 'member `/absolute` is not a relative path'),
+                             ('[]', '`members` is empty'), ('"app"', 'it has no `members` list'),
+                             ('["app", 3]', 'something other than a plain path at line 1'),
+                             ('["app",]', 'it is not valid JSON, starting at line 1')):
         workspace_file.write_text('{"schema-version": 1, "members": ' + members + '}\n')
         refused = subprocess.run([BIN, 'check-manifest', '--workspace'], cwd=workspace,
                                  capture_output=True, text=True, timeout=120, check=False)
-        assert refused.returncode == 2 and 'elisapkg-workspace.json' in refused.stderr, (members, refused)
+        assert refused.returncode == 2, (members, refused)
+        assert 'error: elisapkg-workspace.json is not valid: ' in refused.stderr, (members, refused)
+        assert problem in refused.stderr, (members, refused)
     # The first failing member stops the run with its status.
     workspace_file.write_text('{"schema-version": 1, "members": ["missing", "app"]}\n')
     stopped = subprocess.run([BIN, 'check-manifest', '--workspace'], cwd=workspace,
                              capture_output=True, text=True, timeout=120, check=False)
     assert stopped.returncode == 2 and stopped.stdout == '', stopped
+    assert 'error: workspace member `missing` is not a package directory' in stopped.stderr, stopped
     assert 'workspace member app' not in stopped.stderr, stopped
 
 print('CLI regressions passed')

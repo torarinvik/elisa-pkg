@@ -60,16 +60,19 @@ module ResolutionCommand:
         # Run `update [NAME]`.
         def update(argument_count: i64, slots: cstr&&) -> CliStatus::ExitStatus can[Global{Read,Write}, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             can Global{Read,Write}:
-                return CliProblem::invalid_arguments("update", "`update` takes at most one package name") if argument_count > 3
-                update_name: cstr = slots[2].cast[cstr] if argument_count == 3 else ""
+                dry_run: bool = argument_count > 2 and (Platform::c_string_equal(slots[2].cast[cstr], "--dry-run") or Platform::c_string_equal(slots[argument_count - 1].cast[cstr], "--dry-run"))
+                name_count: i64 = argument_count - (3 if dry_run else 2)
+                return CliProblem::invalid_arguments("update", "`update` takes at most one package name") if name_count > 1
+                update_name: cstr = "" if name_count < 1 else slots[3].cast[cstr] if Platform::c_string_equal(slots[2].cast[cstr], "--dry-run") else slots[2].cast[cstr]
+                return CliProblem::unexpected_argument("update", update_name) if update_name[0].u8() == 45
                 wanted: mutable darray[u8] = []
                 ByteText::append_bounded_text(&wanted, update_name)
-                if argument_count == 3 and not PackageIdentity::valid_name(wanted):
+                if name_count == 1 and not PackageIdentity::valid_name(wanted):
                     CliProblem::invalid_package_name(wanted)
                 elif not ProjectContext::manifest_exists():
                     CliProblem::missing_manifest()
                 else:
-                    CliStatus::security_failed if not ProjectTransaction::recover() else finish_update(wanted, update_name)
+                    CliStatus::security_failed if not ProjectTransaction::recover() else finish_update(wanted, update_name, dry_run)
 
     private:
         # The bytes of a project manifest and the identity it declares.
@@ -529,14 +532,14 @@ module ResolutionCommand:
                 CliStatus::success
 
         # Resolve with an update, require a named package to stay locked,
-        # and commit.
-        def finish_update(wanted: darray[u8]&, update_name: cstr) -> CliStatus::ExitStatus can[Global{Read,Write}, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+        # and commit, or only report when `dry_run` is set.
+        def finish_update(wanted: darray[u8]&, update_name: cstr, dry_run: bool) -> CliStatus::ExitStatus can[Global{Read,Write}, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             can Global{Read,Write}:
                 before: darray[u8] =
                     lock: mutable darray[u8] = []
                     lock if ProjectFiles::read_project_document("elisapkg.lock", &lock) else []
                 resolved: i64 = resolve_update(wanted, update_name)
-                restore_after_failure(resolved, "error: update failed and the original manifest or lockfile could not be restored\n") if resolved != CliStatus::success else abandon_update(wanted) if wanted.count > 0.usize() and not lock_contains(wanted) else CliStatus::security_failed if not ProjectTransaction::commit() else report_updated(before)
+                restore_after_failure(resolved, "error: update failed and the original manifest or lockfile could not be restored\n") if resolved != CliStatus::success else abandon_update(wanted) if wanted.count > 0.usize() and not lock_contains(wanted) else undo_update(before) if dry_run else CliStatus::security_failed if not ProjectTransaction::commit() else report_updated(before)
 
         def resolve_update(wanted: darray[u8]&, update_name: cstr) -> CliStatus::ExitStatus can[Global{Read,Write}, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             can Global{Read,Write}:
@@ -565,6 +568,14 @@ module ResolutionCommand:
             can Global{Read,Write}:
                 _ = ProjectTransaction::restore()
                 not_a_dependency(wanted)
+
+        # Report an update as if it were kept, then put the lockfile back.
+        def undo_update(before: darray[u8]&) -> CliStatus::ExitStatus can[Global{Read,Write}, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global{Read,Write}:
+                reported: i64 = report_updated(before)
+                return CliStatus::security_failed if not ProjectTransaction::restore()
+                CliOutput::write_error("note: this was a dry run; nothing was changed\n")
+                reported
 
         # Say what the update changed in elisapkg.lock, given its bytes
         # `before` the update.
