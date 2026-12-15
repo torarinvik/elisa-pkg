@@ -136,8 +136,9 @@ def main() -> int:
             raise SystemExit("error: first installer did not acquire the empty-prefix lock")
         initial_lock_stat = (prefix / ".elisapkg-install.lock").lstat()
 
+        # A competing installer waits for the lock, at most 10 seconds.
         contender = start_probe(binary, prefix)
-        marker = read_ready(contender)
+        marker = read_ready(contender, timeout=20.0)
         if marker:
             contender.kill()
             contender.wait(timeout=3)
@@ -151,7 +152,7 @@ def main() -> int:
             contender.wait(timeout=3)
             owner.kill()
             owner.wait(timeout=3)
-            raise SystemExit("error: competing install lock acquisition blocked instead of failing quickly") from error
+            raise SystemExit("error: competing install lock acquisition did not stop after its wait") from error
         if contender.returncode != 2:
             owner.kill()
             owner.wait(timeout=3)

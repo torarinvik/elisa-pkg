@@ -4,6 +4,7 @@ include "./trusted_paths.elisa"
 include "./abi.elisa"
 include "./errors.elisa"
 include "./libc.elisa"
+include "./process.elisa"
 
 module NativeLocks:
     public:
@@ -13,18 +14,33 @@ module NativeLocks:
             # inodes while another process still holds the previous one.
             expected_user_identifier: u64 = native_geteuid().u64()
             directory: i64 = NativeTrustedPaths::open_trusted_directory(prefix, expected_user_identifier)
-            directory if directory < 0 else acquire_at(directory, ".elisapkg-install.lock", expected_user_identifier)
+            directory if directory < 0 else acquire_at(directory, ".elisapkg-install.lock", expected_user_identifier, lock_operation_exclusive, wait_limit_milliseconds)
 
         # Project recovery uses this lock to distinguish a live writer from a
         # stale transaction guard. The kernel releases the lock on process exit.
         def acquire_project_transaction_lock(path: cstr) -> i64 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
-            acquire_named_lock(path, false)
+            acquire_named_lock(path, false, lock_operation_exclusive, wait_limit_milliseconds)
 
         def acquire_trust_state_lock(path: cstr) -> i64 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
-            acquire_named_lock(path, true)
+            acquire_named_lock(path, true, lock_operation_exclusive, wait_limit_milliseconds)
+
+        # Running builds share this lock.
+        def acquire_shared_build_lock(path: cstr) -> i64 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            acquire_named_lock(path, false, lock_operation_shared, wait_limit_milliseconds)
+
+        # Hold the builds' lock alone, or fail at once while a build runs.
+        def try_exclusive_build_lock(path: cstr) -> i64 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            acquire_named_lock(path, false, lock_operation_exclusive, 0)
 
     private:
-        def acquire_named_lock(path: cstr, require_trusted_parent: bool) -> i64 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+        # How long to wait for another elisapkg process to release a lock.
+        # Each is held only while files are replaced or one edit is resolved.
+        const wait_limit_milliseconds: i64 = 10000
+        const wait_step_milliseconds: i64 = 20
+        const maximum_create_attempts: usize = 100.usize()
+        const missing_file_error: i64 = 2
+
+        def acquire_named_lock(path: cstr, require_trusted_parent: bool, operation: i64, wait_milliseconds: i64) -> i64 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             expected_user_identifier: u64 = native_geteuid().u64()
             parent: mutable darray[u8] = []
             leaf: mutable darray[u8] = []
@@ -34,20 +50,31 @@ module NativeLocks:
                 directory: i64 =
                     parent_name: cstr = (&parent[0]).cast[cstr] can Unsafe.PointerCast
                     NativeTrustedPaths::open_trusted_directory(parent_name, expected_user_identifier) if require_trusted_parent else PlatformNative::open_package_directory_path(parent_name)
-                directory if directory < 0 else acquire_at(directory, ((&leaf[0]).cast[cstr] can Unsafe.PointerCast), expected_user_identifier)
+                directory if directory < 0 else acquire_at(directory, ((&leaf[0]).cast[cstr] can Unsafe.PointerCast), expected_user_identifier, operation, wait_milliseconds)
 
         # Consume the directory descriptor and return the held lock descriptor.
-        def acquire_at(directory: i64, leaf_name: cstr, expected_user_identifier: u64) -> i64 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+        def acquire_at(directory: i64, leaf_name: cstr, expected_user_identifier: u64, operation: i64, wait_milliseconds: i64) -> i64 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             file_descriptor: i64 =
                 flags: i64 = flag_read_write + flag_create + flag_no_follow + flag_close_on_exec + flag_nonblock
-                native_openat(directory, leaf_name, flags, 384)
+                # macOS can report a missing file when several processes
+                # create it at the same moment; then it exists on a retry.
+                for attempt in 0..<maximum_create_attempts |opened: i64 = -1| -> opened:
+                    opened <- native_openat(directory, leaf_name, flags, 384)
+                    break opened if opened >= 0 or NativeErrors::current_errno() != missing_file_error
             if file_descriptor < 0:
                 open_errno: i64 = NativeErrors::current_errno()
                 _ = native_close(directory)
                 return NativeErrors::negative_value(open_errno)
             return PlatformNative::close_error(file_descriptor, -5) if native_close(directory) != 0
             return PlatformNative::close_error(file_descriptor, -13) if not NativeTrustedPaths::trusted_regular_file_descriptor(file_descriptor, expected_user_identifier)
-            if native_flock(file_descriptor, lock_operation_exclusive + lock_operation_nonblocking) != 0:
-                lock_errno: i64 = NativeErrors::current_errno()
-                return PlatformNative::close_error(file_descriptor, NativeErrors::negative_value(lock_errno))
-            file_descriptor
+            status: i64 = lock_waiting(file_descriptor, operation, wait_milliseconds)
+            file_descriptor if status == 0 else PlatformNative::close_error(file_descriptor, status)
+
+        # Lock the open file, waiting while another process holds it, as
+        # commands started side by side do. 0, or a negative errno.
+        def lock_waiting(file_descriptor: i64, operation: i64, wait_milliseconds: i64) -> i64 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            deadline: i64 = NativeProcess::monotonic_clock_milliseconds() + wait_milliseconds
+            while true |status: i64 = 0| -> status:
+                status <- 0 if native_flock(file_descriptor, operation + lock_operation_nonblocking) == 0 else NativeErrors::negative_errno()
+                break status if status != -would_block_error or NativeProcess::monotonic_clock_milliseconds() >= deadline
+                _ = NativeProcess::sleep_milliseconds(wait_step_milliseconds)

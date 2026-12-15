@@ -29,7 +29,8 @@ def run_probe(state: Path, *, succeeds: bool, label: str) -> None:
             env=environment,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
-            timeout=5,
+            # A held lock is waited for, at most 10 seconds.
+            timeout=20,
             check=False,
         )
     except subprocess.TimeoutExpired as error:

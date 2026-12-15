@@ -3,7 +3,8 @@
 # not yanked is added with a caret range, such as `^2.1.0`. `--dev` adds a
 # dev-dependency, which only test targets compile. `NAME@RANGE` is short for
 # `NAME --version RANGE`, as in Cargo. A local package may be
-# added by its path alone, since its own manifest names it.
+# added by its path alone, since its own manifest names it. Several names, or
+# several paths, are added in one edit.
 include "../../package/package_identity.elisa"
 include "../../platform.elisa"
 include "../../project/files.elisa"
@@ -12,80 +13,108 @@ include "../../registry/newest_release.elisa"
 include "../../text/bytes.elisa"
 include "../output.elisa"
 include "../project_context.elisa"
-include "../resolution.elisa"
 include "../status.elisa"
+include "./dependency_addition.elisa"
 include "../messages/problems.elisa"
 
 module AddCommand:
     public:
-        # Run `add [NAME] --path PATH [--dev]` or `add NAME[@RANGE] [--version RANGE] [--registry primary] [--dev]`.
+        # Run `add NAME[@RANGE]... [--version RANGE] [--registry primary] [--dev]`
+        # or `add [NAME] --path PATH... [--dev]`.
         def run(argument_count: i64, slots: cstr&&) -> CliStatus::ExitStatus can[Global{Read,Write}, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             can Global{Read,Write}:
                 request: Request = read_request(argument_count, slots)
                 if not request.valid:
-                    CliProblem::invalid_arguments("add", "give a package NAME, with --version RANGE to choose its releases, or --path PATH for a local package; --dev makes it a test-only dependency")
-                elif Platform::c_string_length(request.path) > 0.usize():
-                    ResolutionCommand::add_dependency(request.name, request.path, true, request.development)
-                elif Platform::c_string_length(request.version) > 0.usize():
-                    ResolutionCommand::add_dependency(request.name, request.version, false, request.development)
+                    CliProblem::invalid_arguments("add", "give package names, or --path PATH for a local package; --version RANGE chooses the releases\n  of a single package, and --dev makes them test-only dependencies")
+                elif request.paths.count > 0.usize():
+                    add_local(request)
                 else:
-                    add_newest(request.name, request.development)
+                    add_releases(request)
 
     private:
         # The arguments of `add`. An option that was not given is empty.
         struct Request:
-            name: cstr
-            path: cstr
-            version: cstr
-            registry: cstr
-            development: bool
-            valid: bool
+            names: mutable darray[cstr]
+            paths: mutable darray[cstr]
+            version: mutable cstr
+            registry: mutable cstr
+            development: mutable bool
+            valid: mutable bool
 
-        # Read NAME, which `--path` makes optional, `--dev`, and any number of `--path`, `--version` and
-        # `--registry` options, each given at most once and followed by a
-        # value. A value option missing its value makes the request invalid.
-        def read_request(argument_count: i64, slots: cstr&&) -> Request can[Unsafe.PointerCast]:
-            parsed: Request = while index < argument_count and options.valid |options: Request = Request{name: (slots[2].cast[cstr] if name_given(argument_count, slots) else ""), path: "", version: "", registry: "", development: false, valid: argument_count >= 3}, index: i64 = 3 if name_given(argument_count, slots) else 2| -> options:
-                flag: cstr = slots[index].cast[cstr]
-                if Platform::c_string_equal(flag, "--dev"):
-                    options <- Request{name: options.name, path: options.path, version: options.version, registry: options.registry, development: true, valid: not options.development}
+        # Read the names and options in any order. Only `--path` can be
+        # repeated. An option without its value makes the request invalid.
+        def read_request(argument_count: i64, slots: cstr&&) -> Request can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            while index < argument_count and request.valid |request: mutable Request = Request{names: [], paths: [], version: "", registry: "", development: false, valid: argument_count > 2}, index: i64 = 2| -> with_combination_checked(request):
+                argument: cstr = slots[index].cast[cstr]
+                if Platform::c_string_equal(argument, "--dev"):
+                    request.valid <- not request.development
+                    request.development <- true
+                    index <- index + 1
+                elif Platform::c_string_length(argument) > 0.usize() and argument[0].u8() != 45:
+                    request.names <- request.names.push(argument)
                     index <- index + 1
                 else:
-                    options <- with_option(options, flag, (slots[index + 1].cast[cstr] if index + 1 < argument_count else ""))
+                    request <- with_option(request, argument, (slots[index + 1].cast[cstr] if index + 1 < argument_count else ""))
                     index <- index + 2
-            Request{name: parsed.name, path: parsed.path, version: parsed.version, registry: parsed.registry, development: parsed.development, valid: parsed.valid and (name_given(argument_count, slots) or Platform::c_string_length(parsed.path) > 0.usize()) and combination_valid(parsed)}
 
         # `request` with `flag` set to `value`, or invalid when `flag` is not
         # an option of `add`, is repeated, or has an empty value.
-        def with_option(request: Request, flag: cstr, value: cstr) -> Request:
-            usable: bool = request.valid and Platform::c_string_length(value) > 0.usize()
+        def with_option(request: mutable Request, flag: cstr, value: cstr) -> Request can[Memory.Allocate, Abort.Panic]:
+            request.valid <- Platform::c_string_length(value) > 0.usize()
             if Platform::c_string_equal(flag, "--path"):
-                Request{name: request.name, path: value, version: request.version, registry: request.registry, development: request.development, valid: usable and Platform::c_string_length(request.path) == 0.usize()}
-            elif Platform::c_string_equal(flag, "--version"):
-                Request{name: request.name, path: request.path, version: value, registry: request.registry, development: request.development, valid: usable and Platform::c_string_length(request.version) == 0.usize()}
-            elif Platform::c_string_equal(flag, "--registry"):
-                Request{name: request.name, path: request.path, version: request.version, registry: value, development: request.development, valid: usable and Platform::c_string_length(request.registry) == 0.usize()}
+                request.paths <- request.paths.push(value)
+            elif Platform::c_string_equal(flag, "--version") and Platform::c_string_length(request.version) == 0.usize():
+                request.version <- value
+            elif Platform::c_string_equal(flag, "--registry") and Platform::c_string_length(request.registry) == 0.usize():
+                request.registry <- value
             else:
-                Request{name: request.name, path: request.path, version: request.version, registry: request.registry, development: request.development, valid: false}
+                request.valid <- false
+            request
 
-        # A local path excludes the registry options, and `primary` is the
-        # only registry.
-        def combination_valid(request: Request) -> bool:
-            local: bool = Platform::c_string_length(request.path) > 0.usize()
-            no_registry: bool = Platform::c_string_length(request.version) == 0.usize() and Platform::c_string_length(request.registry) == 0.usize()
-            (not local or no_registry) and (Platform::c_string_length(request.registry) == 0.usize() or Platform::c_string_equal(request.registry, "primary"))
+        # `request`, or invalid when its options do not belong together.
+        def with_combination_checked(request: mutable Request) -> Request:
+            request.valid <- request.valid and combination_valid(request)
+            request
 
-        def name_given(argument_count: i64, slots: cstr&&) -> bool can[Unsafe.PointerCast]:
-            argument_count >= 3 and Platform::c_string_length(slots[2].cast[cstr]) > 0.usize() and slots[2].cast[cstr][0].u8() != 45
+        # Local paths exclude the registry options, and a name given with one
+        # is checked against that package. `--version` belongs to one name.
+        # `primary` is the only registry.
+        def combination_valid(request: Request&) -> bool:
+            no_version: bool = Platform::c_string_length(request.version) == 0.usize()
+            no_registry: bool = Platform::c_string_length(request.registry) == 0.usize()
+            if request.paths.count > 0.usize():
+                no_version and no_registry and (request.names.count == 0.usize() or (request.names.count == 1.usize() and request.paths.count == 1.usize()))
+            else:
+                request.names.count > 0.usize() and (no_version or request.names.count == 1.usize()) and (no_registry or Platform::c_string_equal(request.registry, "primary"))
 
-        # Add `name` at the newest stable release in its signed index.
-        def add_newest(name: cstr, development: bool) -> CliStatus::ExitStatus can[Global{Read,Write}, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+        def add_local(request: Request&) -> CliStatus::ExitStatus can[Global{Read,Write}, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             can Global{Read,Write}:
-                package: darray[u8] = ByteText::with_bounded_text([], name)
-                if name_before_range(package) is named:
-                    package_name: darray[u8] = ProjectFiles::with_null_terminator(named)
-                    range: darray[u8] = ByteText::with_range([], package, named.count + 1.usize(), package.count)
-                    add_requirement(((&package_name[0]).cast[cstr] can Unsafe.PointerCast), range, development)
+                edits: mutable darray[DependencyAddition::DependencyEdit] = []
+                for index in 0..<request.paths.count |edits|:
+                    edit: mutable DependencyAddition::DependencyEdit = DependencyAddition::empty_edit(true, request.development)
+                    if CliStatus::failure(DependencyAddition::read_local(request.names[0] if request.names.count > 0.usize() else "", request.paths[index], &edit)) is failed:
+                        return failed
+                    edits <- edits.push(edit)
+                DependencyAddition::add(edits)
+
+        def add_releases(request: Request&) -> CliStatus::ExitStatus can[Global{Read,Write}, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global{Read,Write}:
+                edits: mutable darray[DependencyAddition::DependencyEdit] = []
+                for index in 0..<request.names.count |edits|:
+                    edit: mutable DependencyAddition::DependencyEdit = DependencyAddition::empty_edit(false, request.development)
+                    if CliStatus::failure(read_named(ByteText::with_bounded_text([], request.names[index]), ByteText::with_bounded_text([], request.version), &edit)) is failed:
+                        return failed
+                    edits <- edits.push(edit)
+                DependencyAddition::add(edits)
+
+        # Read `NAME@RANGE`, or NAME with the range in `version`, or else at
+        # the newest stable release in its signed index.
+        def read_named(package: darray[u8], version: darray[u8], edit: mutable DependencyAddition::DependencyEdit&) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global.Read:
+                if version.count > 0.usize():
+                    DependencyAddition::read_release(package, version, edit)
+                elif name_before_range(package) is named:
+                    DependencyAddition::read_release(named, ByteText::with_range([], package, named.count + 1.usize(), package.count), edit)
                 elif looks_like_path(package):
                     path_needs_option(package)
                 elif not PackageIdentity::valid_name(package):
@@ -93,7 +122,7 @@ module AddCommand:
                 elif not ProjectContext::manifest_exists():
                     CliProblem::missing_manifest()
                 else:
-                    add_release(name, package, development)
+                    read_newest(package, edit)
 
         # The package name in `NAME@RANGE`, or null when `text` is not that.
         def name_before_range(text: darray[u8]&) -> darray[u8]? can[Memory.Allocate, Abort.Panic]:
@@ -119,8 +148,8 @@ module AddCommand:
                 CliOutput::write_error("\n")
                 CliStatus::usage
 
-        def add_release(name: cstr, package: darray[u8]&, development: bool) -> CliStatus::ExitStatus can[Global{Read,Write}, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
-            can Global{Read,Write}:
+        def read_newest(package: darray[u8]&, edit: mutable DependencyAddition::DependencyEdit&) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global.Read:
                 latest: mutable darray[u8] = []
                 status: Registry::ResultCode = NewestRelease::find(package, &latest)
                 if status != Registry::ResultCode.Ok:
@@ -128,14 +157,7 @@ module AddCommand:
                 elif latest.count == 0.usize():
                     no_stable_release(package)
                 else:
-                    add_requirement(name, ByteText::with_bytes(ByteText::with_text([], "^"), latest), development)
-
-        # Add `name` with `requirement`, passed on as a C string.
-        def add_requirement(name: cstr, requirement: darray[u8], development: bool) -> CliStatus::ExitStatus can[Global{Read,Write}, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
-            can Global{Read,Write}:
-                terminated: mutable darray[u8] = []
-                ByteText::append_terminated(&terminated, requirement)
-                ResolutionCommand::add_dependency(name, ((&terminated[0]).cast[cstr] can Unsafe.PointerCast), false, development)
+                    DependencyAddition::read_release(package, ByteText::with_bytes(ByteText::with_text([], "^"), latest), edit)
 
         def no_stable_release(package: darray[u8]&) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             can Global.Read:

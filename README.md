@@ -249,7 +249,7 @@ export ELISAPKG_INSTALL_PREFIX="$HOME/.elisapkg-example"
 unset ELISAPKG_INSTALL_PREFIX
 ```
 
-The install destination uses the manifest's package name. Without a custom prefix, the binary goes under `$HOME/.elisapkg/bin` in the [elisapkg home](docs/elisapkg-home.md). On Windows, `HOME` falls back to `USERPROFILE`. Use the full path to run it if that directory is missing from your `PATH`. Keep the same prefix for uninstall so it can find the receipt and check that the installed file still matches.
+A program is installed under the name of its `bin` target, so a package with several programs can have them all installed. Without a custom prefix, the binary goes under `$HOME/.elisapkg/bin` in the [elisapkg home](docs/elisapkg-home.md). On Windows, `HOME` falls back to `USERPROFILE`. Use the full path to run it if that directory is missing from your `PATH`. Keep the same prefix for uninstall so it can find the receipt and check that the installed file still matches.
 
 ### 6. Work on several packages at once
 
@@ -279,7 +279,7 @@ Run project commands from anywhere inside the project; elisapkg finds `elisapkg.
 
 | I want to… | Command | What it does |
 | --- | --- | --- |
-| Add a registry package | `add json-lite` | Adds the newest stable release that is not yanked as `^VERSION`. Give `--version RANGE` to choose the range yourself. |
+| Add a registry package | `add json-lite` | Adds the newest stable release that is not yanked as `^VERSION`. Give `--version RANGE` to choose the range yourself. `add json-lite text-tools@^2.0.0` adds several at once, or none if one fails. |
 | Add a sibling library | `add --path ../my-lib` | Adds a local dependency under the name in its manifest; `add my-lib --path ../my-lib` also checks that name. The path starts where you run the command; `elisapkg.json` stores it relative to the project. Local dependency builds require exactly one library target per dependency. |
 | Use a library only in tests | `add --path ../my-probe --dev` | Adds it to `dev-dependencies`, locks it with the other dependencies, compiles it into `test` targets, and leaves it out of `bin` and `lib` builds. A package with dev-dependencies cannot be packaged yet. |
 | Remove a dependency | `remove my-lib` | Removes it from `dependencies` or `dev-dependencies` and resolves the lockfile again. |
@@ -296,7 +296,7 @@ Run project commands from anywhere inside the project; elisapkg finds `elisapkg.
 | Build and run a program | `run`, or `run --bin app -- ARGS` | Builds the default binary target, then runs it in the directory you ran `elisapkg` from, passing the arguments after `--`. The command exits with the program's status. |
 | Build a release binary | `build --bin app --release` | Places the binary under `.elisapkg/build/release/`. |
 | Run the tests | `test`, or `test --test app-tests` for one | Builds and runs every test target declared in the manifest, printing `test NAME ... ok` or `FAILED` for each, then `test result: ok. 2 passed; 0 failed`. A failing target does not stop the others, and the command exits with the first failure's status. |
-| Install a local binary | `install --local`, or `install --local --bin app` for one of several | Builds the first `bin` target, or the named one, and installs it under `$HOME/.elisapkg/bin` by default. The destination uses the package name. `install --path PATH` installs the project at PATH. Installing again replaces the earlier version. |
+| Install a local binary | `install --local`, or `install --local --bin app` for one of several | Builds the first `bin` target, or the named one, and installs it under `$HOME/.elisapkg/bin` by default. The program gets the target's name. `install --path PATH` installs the project at PATH. Installing again replaces the earlier version. |
 | List installed binaries | `install --list` | Shows each installed program with its version and path. |
 | Remove that installation | `uninstall app` | Removes the binary only if it matches its installation receipt. |
 | Use the Elisa agent | `agent install`, then `agent ARGS` | Installs a released Elisa agent core, or with `agent link PATH` uses a local checkout, and runs its `elisa-agent` command. See [the elisapkg home](docs/elisapkg-home.md#the-elisa-agent). |
@@ -329,6 +329,7 @@ returns 128 plus the signal number, such as `139` for a segmentation fault.
 - **Frozen lock is stale:** Review the source or dependency changes. If they're intentional, run `resolve` and review the updated `elisapkg.lock`.
 - **The lockfile cannot be read:** `elisapkg.lock` is damaged, has merge conflicts, or was written by a newer elisapkg. Restore it from version control. Deleting it also works, but the next `resolve` may then select other versions.
 - **A project file could not be written:** elisapkg writes `elisapkg.lock` and the `.elisapkg` directory in the project. Check that both belong to you, for example after running elisapkg with `sudo`.
+- **Could not lock the project:** Commands started side by side in one project take turns, and each waits up to 10 seconds. If that was not enough, let the other command finish, then run this one again.
 - **Project transaction recovery failed:** Let any active package edit finish, then retry. If recovery still fails, preserve `elisapkg.json`, `elisapkg.lock` if present, and the files named `.elisapkg/transaction.*` together for inspection. Run `elisapkg doctor` for toolchain diagnostics while recovery is blocked.
 - **Sandbox unavailable:** Project builds run only inside the build sandbox: Seatbelt on macOS, Landlock on Linux, low integrity on Windows. On macOS, an installed `sandbox-exec` alone does not prove a profile can run. On Linux, `doctor` reports the Landlock version; a kernel without Landlock, or one booted without it in its `lsm=` list, cannot build projects. On Windows, a build stops if it cannot label its scratch directory or lower the compiler's integrity level.
 - **Windows signature checks fail:** Install OpenSSL under `C:\Program Files\OpenSSL`, or remove other users' write access to `C:\msys64`. See [compatibility](docs/compatibility.md#windows).

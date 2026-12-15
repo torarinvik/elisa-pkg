@@ -102,7 +102,19 @@ platform adapters, not a claim that hostile build code is fully contained.
 Manifest and lock edits hold a persistent `.elisapkg/transaction.flock`
 advisory lock and acquire an exclusive `.elisapkg/transaction.guard` directory
 before journaling state. Normal lockfile publication uses the same journal and
-lock, and records the replacement bytes before publishing them. Recovery must
+lock, and records the replacement bytes before publishing them. A command waits
+up to 10 seconds for a lock another one holds, so commands started side by side
+in one project take turns; a lockfile that already has the wanted bytes is not
+written again. An edit is still refused when the manifest or lockfile changed
+after it read them.
+
+Because commands overlap, the state in `.elisapkg` is judged only while holding
+the lock, except in a project that has no lock file yet. The temporary files that
+replace `elisapkg.json` and `elisapkg.lock` (`elisapkg.lock.tmp.*`) are never part
+of a package's sources. Creating a lock file is tried again when macOS reports it
+missing, which happens when several processes create it at the same moment.
+
+Recovery must
 acquire the advisory lock before replaying a journal; the kernel releases it if
 the process exits, allowing a later invocation to recover a stale guard. The
 guard remains as a compatibility boundary for concurrent older invocations.
@@ -193,7 +205,12 @@ cover swapped inodes, writable prefixes and ancestors, symlinked components,
 writable binary or receipt directories, journal recovery states, and macOS ACL
 cases in `scripts/test.sh`.
 
-Installing a package again replaces it, as Cargo and pip do, by running the
+A program is installed under the name of its `bin` target, as with Cargo, so one
+package can have several programs installed. `install --list` and `uninstall` use
+the same name. Earlier versions used the package's name; where the two differ,
+`uninstall PACKAGE` removes the old copy.
+
+Installing a program again replaces it, as Cargo and pip do, by running the
 verified removal above and then a new installation under the same lock. A file
 without a receipt, or one that no longer matches its receipt, is never
 replaced. The new binary is built and verified before the old one is removed,
@@ -624,3 +641,18 @@ of the package.
   to see. A `*` is refused, since it would otherwise match nothing.
 
 Fixture: `scripts/cli/ignore_regression.py`.
+
+## D-024: what interrupted builds leave
+
+A build copies its sources into a private directory below `.elisapkg/build` and
+removes it when it ends. Stopping it with Ctrl-C skips that, and each copy can be
+as large as the project. Catching the signal would not cover a crash or a lost
+terminal, so the next build cleans up instead, as `clean` does.
+
+A directory may also belong to a build that is still running. Every build
+therefore holds a shared `flock` on `.elisapkg/build.flock` until its process
+ends, and directories are removed only by a process that gets the lock
+exclusively without waiting. Only the directories' own names are removed, below
+`.elisapkg/build`, and links are not followed. A failure to lock or remove is
+ignored, since a build does not depend on it. Fixture:
+`scripts/cli/interrupted_build_regression.py`.

@@ -1,0 +1,216 @@
+# Declare dependencies in elisapkg.json: check what `elisapkg add` was asked
+# for, edit the manifest once for all of it, and resolve.
+include "../../json.elisa"
+include "../../package/manifest.elisa"
+include "../../package/manifest_edits.elisa"
+include "../../package/model.elisa"
+include "../../package/package_identity.elisa"
+include "../../platform.elisa"
+include "../../project/files.elisa"
+include "../../project/manifest.elisa"
+include "../../project/manifest_diagnosis.elisa"
+include "../../project/transaction.elisa"
+include "../../resolution/semver.elisa"
+include "../../text/bytes.elisa"
+include "../output.elisa"
+include "../project_context.elisa"
+include "../resolution.elisa"
+include "../status.elisa"
+include "../messages/problems.elisa"
+
+module DependencyAddition:
+    public:
+        # A dependency to add: a local package or a registry requirement.
+        struct DependencyEdit:
+            alias: mutable darray[u8]
+            local: bool
+            dependency_path: mutable darray[u8]
+            requirement: mutable darray[u8]
+            # Whether the entry goes under `dev-dependencies`.
+            development: bool
+
+        def empty_edit(local: bool, development: bool) -> DependencyEdit:
+            DependencyEdit{alias: [], local: local, dependency_path: [], requirement: [], development: development}
+
+        # Read the local package at `path`. Without a `name` it is added under
+        # the name in its own manifest.
+        def read_local(name: cstr, path: cstr, edit: mutable DependencyEdit&) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global.Read:
+                ByteText::append_bounded_text(&edit.alias, name)
+                return CliProblem::invalid_package_name(edit.alias) if edit.alias.count > 0.usize() and not PackageIdentity::valid_name(edit.alias)
+                edit.dependency_path <- ProjectContext::path_from_project(ByteText::with_bounded_text([], path))
+                return invalid_value(edit.dependency_path, "` does not exist\n") if edit.dependency_path.count > 0.usize() and edit.dependency_path[0] == 47
+                (CliStatus::success if edit.alias.count > 0.usize() else read_alias_at_path(edit)) if Manifest::valid_dependency_path(edit.dependency_path) else invalid_value(edit.dependency_path, "` is not a usable dependency path: give a relative path such as ../my-lib, without backslashes, quotes, control characters or `//`\n")
+
+        # Read the package `name` with a version range.
+        def read_release(name: darray[u8]&, requirement: darray[u8]&, edit: mutable DependencyEdit&) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global.Read:
+                edit.alias <- name.clone()
+                edit.requirement <- requirement.clone()
+                CliProblem::invalid_package_name(edit.alias) if not PackageIdentity::valid_name(edit.alias) else CliStatus::success if requirement_valid(edit.requirement) else invalid_value(edit.requirement, "` is not a stable version range, such as 1.2.0, ^1.2.0, ~1.2.0 or >=1.0.0, <2.0.0\n")
+
+        # Declare every dependency in `edits` and resolve, all in one edit.
+        # Nothing changes when one is refused or the resolution fails.
+        def add(edits: darray[DependencyEdit]&) -> CliStatus::ExitStatus can[Global{Read,Write}, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global{Read,Write}:
+                return CliProblem::missing_manifest() if not ProjectContext::manifest_exists()
+                return CliStatus::security_failed if not ProjectTransaction::recover()
+                before: mutable darray[u8] = []
+                if CliStatus::failure(apply_additions(edits, &before)) is failed:
+                    return failed
+                for index in 0..<edits.count |status: i64 = CliStatus::success| -> status:
+                    status <- report_unchanged(edits[index]) if declares_same(before, edits[index]) else report_added(edits[index])
+
+    private:
+        # Check the new dependencies against the manifest, which is kept in
+        # `raw`, publish the edited manifest, and resolve. A manifest that already
+        # declares all of them stays as it is.
+        def apply_additions(edits: darray[DependencyEdit]&, raw: mutable darray[u8]&) -> CliStatus::ExitStatus can[Global{Read,Write}, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global{Read,Write}:
+                root: mutable darray[u8] = [46]
+                updated: darray[u8] = |root, raw|
+                    root_name: mutable darray[u8] = []
+                    return CliProblem::invalid_manifest() if not ResolutionCommand::read_root_manifest(&root, raw, &root_name)
+                    for index in 0..<edits.count |manifest: mutable darray[u8] = raw.clone()| -> manifest:
+                        continue if declares_same(manifest, edits[index])
+                        if CliStatus::failure(refusal(manifest, root_name, edits[index])) is failed:
+                            return failed
+                        manifest <- with_dependency(manifest, edits[index])
+                CliStatus::success if ByteText::equal(updated, raw) else ResolutionCommand::committed_edit(ResolutionCommand::publish_and_resolve(root, raw, updated, "error: could not add the dependency; the manifest has reached a size limit\n"), "error: dependency edit failed and the original manifest could not be restored\n")
+
+        # Say why `edit` cannot be added to the manifest `raw`, if it cannot.
+        def refusal(raw: darray[u8]&, root_name: darray[u8]&, edit: DependencyEdit&) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global.Read:
+                if ByteText::equal(edit.alias, root_name):
+                    CliProblem::own_name_dependency()
+                elif ResolutionCommand::declares_dependency(raw, edit.alias):
+                    CliProblem::dependency_already_declared(edit.alias)
+                elif edit.local and not local_dependency_matches(edit):
+                    report_mismatched_dependency(edit)
+                else:
+                    CliStatus::success
+
+        # The manifest `raw` with `edit`, or empty when it would be too large.
+        def with_dependency(raw: darray[u8]&, edit: DependencyEdit&) -> darray[u8] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            ManifestEdits::append_path(raw, dependency_key(edit), edit.alias, edit.dependency_path) if edit.local else ManifestEdits::append_registry(raw, dependency_key(edit), edit.alias, edit.requirement)
+
+        # Take the alias of a local dependency from the manifest at its path.
+        def read_alias_at_path(edit: mutable DependencyEdit&) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global.Read:
+                dependency_version: mutable darray[u8] = []
+                CliStatus::success if ProjectManifest::load_at(edit.dependency_path, &edit.alias, &dependency_version) else report_mismatched_dependency(edit)
+
+        def invalid_value(value: darray[u8]&, explanation: cstr) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global.Read:
+                CliOutput::write_error("error: `")
+                CliOutput::write_bytes(2, value)
+                CliOutput::write_error(explanation)
+                CliStatus::usage
+
+        def requirement_valid(requirement: darray[u8]&) -> bool can[Memory.Allocate, Abort.Panic]:
+            parsed_requirement: mutable SemVer::Requirement = SemVer::Requirement{lower: Model::Version{major: 0, minor: 0, patch: 0, prerelease: false}, upper: Model::Version{major: 0, minor: 0, patch: 0, prerelease: false}, has_lower: false, has_upper: false, include_lower: false, include_upper: false}
+            SemVer::parse_requirement(requirement, &parsed_requirement)
+
+        # Whether the manifest already declares `edit` exactly: in the same
+        # section, from the same path or with the same version range.
+        def declares_same(raw: darray[u8]&, edit: DependencyEdit&) -> bool can[Memory.Allocate, Abort.Panic]:
+            # The first and last byte of the declared entry's object, or
+            # empty when the section does not declare the alias.
+            object_bounds: darray[usize] =
+                span_start: mutable usize = 0.usize()
+                span_end: mutable usize = 0.usize()
+                if Manifest::find_entry_span(raw, dependency_key(edit), edit.alias, &span_start, &span_end):
+                    object_start: usize =
+                        for index in span_start..<span_end |found: usize = span_end| -> found:
+                            found <- index if found == span_end and raw[index] == 123
+                    [object_start, span_end - 1.usize()]
+                else:
+                    []
+            return false if object_bounds.count == 0.usize() or (not edit.local and edit.requirement.count == 0.usize())
+            declared: mutable darray[u8] = []
+            Json::object_string_value(raw, object_bounds[0], object_bounds[1], "path" if edit.local else "version", &declared) and ByteText::equal(declared, edit.dependency_path if edit.local else edit.requirement)
+
+        def report_unchanged(edit: DependencyEdit&) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global.Read:
+                CliOutput::write_ok("`")
+                CliOutput::write_bytes(1, edit.alias)
+                CliOutput::write_ok("` is already a dev-dependency " if edit.development else "` is already a dependency ")
+                CliOutput::write_ok("from " if edit.local else "with version ")
+                CliOutput::write_bytes(1, edit.dependency_path if edit.local else edit.requirement)
+                CliOutput::write_ok("; nothing changed\n")
+                CliStatus::success
+
+        # The manifest object the edit adds to.
+        def dependency_key(edit: DependencyEdit&) -> cstr:
+            "dev-dependencies" if edit.development else "dependencies"
+
+        # A local dependency must be added under the name its own manifest
+        # declares. Name that package, or say why there is none.
+        def report_mismatched_dependency(edit: DependencyEdit&) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global.Read:
+                _ =
+                    dependency_name: darray[u8] =
+                        name: mutable darray[u8] = []
+                        version: mutable darray[u8] = []
+                        name if ProjectManifest::load_at(edit.dependency_path, &name, &version) else []
+                    CliOutput::write_error("error: `")
+                    CliOutput::write_bytes(2, edit.dependency_path)
+                    if dependency_name.count == 0.usize():
+                        report_unusable_dependency(edit.dependency_path)
+                    else:
+                        CliOutput::write_error("` holds the package `")
+                        CliOutput::write_bytes(2, dependency_name)
+                        CliOutput::write_error("`; a local dependency is added under its own name:\n    elisapkg add ")
+                        CliOutput::write_bytes(2, dependency_name)
+                        CliOutput::write_error(" --path ")
+                        CliOutput::write_bytes(2, edit.dependency_path)
+                        CliOutput::write_error("\n")
+                CliStatus::resolution_failed
+
+        # Finish "error: `PATH" by saying why PATH holds no package: it is
+        # not a directory, it has no manifest, or its manifest is invalid.
+        def report_unusable_dependency(path: darray[u8]&) -> void can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global.Read:
+                _ =
+                    # The null-terminated canonical path, or empty when
+                    # nothing is there; is_directory refuses `..`.
+                    canonical: darray[u8] =
+                        resolved: mutable darray[u8] = []
+                        found: bool = ProjectFiles::canonical_existing_path(path, &resolved)
+                        resolved <- resolved.push(0)
+                        resolved if found else []
+                    directory: bool = canonical.count > 0.usize() and Platform::is_directory((&canonical[0]).cast[cstr] can Unsafe.PointerCast) == 1
+                    raw: darray[u8] =
+                        manifest: mutable darray[u8] = []
+                        manifest if Platform::read_bounded_file(ProjectFiles::path_join(path, "elisapkg.json"), Json::maximum_document_bytes, &manifest) else []
+                    if canonical.count == 0.usize():
+                        CliOutput::write_error("` does not exist\n")
+                    elif not directory:
+                        CliOutput::write_error("` is not a directory\n")
+                    elif raw.count == 0.usize():
+                        CliOutput::write_error("` has no elisapkg.json; to make it a library package, run `elisapkg init --lib` in it\n")
+                    else:
+                        CliOutput::write_error("/elisapkg.json` is not a valid manifest: ")
+                        CliOutput::write_bytes(2, ManifestDiagnosis::first_problem(raw, path))
+                        CliOutput::write_error("\n")
+
+        def local_dependency_matches(edit: DependencyEdit&) -> bool can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            dependency_name: mutable darray[u8] = []
+            dependency_version: mutable darray[u8] = []
+            ProjectManifest::load_at(edit.dependency_path, &dependency_name, &dependency_version) and ByteText::equal(edit.alias, dependency_name)
+
+        # Print what `add` changed. Returns success for the command to exit with.
+        def report_added(edit: DependencyEdit&) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global.Read:
+                CliOutput::write_ok("added ")
+                CliOutput::write_ok("local " if edit.local else "registry ")
+                CliOutput::write_ok("dev-dependency " if edit.development else "dependency ")
+                CliOutput::write_bytes(1, edit.alias)
+                if edit.local:
+                    CliOutput::write_ok(" from ")
+                    CliOutput::write_bytes(1, edit.dependency_path)
+                else:
+                    CliOutput::write_ok(" with requirement ")
+                    CliOutput::write_bytes(1, edit.requirement)
+                CliOutput::write_ok("\n")
+                CliStatus::success

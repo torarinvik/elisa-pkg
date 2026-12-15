@@ -4,6 +4,7 @@ include "../../archive.elisa"
 include "../../integrity.elisa"
 include "../../json.elisa"
 include "../../package/assembly.elisa"
+include "../../package/dependency_entry.elisa"
 include "../../package/model.elisa"
 include "../../package/targets.elisa"
 include "../../platform.elisa"
@@ -82,6 +83,32 @@ module PackageCommand:
             package_start: usize = Json::root_value_offset(raw, "package")
             not Json::object_has_key(raw, package_start, Json::object_end(raw, package_start), field)
 
+        # The name of the first dependency that is a folder on this machine,
+        # or nothing. The manifest is valid.
+        def first_local_dependency(raw: darray[u8]&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            start: usize = Json::root_value_offset(raw, "dependencies")
+            return [] if start >= raw.count
+            finish: usize = Json::object_end(raw, start)
+            while cursor < finish and name.count == 0.usize() |name: mutable darray[u8] = [], cursor: usize = Json::skip_whitespace(raw, start + 1.usize(), finish)| -> name:
+                entry: mutable DependencyEntry::Span = DependencyEntry::Span{name_start: 0, name_end: 0, object_start: 0, object_end: 0}
+                break name if not DependencyEntry::read(raw, cursor, finish, &entry)
+                name <- [raw[index] for index in entry.name_start..<entry.name_end] if Json::object_has_key(raw, entry.object_start, entry.object_end, "path") else []
+                cursor <- DependencyEntry::next_start(raw, entry.object_end, finish)
+
+        # Say that a local dependency is not in the archive, so that nobody
+        # else can build the package. Whether there is one.
+        def local_dependency_reported(label: cstr, raw: darray[u8]&) -> bool can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global.Read:
+                _ =
+                    message: darray[u8] =
+                        named: darray[u8] =
+                            name: darray[u8] = first_local_dependency(raw)
+                            return false if name.count == 0.usize()
+                            ByteText::with_bytes(ByteText::with_text(ByteText::with_text([], label), "the dependency `"), name)
+                        ByteText::with_text(named, "` is a folder on this machine, which the package does not contain\n  others can build the package only if it comes from a registry; see docs/manifest.md\n")
+                    CliOutput::write_bytes(2, message)
+                true
+
         # Release archives carry no test-only dependencies yet (decision D-019).
         def report_development_dependencies() -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             can Global.Read:
@@ -125,6 +152,7 @@ module PackageCommand:
                 report_missing_metadata(raw)
                 if not ReleaseMetadata::optional_object_empty(raw, "dev-dependencies"):
                     return report_development_dependencies()
+                _ = local_dependency_reported("warning: ", raw)
                 # Checked first, so a stale lock is not blamed on the internal --frozen.
                 return CliProblem::lock_out_of_date(CliStatus::resolution_failed) if not lock_current(start, raw, package_name, package_version)
                 return CliStatus::resolution_failed if ResolutionCommand::resolve(start, frozen_lock_options(), false, false) != CliStatus::success
@@ -150,6 +178,7 @@ module PackageCommand:
             can Global{Read,Write}:
                 if not ReleaseMetadata::optional_object_empty(raw, "dev-dependencies"):
                     return report_development_dependencies()
+                return CliStatus::usage if local_dependency_reported("error: ", raw)
                 lock: mutable darray[u8] = []
                 lock_status: i64 = read_release_lock(start, raw, &lock)
                 lock_status if lock_status != CliStatus::success else validate_release_sources(options, raw, lock)

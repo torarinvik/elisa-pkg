@@ -201,6 +201,29 @@ with tempfile.TemporaryDirectory(prefix='cli-review-', dir=ROOT / 'build') as di
         env=install_environment, capture_output=True, text=True, timeout=120,
         check=False)
     assert never_installed.returncode == 7 and 'no program by that name is installed' in never_installed.stderr, never_installed
+    # Several local packages are added together, or not at all.
+    for name in ('one', 'two', 'user'):
+        run([BIN, 'new', name, *(['--lib'] if name != 'user' else [])], cwd=work, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    manifest = (work / 'user/elisapkg.json').read_bytes()
+    refused = subprocess.run([BIN, 'add', '--path', '../one', '--path', '../missing'], cwd=work / 'user', capture_output=True, text=True, check=False)
+    assert refused.returncode == 3 and (work / 'user/elisapkg.json').read_bytes() == manifest, refused
+    run([BIN, 'add', '--path', '../one', '--path', '../two'], cwd=work / 'user', stdout=subprocess.DEVNULL)
+    assert sorted(json.loads((work / 'user/elisapkg.json').read_text())['dependencies']) == ['one', 'two']
+    # Each program of a package is installed under its own name.
+    run([BIN, 'new', 'several'], cwd=work, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    several = json.loads((work / 'several/elisapkg.json').read_text())
+    several['targets'] = [{'name': name, 'kind': 'bin', 'entry': f'src/{name}.elisa'} for name in ('first', 'second')]
+    (work / 'several/elisapkg.json').write_text(json.dumps(several))
+    for status, name in enumerate(('first', 'second'), start=3):
+        (work / f'several/src/{name}.elisa').write_text(f'def main() -> i64:\n    {status}\n')
+    for arguments in (['--local'], ['--local', '--bin', 'second']):
+        run([BIN, 'install', *arguments], cwd=work / 'several', env=install_environment,
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    for status, name in enumerate(('first', 'second'), start=3):
+        assert subprocess.run([work / 'install-prefix/bin' / name], check=False).returncode == status, name
+    run([BIN, 'uninstall', 'first'], env=install_environment, stdout=subprocess.DEVNULL)
+    assert [path.name for path in (work / 'install-prefix/bin').iterdir()] == ['second']
+    run([BIN, 'uninstall', 'second'], env=install_environment, stdout=subprocess.DEVNULL)
 
     external = work / 'external'
     external.mkdir()

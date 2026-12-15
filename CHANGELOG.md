@@ -83,6 +83,18 @@ change behaviour.
 - `--manifest-path` can also come before the command.
 - `ignore` in `elisapkg.json` leaves files and folders such as `node_modules`
   or large data sets out of builds and packages.
+- A manifest or workspace file that starts with a byte order mark is refused with
+  a message that names the mark, instead of a position that looks correct.
+- `add` takes several packages at once, as in `add one two@^2.0.0` or
+  `add --path ../one --path ../two`. If one cannot be added, none is.
+- `install` gives a program the name of its `bin` target instead of the package's,
+  so installing a package's second program no longer replaces the first.
+- The copies of the sources that interrupted builds left in `.elisapkg/build` are
+  removed by the next build and by `clean`.
+- `publish --dry-run` refuses a package with a local dependency, which nobody
+  else could build, and `package` warns about it.
+- Commands started side by side in one project wait for each other instead of
+  failing, and `build` no longer rewrites a lockfile that is already current.
 - An `include` that cannot be read is reported at the project's own file, also in
   a project with dependencies, with a note on how to use a dependency.
 - An invalid `elisapkg-workspace.json` is explained: which member is wrong, and
