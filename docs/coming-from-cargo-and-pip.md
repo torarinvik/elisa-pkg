@@ -41,7 +41,9 @@ elisapkg does not do yet.
 
 Shared options work as in Cargo: `--manifest-path`, `--locked`, `--offline`,
 `--frozen`, `--quiet`, `--verbose`, `--color` and `--workspace`. The short
-forms `-q`, `-v` and `-r` (for `--release`) work too, and `--quiet`,
+forms `-q`, `-v` and `-r` (for `--release`) work too, as do `b`, `c`, `r` and
+`t` for `build`, `check`, `run` and `test`. An option's value may follow a space
+or an equals sign: `--bin app` or `--bin=app`. `--quiet`,
 `--verbose` and `--color` may come before the command, as in
 `elisapkg -q build`. Misspelled commands and options get a "did you mean"
 suggestion, and commands elisapkg names differently, such as `pip list` or

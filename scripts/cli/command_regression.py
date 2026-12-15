@@ -201,6 +201,20 @@ with tempfile.TemporaryDirectory(prefix='cli-review-', dir=ROOT / 'build') as di
         env=install_environment, capture_output=True, text=True, timeout=120,
         check=False)
     assert never_installed.returncode == 7 and 'no program by that name is installed' in never_installed.stderr, never_installed
+    # An option's value may follow `=`, and Cargo's one-letter commands work.
+    run([BIN, 'new', 'spelled', '--name=equal'], cwd=work, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    for arguments, status, output in (
+            (['b', '--bin=equal'], 0, 'built .elisapkg/build/equal'),
+            (['--color=never', 'c', '--profile=release'], 0, 'checked equal (bin)'),
+            (['--manifest-path=.', 'r', '--bin=equal', '--', '--bin=kept'], 0, 'Hello, world!'),
+            (['t'], 0, 'no test targets'), (['build', '--bin='], 2, '`--bin` needs a value'),
+            (['build', '--profile=fast'], 2, '`--profile` takes debug or release, not `fast`'),
+            (['build', '--json=1'], 2, 'unexpected argument `--json=1`'),
+            (['new', '../other', '--lib=x'], 2, 'unexpected argument `--lib=x`'),
+            (['new', '../other', 'extra'], 2, 'give one PATH'),
+            (['new', '../other', '--vcs', 'git'], 2, 'unexpected argument `--vcs`')):
+        spelled = subprocess.run([BIN, *arguments], cwd=work / 'spelled', capture_output=True, text=True, timeout=120, check=False)
+        assert spelled.returncode == status and output in spelled.stdout + spelled.stderr, (arguments, spelled)
     # Several local packages are added together, or not at all.
     for name in ('one', 'two', 'user'):
         run([BIN, 'new', name, *(['--lib'] if name != 'user' else [])], cwd=work, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
