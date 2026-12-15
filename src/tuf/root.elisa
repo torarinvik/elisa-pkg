@@ -1,0 +1,90 @@
+# The TUF root: the file that says which keys may sign everything else.
+#
+# A client starts from a root it was given, and replaces it only with the next
+# version, signed by enough keys of both the old root and the new one.
+include "../json.elisa"
+include "../text/bytes.elisa"
+include "../tuf.elisa"
+include "./header.elisa"
+include "./members.elisa"
+include "./role_keys.elisa"
+include "./signatures.elisa"
+
+module TufRoot:
+    public:
+        # Check a root that arrived with the client: it must follow the profile
+        # and be signed by its own keys. Where it came from is the caller's
+        # responsibility, because anyone can sign a root of their own.
+        def verify_initial(root: darray[u8]&) -> Tuf::ValidationCode can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            problem: Tuf::ValidationCode = profile_problem(root)
+            verify_by(root, root) if problem == Tuf::ValidationCode.WellFormed else problem
+
+        # Check that `candidate` may replace the already trusted root. Expiry is
+        # not checked: an expired root may lead to its successor, and only the
+        # last one must still be valid.
+        def verify_successor(trusted: darray[u8]&, candidate: darray[u8]&) -> Tuf::ValidationCode can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            problem: Tuf::ValidationCode = profile_problem(candidate)
+            if problem != Tuf::ValidationCode.WellFormed:
+                problem
+            elif TufHeader::version(candidate) - 1.u64() != TufHeader::version(trusted):
+                Tuf::ValidationCode.UnexpectedVersion
+            else:
+                signed_by_trusted: Tuf::ValidationCode = verify_by(candidate, trusted)
+                verify_by(candidate, candidate) if signed_by_trusted == Tuf::ValidationCode.WellFormed else signed_by_trusted
+
+        # Check a top-level role's metadata against a checked root's keys.
+        def verify_role(metadata: darray[u8]&, root: darray[u8]&, role: cstr) -> Tuf::ValidationCode can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            keys_start: usize = TufMembers::start_of(root, TufHeader::signed_start(root), "keys", 123)
+            role_start: usize = TufMembers::start_of(root, TufMembers::start_of(root, TufHeader::signed_start(root), "roles", 123), role, 123)
+            TufSignatures::verify_role(metadata, root, keys_start, role_start) if keys_start != TufMembers::missing and role_start != TufMembers::missing else Tuf::ValidationCode.MalformedRole
+
+    private:
+        def verify_by(root: darray[u8]&, signer: darray[u8]&) -> Tuf::ValidationCode can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            verify_role(root, signer, "root")
+
+        # What keeps `root` from being a root of the selected profile.
+        def profile_problem(root: darray[u8]&) -> Tuf::ValidationCode can[Memory.Allocate, Abort.Panic]:
+            header: Tuf::ValidationCode = TufHeader::problem(root, "root")
+            contents_problem(root, TufHeader::signed_start(root)) if header == Tuf::ValidationCode.WellFormed else header
+
+        def contents_problem(root: darray[u8]&, signed: usize) -> Tuf::ValidationCode can[Memory.Allocate, Abort.Panic]:
+            # The profile needs versioned file names. Only `true` starts with `t`.
+            return Tuf::ValidationCode.MalformedMetadata if TufMembers::start_of(root, signed, "consistent_snapshot", 116) == TufMembers::missing
+            keys: darray[Json::Entry] =
+                keys_start: usize = TufMembers::start_of(root, signed, "keys", 123)
+                return Tuf::ValidationCode.MalformedMetadata if keys_start == TufMembers::missing
+                Json::entries(root, keys_start)
+            roles: darray[Json::Entry] =
+                roles_start: usize = TufMembers::start_of(root, signed, "roles", 123)
+                return Tuf::ValidationCode.MalformedMetadata if roles_start == TufMembers::missing
+                Json::entries(root, roles_start)
+            key_status: Tuf::ValidationCode = keys_problem(root, keys)
+            roles_problem(root, roles, keys) if key_status == Tuf::ValidationCode.WellFormed else key_status
+
+        # Every key must be usable, also those no role lists.
+        def keys_problem(root: darray[u8]&, keys: darray[Json::Entry]&) -> Tuf::ValidationCode can[Memory.Allocate, Abort.Panic]:
+            return Tuf::ValidationCode.ResourceLimit if keys.count > Tuf::maximum_root_keys
+            for index in 0..<keys.count |problem: Tuf::ValidationCode = Tuf::ValidationCode.WellFormed| -> problem:
+                break problem if problem != Tuf::ValidationCode.WellFormed
+                problem <- TufRoleKeys::key_problem(root, keys[index].value_start, ByteText::with_range([], root, keys[index].name_start, keys[index].name_end))
+
+        # The four top-level roles must be there, `mirrors` may be, and no other.
+        def roles_problem(root: darray[u8]&, roles: darray[Json::Entry]&, keys: darray[Json::Entry]&) -> Tuf::ValidationCode can[Memory.Allocate, Abort.Panic]:
+            for index in 0..<roles.count |problem: Tuf::ValidationCode = Tuf::ValidationCode.WellFormed, required: i64 = 0| -> problem if problem != Tuf::ValidationCode.WellFormed or required == 4 else Tuf::ValidationCode.MalformedRole:
+                return problem if problem != Tuf::ValidationCode.WellFormed
+                role: Json::Entry = roles[index]
+                required <- required + 1 if is_required_role(root, role)
+                problem <- role_problem(root, role, keys) if is_required_role(root, role) or ByteText::range_equals_text(root, role.name_start, role.name_end, "mirrors") else Tuf::ValidationCode.MalformedRole
+
+        def is_required_role(root: darray[u8]&, role: Json::Entry) -> bool:
+            ByteText::range_equals_text(root, role.name_start, role.name_end, "root") or ByteText::range_equals_text(root, role.name_start, role.name_end, "timestamp") or ByteText::range_equals_text(root, role.name_start, role.name_end, "snapshot") or ByteText::range_equals_text(root, role.name_start, role.name_end, "targets")
+
+        # A role needs distinct, listed keys and a threshold they can reach.
+        def role_problem(root: darray[u8]&, role: Json::Entry, keys: darray[Json::Entry]&) -> Tuf::ValidationCode can[Memory.Allocate, Abort.Panic]:
+            return Tuf::ValidationCode.MalformedRole if root[role.value_start] != 123
+            role_keys: TufRoleKeys::RoleKeys = TufRoleKeys::of_role(root, role.value_start)
+            return Tuf::ValidationCode.MalformedRole if role_keys.identifiers.count == 0.usize() or role_keys.threshold == 0.u64()
+            for index in 0..<(role_keys.identifiers.count / TufRoleKeys::key_identifier_size) |root, keys, role_keys|:
+                return Tuf::ValidationCode.MalformedKey if TufRoleKeys::key_value(root, keys, TufRoleKeys::item(role_keys.identifiers, index, TufRoleKeys::key_identifier_size)) == TufMembers::missing
+            # With every key signing, only the list itself can be at fault.
+            Tuf::precheck_signature_key_identifiers(role_keys.identifiers, role_keys.identifiers, role_keys.threshold)
