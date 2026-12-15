@@ -107,6 +107,8 @@ change behaviour.
   `add --path ../one --path ../two`. If one cannot be added, none is.
 - `install` gives a program the name of its `bin` target instead of the package's,
   so installing a package's second program no longer replaces the first.
+- Stopping a build with Ctrl-C also stops the compiler, which used to keep running
+  and could write files that `clean` had just removed.
 - The copies of the sources that interrupted builds left in `.elisapkg/build` are
   removed by the next build and by `clean`.
 - `publish --dry-run` refuses a package with a local dependency, which nobody

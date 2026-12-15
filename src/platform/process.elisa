@@ -4,6 +4,86 @@ include "./errors.elisa"
 include "./libc.elisa"
 include "./process_values.elisa"
 
+# Hold back the signals that ask elisapkg to stop, so that it can stop its
+# child and remove private files first. A held signal waits, and takes effect as
+# usual when it is released. Windows has no such signals; there the child's job
+# ends with elisapkg.
+module NativeInterruption:
+    public:
+        # Hold the signals back. Returns what `release` restores.
+        def hold() -> darray[u8] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            previous: mutable darray[u8] = []
+            previous <- previous.resize(signal_set_bytes)
+            static if not ELISA_TARGET_OS_WINDOWS:
+                _ =
+                    signals: mutable darray[u8] = stopping_signals()
+                    native_sigprocmask(block_signals, ((&signals[0]).cast[void&] can Unsafe.PointerCast), ((&previous[0]).cast[mutable void&] can Unsafe.PointerCast))
+            previous
+
+        # Stop holding them back. One that is waiting ends this process here.
+        def release(previous: darray[u8]&) -> void can[Unsafe.PointerCast]:
+            requires previous.count == signal_set_bytes
+            static if not ELISA_TARGET_OS_WINDOWS:
+                _ = native_sigprocmask(replace_signals, ((&previous[0]).cast[void&] can Unsafe.PointerCast), null)
+
+        # In a forked child: let the signals through again, since the program
+        # it executes inherits which ones are held back.
+        def release_in_child() -> void can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            static if not ELISA_TARGET_OS_WINDOWS:
+                _ =
+                    signals: mutable darray[u8] = stopping_signals()
+                    native_sigprocmask(unblock_signals, ((&signals[0]).cast[void&] can Unsafe.PointerCast), null)
+
+        # Whether a signal that asks to stop is waiting to be released.
+        def waiting() -> bool can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            static if ELISA_TARGET_OS_WINDOWS:
+                return false
+            pending: mutable darray[u8] = []
+            pending <- pending.resize(signal_set_bytes)
+            return false if native_sigpending((&pending[0]).cast[mutable void&] can Unsafe.PointerCast) != 0
+            for signal in 1..<(terminate_signal + 1) |found: bool = false| -> found:
+                found <- found or (asks_to_stop(signal) and native_sigismember(((&pending[0]).cast[void&] can Unsafe.PointerCast), signal) == 1)
+
+    private:
+        # These numbers are the same on macOS and Linux.
+        const hang_up_signal: i32 = 1
+        const interrupt_signal: i32 = 2
+        const quit_signal: i32 = 3
+        const terminate_signal: i32 = 15
+        # Room for a signal set (4 bytes on macOS, 128 on Linux) and for a
+        # `struct sigaction` (16 and 152), which begins with its handler.
+        const signal_set_bytes: usize = 128.usize()
+        const signal_action_bytes: usize = 256.usize()
+        static if ELISA_TARGET_OS_MACOS:
+            const block_signals: i32 = 1
+            const unblock_signals: i32 = 2
+            const replace_signals: i32 = 3
+        static else:
+            const block_signals: i32 = 0
+            const unblock_signals: i32 = 1
+            const replace_signals: i32 = 2
+
+        def asks_to_stop(signal: i32) -> bool:
+            signal == hang_up_signal or signal == interrupt_signal or signal == quit_signal or signal == terminate_signal
+
+        static if not ELISA_TARGET_OS_WINDOWS:
+            # The signals that ask to stop, without those this process ignores:
+            # a build started with `nohup` outlives its terminal.
+            def stopping_signals() -> darray[u8] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+                signals: mutable darray[u8] = []
+                signals <- signals.resize(signal_set_bytes)
+                _ = native_sigemptyset((&signals[0]).cast[mutable void&] can Unsafe.PointerCast)
+                for signal in 1..<(terminate_signal + 1) |signals|:
+                    if asks_to_stop(signal) and not ignored(signal):
+                        _ = native_sigaddset(((&signals[0]).cast[mutable void&] can Unsafe.PointerCast), signal)
+                signals
+
+            # Whether this process ignores `signal`: its handler is SIG_IGN, 1.
+            def ignored(signal: i32) -> bool can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+                action: mutable darray[u8] = []
+                action <- action.resize(signal_action_bytes)
+                native_sigaction(signal, null, ((&action[0]).cast[mutable void&] can Unsafe.PointerCast)) == 0 and NativeProcessValues::seconds(action) == 1
+
 module NativeProcess:
     public:
         def fork() -> i64:
@@ -105,6 +185,7 @@ module NativeProcess:
                 0
 
         # Return zero after reaping the child and put its wait status in status.
+        # A held-back signal that asks elisapkg to stop kills the child: -4.
         def waitpid_timeout(child_process_identifier: i64, status: mutable i32&, timeout_milliseconds: i64) -> i64 can[Memory.Allocate, Unsafe.PointerCast]:
             status <- 0
             return -22 if not valid_child_process_identifier(child_process_identifier) or timeout_milliseconds <= 0
@@ -137,6 +218,9 @@ module NativeProcess:
                     elif now >= deadline:
                         reap_status: i64 = terminate_and_reap(child_process_identifier, status)
                         return reap_status if reap_status != 0 else -110
+                    elif NativeInterruption::waiting():
+                        reap_status: i64 = terminate_and_reap(child_process_identifier, status)
+                        return reap_status if reap_status != 0 else -4
                     elif not interrupted:
                         # A stream of signals must not bypass the deadline check,
                         # so an interrupted wait retries without sleeping.
