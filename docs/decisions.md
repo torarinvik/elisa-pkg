@@ -684,3 +684,20 @@ release, and who signed it. Both are left out.
 A lock is accepted only when its registry records are byte for byte what
 elisapkg writes for them, so an added member or other spacing is refused.
 Fixture: `scripts/tuf/lock_regression.py`.
+
+## D-026: signing a release list takes two commands and no key
+
+`elisapkg registry release` writes the bytes to sign, and `registry sign` takes
+the signature. One command that reads a private key would be shorter, but then
+every publisher's key would pass through elisapkg. Two steps also work with a
+hardware key, and for a package that several people have to sign for.
+
+- **The copy of the registry is checked first**, with the same refresh as any
+  client, so a list is never based on forged or older files.
+- **`sign` accepts only the next list of that package.** A list prepared before
+  someone else published would undo their change.
+- **A list expires after one year.** A shorter time would make publishers sign
+  often without any change. Hiding a newer list is limited by the registry's
+  own timestamp, which should expire much sooner.
+
+Fixture: `scripts/tuf/publisher_regression.py`.

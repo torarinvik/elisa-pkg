@@ -41,6 +41,8 @@ class Registry:
         self.extra: dict[str, dict[str, object]] = {}
         # Release lists that a publisher made and signed, by package.
         self.published: dict[str, bytes] = {}
+        # How many of a package's keys have to sign its list.
+        self.threshold = 1
 
     def copy(self) -> "Registry":
         return copy.deepcopy(self)
@@ -74,7 +76,7 @@ class Registry:
             if package in self.published:
                 path.write_bytes(self.published[package])
             meta[f"package-{package}.json"] = described(path, number)
-            roles.append({"name": f"package-{package}", "keyids": [signer.identifier for signer in self.signers["alpha"]], "threshold": 1, "terminating": True, "paths": [f"packages/{package}/*/*.tar"]})
+            roles.append({"name": f"package-{package}", "keyids": [signer.identifier for signer in self.signers["alpha"]], "threshold": self.threshold, "terminating": True, "paths": [f"packages/{package}/*/*.tar"]})
         delegations = {"keys": {signer.identifier: signer.key for signer in self.signers["alpha"]}, "roles": roles}
         listed = self.write(folder, f"{version['targets']}.targets.json", "targets", signed("targets", version["targets"], targets={}, delegations=delegations))
         meta["targets.json"] = described(listed, version["targets"])
