@@ -187,7 +187,7 @@ default the file is
 `trust/<sha256-of-registry-root>.state` in the
 [elisapkg home](elisapkg-home.md); set
 `ELISAPKG_TRUST_STATE` to an absolute path when an isolated state location is
-needed. Trust-state operations hold an exclusive, nonblocking kernel `flock`
+needed. Trust-state operations hold an exclusive kernel `flock`
 on a persistent protected regular file at `<state>.lock`; the inode is never
 removed, and the kernel releases the lock after process exit or a crash. A
 pre-existing legacy lock directory fails closed and requires manual removal

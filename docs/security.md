@@ -151,8 +151,8 @@ across this migration must preserve and verify the expected key out of band.
 An explicit override containing any unscoped v2
 package rows fails closed because their registry provenance cannot be recovered.
 Legacy v1 records without metadata identity fail closed rather than being
-migrated. Updates hold a nonblocking
-kernel `flock` on a persistent protected regular file at `<state>.lock`; the
+migrated. Updates hold an exclusive
+kernel `flock`, waiting at most 10 seconds for it, on a persistent protected regular file at `<state>.lock`; the
 inode stays in place and the kernel releases ownership after a process crash.
 The complete state is published with a durable atomic rename. A pre-existing
 legacy lock directory fails closed and is never removed automatically while an
@@ -370,7 +370,8 @@ diagnostic `error:` or `warning:` and show the source line it points at; a
 compiler that predates that format ignores it.
 
 Local installation uses a persistent regular lock file and an exclusive
-nonblocking kernel `flock` shared by install and uninstall. The lock inode is
+kernel `flock` shared by install and uninstall. A second installer waits at most
+10 seconds for it, then fails without changing anything. The lock inode is
 never removed: unlinking it could let concurrent processes lock different
 inodes for the same prefix. The descriptor is close-on-exec, and the kernel
 releases its lock when the process exits, including after a crash. The lock file
