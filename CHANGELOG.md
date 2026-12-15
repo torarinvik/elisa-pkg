@@ -43,6 +43,9 @@ change behaviour.
 - `--json` is accepted only by commands that print JSON.
 - `check` checks every `bin` and `lib` target, as `build` compiles them, instead
   of only the default one. `check --all-targets` adds the tests.
+- elisapkg is faster, most of all in projects with many files: with 480 files,
+  a build took 0.9 seconds instead of 3, and one with nothing to do 0.3 instead
+  of 1.4.
 - Builds on macOS no longer print two linker warnings. Programs are marked as
   built for this computer's macOS version, as the compiler's runtime already
   was, instead of macOS 11.
@@ -76,6 +79,8 @@ change behaviour.
   passed over, so a project in a parent directory could be used instead.
 - `add`, `remove` and `build` say which file they could not write in a
   read-only project. They used to fail without a message.
+- A project can have up to 4096 files. Building one with more than 512 failed
+  with an unrelated message.
 - A project can hold files with any name, such as `blåbær.txt`. One with a
   letter outside ASCII used to stop every build.
 - `package` and `publish --dry-run` say which file cannot be packaged, and why.

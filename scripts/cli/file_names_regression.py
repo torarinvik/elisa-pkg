@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Local builds accept any file name; a package explains what it cannot hold."""
+"""Local builds accept any file name and many files; a package explains what
+it cannot hold."""
 import os
 from pathlib import Path
 import subprocess
@@ -73,6 +74,12 @@ def check_selection(work):
     for index in range(600):
         (many / 'src' / f'{index}.txt').write_text('x\n')
     expect_refusal(many, 'error: a package holds at most 512 files')
+    # That limit is for packages: a project can be larger and still build.
+    assert elisapkg(many, 'build').returncode == 0
+    for index in range(600, 4100):
+        (many / 'src' / f'{index}.txt').write_text('x\n')
+    result = elisapkg(many, 'build')
+    assert result.returncode == 3 and 'at most 4096 files and 256 MiB' in result.stderr, result
 
     elsewhere = project(work, 'elsewhere')
     manifest = elsewhere / 'elisapkg.json'

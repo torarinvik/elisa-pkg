@@ -68,7 +68,7 @@ ELISA_STAGE1_BIN="$STAGE1" \
 ELISA_ALLOW_STALE_STAGE1="${ELISA_ALLOW_STALE_STAGE1:-0}" \
 ELISA_STAGE1_SEMANTIC_GATE=1 \
 ELISA_RUNTIME_OBJ="$RUNTIME" \
-  "$WRAPPER" ${lint_flags[@]+"${lint_flags[@]}"} -emit exe -o "$staged_binary" "$ROOT/src/main.elisa"
+  "$WRAPPER" ${lint_flags[@]+"${lint_flags[@]}"} -O2 -emit exe -o "$staged_binary" "$ROOT/src/main.elisa"
 
 if [[ ! -f "$staged_binary" || -L "$staged_binary" || ! -s "$staged_binary" || ! -x "$staged_binary" ]]; then
   echo "error: compiler did not produce a nonempty executable file" >&2

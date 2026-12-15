@@ -27,9 +27,11 @@ module NativeSnapshotTree:
             cleanup_package_snapshot_contents(destination)
 
     private:
-        const snapshot_maximum_entries: usize = 512.usize()
+        # What resolution accepts as one package, so that a project that
+        # resolves can also be built.
+        const snapshot_maximum_entries: usize = 4096.usize()
         const snapshot_collection_entries: usize = snapshot_maximum_entries + 2.usize()
-        const snapshot_maximum_total_bytes: usize = 67108864.usize()
+        const snapshot_maximum_total_bytes: usize = 268435456.usize()
         const snapshot_io_buffer_bytes: usize = 65536.usize()
 
         # The validated, opened source and destination roots of one snapshot.
@@ -140,9 +142,8 @@ module NativeSnapshotTree:
 
         # collect_files supplies the shared reserved-path and credential
         # filters and emits deterministic absolute paths. Its own walker is
-        # bounded at 4096 entries and 16 MiB; this stricter output bound limits
-        # this API to 512 files with paths no longer than 4096 bytes. Returns
-        # the collected byte count, or a negative errno with the roots open.
+        # bounded at 4096 entries and 16 MiB. Returns the collected byte
+        # count, or a negative errno with the roots open.
         def collect_source_paths(roots: SnapshotRoots&, paths: mutable darray[u8]&) -> i64 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             paths <- paths.resize(snapshot_collection_entries * (SnapshotPaths::maximum_path_bytes + 1.usize()))
             collected: i64 =
@@ -189,7 +190,7 @@ module NativeSnapshotTree:
         # policy, and copy it. Returns 0 or a negative errno.
         def admit_and_copy(roots: SnapshotRoots&, relative: darray[u8]&, entries: mutable usize&, copied_paths: mutable darray[u8]&, created_directories: mutable darray[u8]&, total_bytes: mutable usize&, byte_limit: usize) -> i64 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             entries <- entries + 1.usize()
-            -22 if entries > snapshot_maximum_entries or not SnapshotPaths::relative_path_safe(relative) else -13 if PackagePathPolicy::credential_path_forbidden(relative) or PackagePathPolicy::reserved_source_path_forbidden(relative) else snapshot_copy_one(roots.source_file_descriptor, roots.destination_file_descriptor, relative, copied_paths, created_directories, total_bytes, byte_limit)
+            -75 if entries > snapshot_maximum_entries else -22 if not SnapshotPaths::relative_path_safe(relative) else -13 if PackagePathPolicy::credential_path_forbidden(relative) or PackagePathPolicy::reserved_source_path_forbidden(relative) else snapshot_copy_one(roots.source_file_descriptor, roots.destination_file_descriptor, relative, copied_paths, created_directories, total_bytes, byte_limit)
 
         # A terminated relative path and the offset of its leaf component.
         struct ParentPath:
@@ -239,17 +240,15 @@ module NativeSnapshotTree:
             destination_open_errno: i64 = NativeErrors::negative_errno()
             (-5 if PlatformNative::close_three_error(source_parent, source_file, destination_parent, 0) != 0 else destination_open_errno) if destination_file < 0 else finish_copy(source_parent, source_file, destination_parent, destination_file, relative, copied_paths, total_bytes, byte_limit)
 
-        # Record the destination for cleanup, copy and flush the contents, and
-        # close all four descriptors. Returns 0 or a negative errno.
+        # Record the destination for cleanup, copy the contents, and close all
+        # four descriptors. Returns 0 or a negative errno. The copy is not
+        # flushed to the disk: it is read back and checked right away, and is
+        # worthless after a crash.
         def finish_copy(source_parent: i64, source_file: i64, destination_parent: i64, destination_file: i64, relative: darray[u8]&, copied_paths: mutable darray[u8]&, total_bytes: mutable usize&, byte_limit: usize) -> i64 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             ByteText::append_terminated(copied_paths, relative)
 
             failed: mutable i64 = copy_file_contents(source_file, destination_file, total_bytes, byte_limit)
-            if failed == 0 and native_fsync(destination_file) != 0:
-                failed <- NativeErrors::negative_errno()
             failed <- -5 if not PlatformNative::close_both(source_file, destination_file) and failed == 0
-            if failed == 0 and native_fsync(destination_parent) != 0:
-                failed <- NativeErrors::negative_errno()
             failed <- -5 if not PlatformNative::close_both(source_parent, destination_parent) and failed == 0
             failed
 
