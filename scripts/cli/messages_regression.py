@@ -112,6 +112,17 @@ def check_help(work, home):
         assert f'did you mean `{meant}`?' in result.stderr, (command, result)
     repeated = elisapkg(['build', '--release', '--release'], work / 'app', home)
     assert 'did you mean' not in repeated.stderr, repeated
+    # An option that takes a value says what is wrong with it.
+    for arguments, expected in (
+            (['build', '--lib'], '`--lib` needs a value, as in `--lib NAME`'),
+            (['build', '--bin', 'a', '--bin', 'b'], '`--bin` may be given only once'),
+            (['build', '--bin', 'a', '--lib', 'b'], 'give only one of --bin, --lib and --test'),
+            (['build', '--profile', 'fast'], '`--profile` takes debug or release, not `fast`'),
+            (['build', '--release', '--profile', 'debug'], 'give --profile or --release, not both'),
+            (['build', '--color', 'purple'], '`--color` takes auto, always or never, not `purple`'),
+            (['test', '--bin', 'app'], 'unexpected argument `--bin` for `elisapkg test`')):
+        result = elisapkg(arguments, work / 'app', home)
+        assert result.returncode == 2 and f'error: {expected}\n' in result.stderr, (arguments, result)
     for flag in ('--version', '-V', 'version'):
         assert elisapkg([flag], work, home).stdout.startswith('elisapkg '), flag
 
