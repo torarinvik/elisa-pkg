@@ -39,6 +39,9 @@ change behaviour.
 - `--json` is accepted only by commands that print JSON.
 - `check` checks every `bin` and `lib` target, as `build` compiles them, instead
   of only the default one. `check --all-targets` adds the tests.
+- A build without a compiler says how to set one up, and `doctor` shows only
+  what depends on this computer.
+- `test --test NAME` lists the test targets when NAME is not one.
 - Installing a program again replaces the version elisapkg installed earlier.
   It used to require `uninstall` first. Other files are still never replaced.
 - `uninstall NAME` no longer needs `--local`.
