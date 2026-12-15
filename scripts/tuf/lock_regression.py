@@ -113,6 +113,7 @@ def check_reading(locks: Locks) -> None:
         "another source": ('"type":"signed-registry"', '"type":"registry"'),
         "an added member": ('"archive-size":2048', '"archive-size":2048,"url":"https://example.com"'),
         "a repeated member": ('"archive-size":2048', '"archive-size":2048,"archive-size":2048'),
+        "a second list of packages": ('"local-packages": []', '"local-packages": [],\n  "packages": []'),
         "other spacing": ('"archive-size":2048', '"archive-size": 2048'),
         "an invalid name": ('"name":"alpha"', '"name":"Al/pha"'),
         "an invalid registry": ('"registry":"main"', '"registry":"../main"'),
