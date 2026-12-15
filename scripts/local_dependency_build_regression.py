@@ -185,11 +185,11 @@ def main() -> int:
             [{"name": "leaf-tool", "kind": "bin", "entry": "src/main.elisa"}],
             {},
         )
-        require(cli(root, "resolve"), 0, "resolve dependency without a library target")
-        missing = cli(root, "build", "--frozen")
-        require(missing, 6, "reject dependency without a library target")
-        if "local dependency graph is invalid" not in missing.stdout:
-            raise SystemExit(f"missing library target failed for an unexpected reason:\n{missing.stdout}")
+        for command in (("resolve",), ("build",), ("build", "--frozen")):
+            missing = cli(root, *command)
+            require(missing, 3, f"{command} rejects a dependency without a library target")
+            if command != ("build", "--frozen") and "has no library" not in missing.stdout:
+                raise SystemExit(f"missing library target failed for an unexpected reason:\n{missing.stdout}")
 
         (leaf / "src" / "extra.elisa").write_text(
             "module LeafExtra:\n"
@@ -206,11 +206,11 @@ def main() -> int:
             ],
             {},
         )
-        require(cli(root, "resolve"), 0, "resolve dependency with ambiguous libraries")
-        ambiguous = cli(root, "build", "--frozen")
-        require(ambiguous, 6, "reject dependency with multiple library targets")
-        if "local dependency graph is invalid" not in ambiguous.stdout:
-            raise SystemExit(f"ambiguous library targets failed unexpectedly:\n{ambiguous.stdout}")
+        for command in (("resolve",), ("build",), ("build", "--frozen")):
+            ambiguous = cli(root, *command)
+            require(ambiguous, 3, f"{command} rejects a dependency with multiple library targets")
+            if command != ("build", "--frozen") and "has several libraries" not in ambiguous.stdout:
+                raise SystemExit(f"ambiguous library targets failed unexpectedly:\n{ambiguous.stdout}")
 
         write_manifest(
             root / "elisapkg.json", "root-app",

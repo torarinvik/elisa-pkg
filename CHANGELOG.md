@@ -81,6 +81,8 @@ change behaviour.
   read-only project. They used to fail without a message.
 - `ignore` in `elisapkg.json` leaves files and folders such as `node_modules`
   or large data sets out of builds and packages.
+- `add` and `resolve` refuse a local package without a library, or with several,
+  and say so. Only `build` used to fail, with an unrelated message.
 - A project can have up to 4096 files. Building one with more than 512 failed
   with an unrelated message.
 - A project can hold files with any name, such as `blåbær.txt`. One with a
