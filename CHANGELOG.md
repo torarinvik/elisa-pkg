@@ -76,6 +76,10 @@ change behaviour.
   passed over, so a project in a parent directory could be used instead.
 - `add`, `remove` and `build` say which file they could not write in a
   read-only project. They used to fail without a message.
+- A project can hold files with any name, such as `blåbær.txt`. One with a
+  letter outside ASCII used to stop every build.
+- `package` and `publish --dry-run` say which file cannot be packaged, and why.
+  They failed without a message, also for files the package leaves out.
 - `new` and `init` accept paths with `..`, such as `elisapkg new ../app`.
 - `install --local` accepts `--release` and `--profile`, which its help always
   listed.

@@ -7,6 +7,7 @@ include "../json.elisa"
 include "../package_path_policy.elisa"
 include "../platform.elisa"
 include "../project/files.elisa"
+include "../project/local_dependency_diagnosis.elisa"
 include "../source/fingerprint.elisa"
 include "../text/bytes.elisa"
 include "./receipt.elisa"
@@ -30,8 +31,15 @@ module PackageAssembly:
         def archive_bytes(raw: darray[u8]&, target: darray[u8]&, out: mutable darray[u8]&) -> bool can[Global.Read, Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Console.Write]:
             can Global.Read:
                 out.resize(0)
-                paths: mutable darray[u8] = []
-                false if not collect_paths(raw, target, &paths) else Archive::write_ustar_from_paths(paths, out)
+                written: bool =
+                    paths: mutable darray[u8] = []
+                    return false if not collect_paths(raw, target, &paths)
+                    Archive::write_ustar_from_paths(paths, out)
+                if written:
+                    true
+                else:
+                    CliOutput::write_error("error: the package could not be archived; its files must stay readable and together take at most 64 MiB\n")
+                    false
 
         # Call after the CLI validates that the lock matches the manifest and tree.
         def write_outputs(start: darray[u8]&, raw: darray[u8]&, lock_raw: darray[u8]&, entry: darray[u8]&, package_name: darray[u8]&, package_version: darray[u8]&, manifest_digest: darray[u8]&, lock_digest: darray[u8]&) -> Code can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
@@ -86,7 +94,7 @@ module PackageAssembly:
         def publish_persisted_archive(start: darray[u8]&, archive_path: darray[u8]&, persisted_archive: darray[u8]&, package_name: darray[u8]&, package_version: darray[u8]&, manifest_digest: darray[u8]&, lock_digest: darray[u8]&) -> Code can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             can Global.Read:
                 digest: mutable darray[u8] = []
-                Code.OutputFailure if not Integrity::sha256_hex(persisted_archive, &digest) or not publish_to_cache(archive_path, digest) or not write_receipt(start, package_name, package_version, manifest_digest, lock_digest, digest) else report_packaged(package_name, package_version, archive_path, digest)
+                Code.OutputFailure if not Integrity::sha256_hex(persisted_archive, &digest) or not publish_to_cache(archive_path, digest) or not write_receipt(start, package_name, package_version, manifest_digest, lock_digest, digest) else report_packaged(package_name, package_version, digest)
 
         def write_receipt(start: darray[u8]&, package_name: darray[u8]&, package_version: darray[u8]&, manifest_digest: darray[u8]&, lock_digest: darray[u8]&, digest: darray[u8]&) -> bool can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Console.Write]:
             receipt: darray[u8] = PackageReceipt::encode(package_name, package_version, manifest_digest, lock_digest, digest)
@@ -146,15 +154,13 @@ module PackageAssembly:
         def replaced_corrupt_blob(blob_name: cstr, archive_source_name: cstr, digest: darray[u8]&) -> bool can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             Cache::verify_blob(digest) or (make_named_directory(Cache::quarantine_directory) and Cache::quarantine_blob(digest) and Platform::create_hard_link(archive_source_name, blob_name) == 0)
 
-        def report_packaged(package_name: darray[u8]&, package_version: darray[u8]&, archive_path: darray[u8]&, digest: darray[u8]&) -> Code can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+        def report_packaged(package_name: darray[u8]&, package_version: darray[u8]&, digest: darray[u8]&) -> Code can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             can Global.Read:
                 CliOutput::write_ok("packaged ")
                 CliOutput::write_bytes(1, package_name)
                 CliOutput::write_ok(" ")
                 CliOutput::write_bytes(1, package_version)
-                CliOutput::write_ok(" -> ")
-                CliOutput::write_bytes(1, archive_path)
-                CliOutput::write_ok(" sha256:")
+                CliOutput::write_ok(" -> .elisapkg/package.tar sha256:")
                 CliOutput::write_bytes(1, digest)
                 CliOutput::write_ok("\n")
                 Code.Ok
@@ -169,7 +175,19 @@ module PackageAssembly:
                 collected: i64 =
                     buffer_raw: mutable u8& = (&buffer[0]).cast[mutable u8&] can Unsafe.PointerCast
                     Platform::collect_files(".", buffer_raw, buffer.count)
-                collected >= 0 and select_collected(raw, target, buffer, collected.usize(), out)
+                select_collected(raw, target, buffer, collected.usize(), out) if collected >= 0 else report_unreadable_tree()
+
+        # The project's files could not be listed. Always false.
+        def report_unreadable_tree() -> bool can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global.Read:
+                _ =
+                    problem: darray[u8] =
+                        root: darray[u8] = [46]
+                        LocalDependencyDiagnosis::unusable_file_problem(root)
+                    CliOutput::write_error("error: ")
+                    CliOutput::write_bytes(2, problem)
+                    CliOutput::write_error("the project's files cannot be listed; a project holds at most 4096 files\n" if problem.count == 0.usize() else "\n")
+                false
 
         # The project root must resolve and must not be a credential directory.
         def project_root_allowed() -> bool can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
@@ -202,18 +220,36 @@ module PackageAssembly:
         # NUL-terminated, to `out`. The target entry must be among them.
         def select_listed_paths(raw: darray[u8]&, target: darray[u8]&, buffer: darray[u8]&, collected: usize, patterns: PatternRanges&, out: mutable darray[u8]&) -> bool can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             can Global.Read:
-                selection: PathSelection = while cursor < collected |out, cursor: usize = 0.usize(), glob: GlobBudget = GlobBudget{work_remaining: PackageSelection::maximum_work, rows_remaining: PackageSelection::maximum_rows, exhausted: false}, found: PathSelection = PathSelection{selected: 0.usize(), target_found: false}| -> found:
-                    path: darray[u8] = [buffer[index] for index in cursor..<entry_end(buffer, cursor, collected)]
-                    return false if cursor + path.count >= collected
-                    return false if path.count == 0.usize() or PackageSelection::publish_path_forbidden(path) or not path_selected(raw, target, patterns, path, &glob, &found, out)
-                    cursor <- cursor + path.count + 1.usize()
-                selection.selected > 0.usize() and selection.target_found
+                complete: bool =
+                    selection: PathSelection = while cursor < collected |out, cursor: usize = 0.usize(), glob: GlobBudget = GlobBudget{work_remaining: PackageSelection::maximum_work, rows_remaining: PackageSelection::maximum_rows, exhausted: false}, found: PathSelection = PathSelection{selected: 0.usize(), target_found: false}| -> found:
+                        path: darray[u8] = [buffer[index] for index in cursor..<entry_end(buffer, cursor, collected)]
+                        return false if cursor + path.count >= collected
+                        return false if path.count == 0.usize() or not path_selected(raw, target, patterns, path, &glob, &found, out)
+                        cursor <- cursor + path.count + 1.usize()
+                    selection.selected > 0.usize() and selection.target_found
+                if complete:
+                    true
+                else:
+                    CliOutput::write_error("error: the package would not hold `")
+                    CliOutput::write_bytes(2, target)
+                    CliOutput::write_error("`, the source of its first target; change `include` or `exclude` in elisapkg.json\n")
+                    false
 
         # Record `path` when the patterns include it.
         def path_selected(raw: darray[u8]&, target: darray[u8]&, patterns: PatternRanges&, path: darray[u8]&, glob: mutable GlobBudget&, found: mutable PathSelection&, out: mutable darray[u8]&) -> bool can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             can Global.Read:
                 verdict: i64 = path_verdict(raw, patterns, path, glob)
-                verdict != path_budget_exhausted and (verdict != path_included or recorded_path(path, target, found, out))
+                verdict != path_budget_exhausted and (verdict != path_included or (portable_path(path) and recorded_path(path, target, found, out)))
+
+        # Whether an archive can hold `path` on every system, or say that it
+        # cannot.
+        def portable_path(path: darray[u8]&) -> bool can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global.Read:
+                return true if path.count <= PackagePathPolicy::maximum_archive_path_bytes and not PackageSelection::publish_path_forbidden(path)
+                CliOutput::write_error("error: `")
+                CliOutput::write_bytes(2, path)
+                CliOutput::write_error("` cannot be packaged\n\n  a path in a package has at most 99 characters, all of them ASCII, and no\n  `\\` or `:`, so that it works on every system; rename the file, or leave it\n  out with `exclude` in elisapkg.json\n")
+                false
 
         def entry_end(buffer: darray[u8]&, start: usize, limit: usize) -> usize:
             while position < limit and buffer[position] != 0 |position: usize = start| -> position:
@@ -236,8 +272,11 @@ module PackageAssembly:
                 CliOutput::write_error("error: package include/exclude patterns exceeded the bounded matching budget\n")
                 path_budget_exhausted
 
-        def recorded_path(path: darray[u8]&, target: darray[u8]&, found: mutable PathSelection&, out: mutable darray[u8]&) -> bool can[Memory.Allocate, Abort.Panic]:
-            return false if found.selected >= PackagePathPolicy::maximum_package_archive_entries
+        def recorded_path(path: darray[u8]&, target: darray[u8]&, found: mutable PathSelection&, out: mutable darray[u8]&) -> bool can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            if found.selected >= PackagePathPolicy::maximum_package_archive_entries:
+                can Global.Read:
+                    CliOutput::write_error("error: a package holds at most 512 files; leave some out with `include` or `exclude` in elisapkg.json\n")
+                return false
             ByteText::append(out, path)
             out.push(0)
             found.selected <- found.selected + 1.usize()
