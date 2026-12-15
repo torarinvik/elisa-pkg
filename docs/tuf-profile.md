@@ -16,7 +16,8 @@ No command uses any of this yet, and remote operations stay disabled.
 | Durable rollback protection for accepted versions | Built (`Registry`) |
 | Checking a root, and replacing it with the next version | Built (`TufRoot`) |
 | Saving accepted roots, and refreshing them in order | Missing |
-| Timestamp, snapshot and targets, with expiry and version links | Missing |
+| Timestamp, snapshot and targets, with expiry, exact bytes and version links | Built (`TufChain`) |
+| Refusing a snapshot that drops a package or moves one back | Built (`TufChain`) |
 | Package delegations and release targets | Missing |
 | Downloads over HTTPS | Missing |
 | Official conformance suite and independent security review | Missing |
@@ -220,6 +221,10 @@ precursor. Its tests may be retained to cover Elisa policy and filesystem
 boundaries, but production trust must come from the full TUF chain above.
 
 ## Required conformance and security evidence
+
+One rule here is stricter than TUF: a timestamp or snapshot must give the length
+and SHA-256 digest of each file it describes, which TUF leaves optional. The
+conformance suite's metadata must therefore include both.
 
 Before network support is enabled, fixtures must cover:
 

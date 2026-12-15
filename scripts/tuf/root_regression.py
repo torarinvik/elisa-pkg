@@ -10,7 +10,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 
-from fixtures import CODES, ROOT, Signer, compile_probe
+from fixtures import ROLES, ROOT, Checks, Signer, compile_probe, root_for
 
 
 PROBE = f'''include "{ROOT / "src/tuf/root.elisa"}"
@@ -32,32 +32,6 @@ def main(argument_count: i64, argument_vector: mutable void&) -> i64 can[Memory.
     return 90 if not ByteText::parse_unsigned_decimal(other, 0.usize(), other.count, &now)
     101 if TufHeader::expired(root, now) else 100
 '''
-
-ROLES = ("root", "timestamp", "snapshot", "targets")
-
-
-def root_for(signers: list[Signer], threshold: int, version: int = 1) -> dict[str, object]:
-    role = {"keyids": [signer.identifier for signer in signers], "threshold": threshold}
-    return {"_type": "root", "spec_version": "1.0.31", "version": version, "expires": "2030-01-02T03:04:05Z", "consistent_snapshot": True,
-            "keys": {signer.identifier: signer.key for signer in signers}, "roles": {name: dict(role) for name in ROLES}}
-
-
-class Checks:
-    def __init__(self, probe: Path, work: Path) -> None:
-        self.probe, self.work = probe, work
-
-    def write(self, name: str, signed: object, signers: list[Signer]) -> Path:
-        path = self.work / name
-        path.write_text(json.dumps({"signed": signed, "signatures": [signer.sign(signed) for signer in signers]}), encoding="utf-8")
-        return path
-
-    def run(self, *arguments: object) -> int:
-        return subprocess.run([str(self.probe), *map(str, arguments)], timeout=60, check=False).returncode
-
-    def expect(self, description: str, code: int, expected: str) -> None:
-        names = {index: name for name, index in CODES.items()}
-        assert code == CODES[expected], f"{description}: expected {expected}, got {names.get(code, code)}"
-
 
 def check_initial(checks: Checks, first: Signer, second: Signer, stranger: Signer) -> None:
     good = root_for([first, second], 2)
