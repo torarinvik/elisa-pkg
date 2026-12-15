@@ -1,0 +1,118 @@
+# The releases in a package's signed file.
+#
+# Each target is one archive at `packages/NAME/VERSION/SHA256.tar`. Its
+# `custom.elisapkg` object repeats the identity and gives the dependencies, so
+# a release can be resolved before its archive is downloaded.
+include "../integrity.elisa"
+include "../json.elisa"
+include "../package/model.elisa"
+include "../package/package_identity.elisa"
+include "../platform/path_order.elisa"
+include "../resolution/semver.elisa"
+include "../text/bytes.elisa"
+include "../tuf.elisa"
+include "./header.elisa"
+include "./members.elisa"
+
+module TufReleases:
+    public:
+        # What keeps a package's checked file from being a list of its
+        # releases in the registry with the identity `registry`.
+        def problem(metadata: darray[u8]&, package: darray[u8]&, registry: darray[u8]&) -> Tuf::ValidationCode can[Memory.Allocate, Abort.Panic]:
+            targets: darray[Json::Entry] =
+                start: usize = TufMembers::start_of(metadata, TufHeader::signed_start(metadata), "targets", 123)
+                return Tuf::ValidationCode.MalformedMetadata if start == TufMembers::missing
+                Json::entries(metadata, start)
+            return Tuf::ValidationCode.ResourceLimit if targets.count > Tuf::maximum_targets_per_package_role
+            # One version has one archive, whatever its digest.
+            for index in 0..<targets.count |versions: mutable darray[darray[u8]] = []| -> Tuf::ValidationCode.DuplicateRelease if has_repeated_row(versions) else Tuf::ValidationCode.WellFormed:
+                versions <-
+                    version: darray[u8] = version_in_path(metadata, targets[index], package)
+                    return Tuf::ValidationCode.MalformedRelease if not valid_release(metadata, targets[index], version, package, registry)
+                    versions.push(version)
+
+    private:
+        const digest_length: usize = 64.usize()
+        const archive_suffix: cstr = ".tar"
+
+        # The version in a release's path, or nothing when the path has another
+        # form or belongs to another package.
+        def version_in_path(metadata: darray[u8]&, target: Json::Entry, package: darray[u8]&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            version: darray[u8] =
+                path: darray[u8] = ByteText::with_range([], metadata, target.name_start, target.name_end)
+                prefix: darray[u8] = ByteText::with_text(ByteText::with_bytes(ByteText::with_text([], "packages/"), package), "/")
+                # A slash, the digest and the suffix follow the version.
+                version_end: usize =
+                    tail_length: usize = 1.usize() + digest_length + ByteText::text_length(archive_suffix)
+                    return [] if path.count <= prefix.count + tail_length or not ByteText::starts_with(path, prefix)
+                    path.count - tail_length
+                return [] if path[version_end] != 47 or not ByteText::range_equals_text(path, path.count - ByteText::text_length(archive_suffix), path.count, archive_suffix)
+                ByteText::with_range([], path, prefix.count, version_end)
+            version if is_stable_version(version) else []
+
+        # Three numbers and nothing more. The parser refuses build parts.
+        def is_stable_version(version: darray[u8]&) -> bool:
+            parsed: mutable Model::Version = Model::Version{major: 0, minor: 0, patch: 0, prerelease: false}
+            PackageIdentity::parse_version(version, &parsed) and not parsed.prerelease
+
+        def valid_release(metadata: darray[u8]&, target: Json::Entry, version: darray[u8]&, package: darray[u8]&, registry: darray[u8]&) -> bool can[Memory.Allocate, Abort.Panic]:
+            return false if version.count == 0.usize() or not has_members(metadata, target.value_start, 3.usize())
+            length: u64 = TufMembers::positive_number(metadata, target.value_start, "length")
+            if length == 0.u64() or length > Tuf::maximum_archive_bytes or not names_its_digest(metadata, target):
+                false
+            else:
+                custom: usize = TufMembers::start_of(metadata, target.value_start, "custom", 123)
+                has_members(metadata, custom, 1.usize()) and valid_details(metadata, TufMembers::start_of(metadata, custom, "elisapkg", 123), version, package, registry)
+
+        # The path must name the digest that the archive is checked against.
+        def names_its_digest(metadata: darray[u8]&, target: Json::Entry) -> bool can[Memory.Allocate, Abort.Panic]:
+            digest: darray[u8] =
+                hashes: usize = TufMembers::start_of(metadata, target.value_start, "hashes", 123)
+                return false if not has_members(metadata, hashes, 1.usize())
+                TufMembers::text(metadata, hashes, "sha256")
+            digest_start: usize = target.name_end - ByteText::text_length(archive_suffix) - digest_length
+            Integrity::valid_sha256_hex(digest) and ByteText::range_equals(metadata, digest_start, digest_start + digest_length, digest)
+
+        def valid_details(metadata: darray[u8]&, details: usize, version: darray[u8]&, package: darray[u8]&, registry: darray[u8]&) -> bool can[Memory.Allocate, Abort.Panic]:
+            return false if:
+                not has_members(metadata, details, 8.usize())
+                TufMembers::positive_number(metadata, details, "schema-version") != 1.u64()
+                not ByteText::equal_text(TufMembers::text(metadata, details, "archive-format"), "ustar-v1")
+                not ByteText::equal(TufMembers::text(metadata, details, "registry"), registry)
+                not ByteText::equal(TufMembers::text(metadata, details, "package"), package)
+                not ByteText::equal(TufMembers::text(metadata, details, "version"), version)
+                not is_status(TufMembers::text(metadata, details, "status"))
+                not is_requirement(TufMembers::text(metadata, details, "elisa"))
+            valid_dependencies(metadata, TufMembers::start_of(metadata, details, "dependencies", 91))
+
+        def is_status(text: darray[u8]&) -> bool:
+            ByteText::equal_text(text, "published") or ByteText::equal_text(text, "yanked") or ByteText::equal_text(text, "revoked")
+
+        # Every dependency must be well formed, and listed once.
+        def valid_dependencies(metadata: darray[u8]&, start: usize) -> bool can[Memory.Allocate, Abort.Panic]:
+            return false if start == TufMembers::missing
+            dependencies: darray[Json::Entry] = Json::entries(metadata, start)
+            return false if dependencies.count > Tuf::maximum_dependencies_per_release
+            for index in 0..<dependencies.count |identities: mutable darray[darray[u8]] = []| -> not has_repeated_row(identities):
+                return false if not valid_dependency(metadata, dependencies[index].value_start)
+                # Neither a registry identity nor a package name has a slash.
+                identities <- identities.push(ByteText::with_bytes(ByteText::with_text(TufMembers::text(metadata, dependencies[index].value_start, "registry"), "/"), TufMembers::text(metadata, dependencies[index].value_start, "package")))
+
+        def valid_dependency(metadata: darray[u8]&, start: usize) -> bool can[Memory.Allocate, Abort.Panic]:
+            return false if not has_members(metadata, start, 3.usize())
+            Tuf::valid_registry_identity_bytes(TufMembers::text(metadata, start, "registry")) and PackageIdentity::valid_name(TufMembers::text(metadata, start, "package")) and is_requirement(TufMembers::text(metadata, start, "requirement"))
+
+        def is_requirement(text: darray[u8]&) -> bool:
+            parsed: mutable SemVer::Requirement = SemVer::unbounded_requirement()
+            SemVer::parse_requirement(text, &parsed)
+
+        # Whether there is an object at `start` with this many members. The
+        # caller requires that many by name, so any other member is refused.
+        def has_members(raw: darray[u8]&, start: usize, count: usize) -> bool can[Memory.Allocate, Abort.Panic]:
+            start < raw.count and raw[start] == 123 and Json::entries(raw, start).count == count
+
+        def has_repeated_row(rows: darray[darray[u8]]&) -> bool can[Memory.Allocate, Abort.Panic]:
+            order: mutable darray[usize] = [index.usize() for index in 0..<rows.count]
+            CollectedPathOrder::sort_indices(&order, rows)
+            for position in 1..<order.count |repeated: bool = false| -> repeated:
+                break true if ByteText::equal(rows[order[position - 1]], rows[order[position]])
