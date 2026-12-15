@@ -12,7 +12,7 @@ elisapkg does not do yet.
 | Create a project in a new directory | `cargo new app` | — | `elisapkg new app` |
 | Create a project here | `cargo init` | — | `elisapkg init` |
 | Add a dependency | `cargo add name` | `pip install name` | `elisapkg add name` (newest release) or `add name --version ^1.2.0` |
-| Add a local dependency | `cargo add --path ../lib` | `pip install -e ../lib` | `elisapkg add name --path ../lib` |
+| Add a local dependency | `cargo add --path ../lib` | `pip install -e ../lib` | `elisapkg add --path ../lib` |
 | Add a test-only dependency | `cargo add --dev name` | — | `elisapkg add name --dev` |
 | Remove a dependency | `cargo remove name` | `pip uninstall name` | `elisapkg remove name` |
 | Update the lockfile | `cargo update [-p name]` | — | `elisapkg update [name]` |

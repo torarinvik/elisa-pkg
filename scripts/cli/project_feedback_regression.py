@@ -51,7 +51,14 @@ def check_dependency_changes(work):
     run([BIN, 'init', readd, '--name', 'readd'], stdout=subprocess.DEVNULL)
     run([BIN, 'init', work / 'readd-lib', '--lib', '--name', 'readd-lib'], stdout=subprocess.DEVNULL)
     run([BIN, 'init', work / 'readd-other', '--lib', '--name', 'readd-lib'], stdout=subprocess.DEVNULL)
-    run([BIN, 'add', 'readd-lib', '--path', '../readd-lib'], cwd=readd, stdout=subprocess.DEVNULL)
+    # A bare path is not a name, and the message gives the command to run.
+    bare = subprocess.run([BIN, 'add', '../readd-lib'], cwd=readd, capture_output=True, text=True,
+                          timeout=120, check=False)
+    assert bare.returncode == 2 and 'elisapkg add --path ../readd-lib\n' in bare.stderr, bare
+    # With --path alone, the name comes from the manifest there.
+    named = subprocess.run([BIN, 'add', '--path', '../readd-lib'], cwd=readd, capture_output=True,
+                           text=True, timeout=120, check=True)
+    assert named.stdout == 'added local dependency readd-lib from ../readd-lib\n', named
     declared = ((readd / 'elisapkg.json').read_bytes(), (readd / 'elisapkg.lock').read_bytes())
     again = subprocess.run([BIN, 'add', 'readd-lib', '--path', '../readd-lib'], cwd=readd,
                            capture_output=True, text=True, timeout=120, check=False)
