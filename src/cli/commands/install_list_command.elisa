@@ -1,0 +1,106 @@
+# `elisapkg install --list`: the programs that `install --local` installed,
+# in name order, each with its version and the path of its binary. It reads
+# the installation receipts, needs no project and changes nothing.
+include "../../package/install_prefix.elisa"
+include "../../package/install_records.elisa"
+include "../../package/package_identity.elisa"
+include "../../platform.elisa"
+include "../../platform/path_order.elisa"
+include "../../project/files.elisa"
+include "../../text/bytes.elisa"
+include "../output.elisa"
+include "../status.elisa"
+include "../messages/problems.elisa"
+
+module InstallListCommand:
+    public:
+        # Print one line per installed program, or say that none is.
+        def run() -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global.Read:
+                prefix: mutable darray[u8] = []
+                return CliProblem::unusable_install_prefix() if not InstallPrefix::read_configured(&prefix)
+                receipt_directory: darray[u8] = InstallPrefix::receipt_directory(prefix)
+                if receipt_names(receipt_directory) is names:
+                    if names.count == 0.usize():
+                        CliOutput::write_ok("no programs are installed in ")
+                        _ =
+                            binary_directory: darray[u8] = ProjectFiles::path_join(prefix, "bin")
+                            CliOutput::write_bytes(1, binary_directory)
+                        CliOutput::write_ok("\n")
+                    for index in 0..<names.count |names, receipt_directory|:
+                        report_program(receipt_directory, names[index])
+                    CliStatus::success
+                else:
+                    CliOutput::write_error("error: could not list the installation receipts in ")
+                    CliOutput::write_bytes(2, receipt_directory)
+                    CliOutput::write_error("\n")
+                    CliStatus::operation_failed
+
+    private:
+        # The most bytes one listing of the receipt directory may take.
+        const listing_capacity: usize = 1048576.usize()
+
+        # The status a directory listing returns when the directory is missing.
+        const missing_directory_status: i64 = -2
+
+        # The package names that have a receipt, in byte order: empty when
+        # nothing was ever installed, null when the directory cannot be listed.
+        def receipt_names(receipt_directory: darray[u8]&) -> darray[darray[u8]]? can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            found: darray[darray[u8]] =
+                listing: mutable darray[u8] = []
+                listing <- listing.resize(listing_capacity)
+                collected: i64 =
+                    directory_c: darray[u8] = ProjectFiles::with_null_terminator(receipt_directory)
+                    listing_raw: mutable u8& = (&listing[0]).cast[mutable u8&] can Unsafe.PointerCast
+                    Platform::list_entry_names(((&directory_c[0]).cast[cstr] can Unsafe.PointerCast), listing_raw, listing.count)
+                return [] if collected == missing_directory_status
+                return null if collected < 0
+                while cursor < collected.usize() |listing, cursor: usize = 0.usize(), entry_start: usize = 0.usize(), name: darray[u8] = [], names: darray[darray[u8]] = []| -> names:
+                    entry_start <- cursor
+                    while cursor < collected.usize() and listing[cursor] != 0 |listing, cursor|:
+                        cursor <- cursor + 1.usize()
+                    name <- ByteText::with_range([], listing, entry_start, cursor)
+                    cursor <- cursor + 1.usize()
+                    names <- names.push(name) if PackageIdentity::valid_name(name)
+            ordered: mutable darray[usize] = [index for index in 0..<found.count]
+            CollectedPathOrder::sort_indices(&ordered, found)
+            [found[ordered[index]].clone() for index in 0..<ordered.count]
+
+        # Print "NAME VERSION  PATH" from the receipt of `name`, or warn
+        # that the receipt cannot be read.
+        def report_program(receipt_directory: darray[u8]&, name: darray[u8]&) -> void can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global.Read:
+                receipt: darray[u8] =
+                    bytes: mutable darray[u8] = []
+                    readable: bool =
+                        receipt_path: mutable darray[u8] = []
+                        ProjectFiles::path_join_bytes_into(receipt_directory, name, &receipt_path)
+                        Platform::read_bounded_file(receipt_path, InstallRecords::maximum_record_bytes, &bytes)
+                    bytes if readable else []
+                version: darray[u8] = field(receipt, "version:")
+                binary: darray[u8] = field(receipt, "path:")
+                recorded_name: darray[u8] = field(receipt, "name:")
+                if ByteText::starts_with_text(receipt, "elisapkg-install-receipt:1\n") and ByteText::equal(recorded_name, name) and version.count > 0.usize() and binary.count > 0.usize():
+                    CliOutput::write_bytes(1, name)
+                    CliOutput::write_ok(" ")
+                    CliOutput::write_bytes(1, version)
+                    CliOutput::write_ok("  ")
+                    CliOutput::write_bytes(1, binary)
+                    CliOutput::write_ok("\n")
+                else:
+                    CliOutput::write_error("warning: the installation receipt of ")
+                    CliOutput::write_bytes(2, name)
+                    CliOutput::write_error(" is unreadable or malformed\n")
+
+        # The rest of the first line of `receipt` that starts with `label`,
+        # or empty when no line does.
+        def field(receipt: darray[u8]&, label: cstr) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            while line_start < receipt.count |line_start: usize = 0.usize(), line_end: usize = 0.usize(), value_start: i64 = -1, value: darray[u8] = []| -> value:
+                line_end <-
+                    while position < receipt.count and receipt[position] != 10 |position: usize = line_start| -> position:
+                        position <- position + 1.usize()
+                value_start <- ByteText::match_text_end(receipt, line_start, label)
+                if value_start >= 0 and value_start.usize() <= line_end:
+                    value <- ByteText::with_range([], receipt, value_start.usize(), line_end)
+                    break value
+                line_start <- line_end + 1.usize()

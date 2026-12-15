@@ -248,6 +248,8 @@ PY
     exit 1
   fi
   grep -F "$PREFIX/bin is not on your PATH" "$TEST_TMP/install.err" >/dev/null
+  # install --list names the program, its version and its binary.
+  ELISAPKG_INSTALL_PREFIX="$PREFIX" "$BIN" install --list | grep -E "^app [0-9]+\.[0-9]+\.[0-9]+  $PREFIX/bin/app\$" >/dev/null
   test -x "$PREFIX/bin/app"
   ELISAPKG_INSTALL_PREFIX="$PREFIX" "$PREFIX/bin/app"
   if ELISAPKG_INSTALL_PREFIX="$PREFIX" "$BIN" install --local >/dev/null 2>"$TEST_TMP/reinstall.err"; then
@@ -300,6 +302,7 @@ PY
   chmod 755 "$PREFIX/share/elisapkg/receipts"
   ELISAPKG_INSTALL_PREFIX="$PREFIX" "$BIN" uninstall --local app >/dev/null
   test ! -e "$PREFIX/bin/app"
+  ELISAPKG_INSTALL_PREFIX="$PREFIX" "$BIN" install --list | grep -Fx "no programs are installed in $PREFIX/bin" >/dev/null
   TRAILING_HOME="$CASE/trailing-home"
   mkdir -p "$TRAILING_HOME"
   # Without a prefix, binaries go to the elisapkg home and its receipts/
