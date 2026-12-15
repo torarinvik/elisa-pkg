@@ -79,6 +79,8 @@ change behaviour.
   passed over, so a project in a parent directory could be used instead.
 - `add`, `remove` and `build` say which file they could not write in a
   read-only project. They used to fail without a message.
+- `update --dry-run` shows what an update would change without changing it.
+- `--manifest-path` can also come before the command.
 - `ignore` in `elisapkg.json` leaves files and folders such as `node_modules`
   or large data sets out of builds and packages.
 - An invalid `elisapkg-workspace.json` is explained: which member is wrong, and

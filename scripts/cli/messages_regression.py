@@ -33,7 +33,7 @@ FAILURES = [
     (['add', 'foo', '--path', '../missing'], 3), (['add', 'app', '--path', '.'], 3),
     (['remove'], 2), (['remove', 'a', 'b'], 3), (['remove', 'foo', 'Bad'], 2), (['remove', 'INVALID'], 2), (['remove', 'foo'], 3),
     (['update', 'a', 'b'], 2), (['update', 'INVALID'], 2), (['update', 'app'], 2),
-    (['update', 'foo'], 3),
+    (['update', 'foo'], 3), (['update', '--nope'], 2),
     (['why'], 2), (['why', 'INVALID'], 2), (['why', 'foo'], 3),
     (['metadata', 'extra'], 2), (['check-manifest', 'extra'], 2), (['resolve', 'extra'], 2),
     (['resolve', '--list'], 2), (['tree', '--bin', 'app'], 2),
@@ -89,9 +89,15 @@ def check_help(work, home):
     quiet = elisapkg(['check-manifest'], work / 'app', home)
     assert quiet.returncode == 0 and quiet.stdout != '', quiet
     for arguments in (['-q', 'check-manifest'], ['check-manifest', '-q'],
-                      ['--color', 'never', '-q', 'check-manifest']):
+                      ['--color', 'never', '-q', 'check-manifest'],
+                      ['-q', '--manifest-path', '.', 'check-manifest']):
         result = elisapkg(arguments, work / 'app', home)
         assert (result.returncode, result.stdout) == (0, ''), (arguments, result)
+    for arguments in (['--release', 'build'], ['--nope']):
+        result = elisapkg(arguments, work / 'app', home)
+        assert result.returncode == 2 and f'expected a command before `{arguments[0]}`' in result.stderr, result
+    result = elisapkg(['build', '--manifest-path', 'nowhere'], work / 'app', home)
+    assert result.returncode == 2 and 'the project path `nowhere` is no directory' in result.stderr, result
     red = elisapkg(['--color', 'always', 'nothing'], work, home)
     assert '\x1b[1;31merror\x1b[0m: unknown command `nothing`' in red.stderr, red
     assert '-q, --quiet' in elisapkg(['help', 'build'], work, home).stdout
