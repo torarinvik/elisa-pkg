@@ -340,7 +340,7 @@ Local resolution records dependencies in a deterministic lockfile with SHA-256 i
 
 The build sandbox restricts compiler file access and denies network access. **`run` and `test` execute package code with your user account's permissions.** Only run code you trust. The [security model](docs/security.md) describes the sandbox's limits.
 
-The local registry fixture verifies detached Ed25519 signatures, expiry, cached evidence, and persisted rollback state. It can resolve and cache fixture packages, and `build`, `run`, `test` and `check` compile them once `fetch` has verified them: a build re-verifies the cache offline, never contacts the registry, and extracts each release from its verified archive bytes. The production TUF profile is documented separately and is not implemented. See [the registry guide](docs/registry.md), [threat model](docs/threat-model.md), and [security reporting policy](SECURITY.md).
+The local registry fixture verifies detached Ed25519 signatures, expiry, cached evidence, and persisted rollback state. It can resolve and cache fixture packages, and `build`, `run`, `test` and `check` compile them once `fetch` has verified them: a build re-verifies the cache offline, never contacts the registry, and extracts each release from its verified archive bytes. The production TUF profile is documented separately and is not implemented. See [the registry guide](docs/registry.md), [threat model](docs/threat-model.md), and [security reporting policy](SECURITY.md). [The changelog](CHANGELOG.md) lists what changed in each version.
 
 ## Documentation and development
 

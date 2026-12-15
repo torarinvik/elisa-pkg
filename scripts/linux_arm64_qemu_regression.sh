@@ -40,7 +40,7 @@ export ELISAPKG_TEST_EXECUTOR="${ELISAPKG_TEST_EXECUTOR:-$QEMU}"
 
 "$COMPILER_ROOT/scripts/build_runtime_object.sh"
 "$ROOT/scripts/build.sh"
-"$QEMU" "$ROOT/build/elisapkg" --version | grep -F 'elisapkg 0.1.0' >/dev/null
+"$QEMU" "$ROOT/build/elisapkg" --version | grep -E '^elisapkg [0-9]+\.[0-9]+\.[0-9]+$' >/dev/null
 "$QEMU" "$ROOT/build/elisapkg" doctor >/dev/null
 python3 "$ROOT/scripts/ffi_boundary_test.py"
 python3 "$ROOT/scripts/security/ffi_source_open_regression.py"

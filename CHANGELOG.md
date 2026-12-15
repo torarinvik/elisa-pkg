@@ -1,0 +1,51 @@
+# Changelog
+
+What changed for people who use elisapkg, newest first. Versions follow
+[Semantic Versioning](https://semver.org); before 1.0.0, a minor version may
+change behaviour.
+
+## 0.2.0 (not released yet)
+
+### Added
+
+- `install --list` shows the programs elisapkg installed.
+- Cargo's short flags `-q`, `-v` and `-r`, and `--quiet`, `--verbose` and
+  `--color` before the command.
+- `init` keeps an existing entry file.
+- `update` lists the packages it updated, added or removed, and `test` reports
+  each target's result.
+- `doctor` shows the elisapkg home and whether installed programs are on
+  `PATH`.
+- Commands known from Cargo and pip, such as `list` and `freeze`, say what to
+  run instead.
+
+### Changed
+
+- `run` starts programs in the foreground with your environment and terminal,
+  and without a time limit.
+- `run` and `test` say when a signal stopped a program, and exit with 128 plus
+  its number instead of always 130.
+- Build progress goes to standard error, so standard output holds only the
+  program's.
+- `tree`, `why` and `outdated` bring the lockfile up to date first.
+- `why` shows the whole chain of dependencies.
+- `--json` is accepted only by commands that print JSON.
+- `install` in a package without a `bin` target exits with 6 instead of 7.
+- `.elisapkg` is created only when a command needs it.
+- Toolchain bundles install into the elisapkg home, `~/.elisapkg`.
+- Compiler errors are labelled and show the source line, and messages about
+  the standard library are hidden.
+
+### Fixed
+
+- Projects of one user can use different releases of the same registry
+  package. The second project used to fail with "registry metadata rollback
+  detected".
+- Errors name what is wrong: the first problem in `elisapkg.json`, a missing
+  registry package or version, why a lockfile was refused, and why a
+  dependency, option value or package name was rejected.
+
+## 2026-12-10, 2026-12-02 and 0.1.0
+
+Earlier releases all report version 0.1.0. Their notes are on the
+[releases page](https://github.com/torarinvik/elisa-pkg/releases).
