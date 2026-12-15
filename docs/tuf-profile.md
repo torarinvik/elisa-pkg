@@ -28,9 +28,14 @@ No command uses any of this yet, and remote operations stay disabled.
 | Preparing a package's next release list for signing | Built (`TufPublication`) |
 | Adding signatures that a publisher made with a tool of their own | Built (`TufSigning`) |
 | Uploading a signed list | Missing |
-| Commands that use them, and dependencies in another registry | Missing |
+| Trusting a registry, and checking a copy of one in a folder | Built (`elisapkg registry`) |
+| Resolving, fetching and publishing with a signed registry, and dependencies in another one | Missing |
 | Downloads over HTTPS | Missing |
 | Official conformance suite and independent security review | Missing |
+
+`scripts/tuf/roundtrip_regression.py` connects these pieces in one test: it
+publishes packages to a signed registry in a local folder, then finds, chooses
+and checks them as a client.
 
 ## Specification and interoperability
 

@@ -16,6 +16,8 @@ change behaviour.
   new library.
 - `install --path PATH` installs the project at PATH, as in Cargo.
 - `install --list` shows the programs elisapkg installed.
+- `registry trust` and `registry check` verify a copy of a signed registry in a
+  folder. Other commands do not use signed registries yet.
 - Cargo's short flags `-q`, `-v` and `-r`, and `--quiet`, `--verbose` and
   `--color` before the command.
 - `init` keeps an existing entry file.
