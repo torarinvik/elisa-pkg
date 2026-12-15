@@ -191,8 +191,14 @@ with tempfile.TemporaryDirectory(prefix='cli-review-', dir=ROOT / 'build') as di
         [BIN, 'install', '--local', '--quiet'], cwd=library,
         env=install_environment, capture_output=True, text=True, timeout=120,
         check=False)
-    assert quiet_library_install.returncode == 7, quiet_library_install
-    assert 'requires a binary target' in quiet_library_install.stderr
+    # A library has no program to install; say how it is used, as `run` does.
+    assert quiet_library_install.returncode == 6, quiet_library_install
+    assert 'a library is not run or installed; another package uses it after' in quiet_library_install.stderr, quiet_library_install
+    never_installed = subprocess.run(
+        [BIN, 'uninstall', '--local', 'app'], cwd=library,
+        env=install_environment, capture_output=True, text=True, timeout=120,
+        check=False)
+    assert never_installed.returncode == 7 and 'no program by that name is installed' in never_installed.stderr, never_installed
 
     external = work / 'external'
     external.mkdir()

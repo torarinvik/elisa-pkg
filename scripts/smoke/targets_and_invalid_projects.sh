@@ -22,12 +22,14 @@ mkdir -p "$LIB_CASE"
   # The refusal says what is missing and how a library is used instead.
   grep -F 'error: elisapkg.json declares no bin target' "$TEST_TMP/library-run.err" >/dev/null
   grep -F 'elisapkg add NAME --path PATH' "$TEST_TMP/library-run.err" >/dev/null
-  if ELISAPKG_INSTALL_PREFIX="$LIB_PREFIX" "$BIN" install --local >/dev/null 2>&1; then
+  if ELISAPKG_INSTALL_PREFIX="$LIB_PREFIX" "$BIN" install --local >/dev/null 2>"$TEST_TMP/library-install.err"; then
     echo "library target was installed as a binary" >&2
     exit 1
   else
-    test "$?" -eq 7
+    test "$?" -eq 6
   fi
+  # install refuses a library the same way run does.
+  grep -F 'error: elisapkg.json declares no bin target' "$TEST_TMP/library-install.err" >/dev/null
   if ELISAPKG_INSTALL_PREFIX="$LIB_PREFIX" "$BIN" install --local unexpected >/dev/null 2>&1; then
     echo "install accepted an unexpected positional argument" >&2
     exit 1
