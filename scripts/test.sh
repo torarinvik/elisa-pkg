@@ -25,7 +25,10 @@ if [[ -n "${ELISA_COMPILER_ROOT:-}" ]]; then
   export ELISA_STAGE1_BIN="${ELISA_STAGE1_BIN:-$ELISA_COMPILER_ROOT/bin/elisac-stage1}"
 fi
 export ELISA_ALLOW_STALE_STAGE1="${ELISA_ALLOW_STALE_STAGE1:-0}"
-"$BIN" --version | grep -F 'elisapkg 0.1.0' >/dev/null
+# The program, its manifest and the changelog name the same version.
+ELISAPKG_VERSION="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["package"]["version"])' "$ROOT/elisapkg.json")"
+test "$("$BIN" --version)" = "elisapkg $ELISAPKG_VERSION"
+grep -F "## $ELISAPKG_VERSION" "$ROOT/CHANGELOG.md" >/dev/null
 "$BIN" doctor | grep -F 'fixed trusted local OpenSSL candidate' >/dev/null
 python3 "$ROOT/scripts/ffi_boundary_test.py"
 python3 "$ROOT/scripts/security/tuf_policy_regression.py"
