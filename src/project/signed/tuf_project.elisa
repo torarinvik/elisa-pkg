@@ -1,0 +1,108 @@
+# Resolve a project whose packages come from a signed (TUF) registry.
+#
+# The result is a whole lock or one reason why there is none. Nothing is
+# written to the project, and no command uses this yet.
+include "../../json.elisa"
+include "../../package/model.elisa"
+include "../../registry/tuf/client.elisa"
+include "../../registry/tuf/resolution.elisa"
+include "../../resolution/solver.elisa"
+include "../../text/bytes.elisa"
+include "../../tuf.elisa"
+include "../local_lock.elisa"
+include "../lockfile.elisa"
+include "./tuf_lock.elisa"
+
+module TufProject:
+    public:
+        const enum Code of u8:
+            Ok
+            # The project or one of its local packages cannot be read.
+            UnreadableProject
+            # Nothing in the project asks for a registry package.
+            NoRegistryPackages
+            # A registry package has a local one's name: see `Result.package`.
+            SharedName
+            # The lock says it is from a signed registry, but was edited.
+            MalformedLock
+            # See `Result.registry`.
+            RegistryRefused
+            # No choice fits every requirement: see `Result.conflict`.
+            NoSolution
+            # A locked release is now another one: see `Result.package`.
+            ChangedRelease
+            TooLarge
+
+        struct Result:
+            code: Code
+            lock: darray[u8]
+            package: darray[u8]
+            registry: TufClient::Outcome
+            conflict: Solver::Conflict
+
+        # Where packages come from: the registry's name, and the folder that
+        # holds its files.
+        struct Source:
+            registry: darray[u8]
+            folder: darray[u8]
+
+        # Resolve the project whose manifest `raw` is in `root`. Packages keep
+        # their releases in `previous`, the lock so far or nothing, while those
+        # still fit, except for the ones in `updates`.
+        def resolve(name: darray[u8]&, version: darray[u8]&, raw: darray[u8]&, root: darray[u8]&, source: Source&, previous: darray[u8]&, updates: Model::UpdateSelection&) -> Result can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Console.Write]:
+            graph: mutable LocalLock::Graph = LocalLock::empty_graph()
+            if not LocalLock::read_graph(name, raw, root, &graph):
+                failure(Code.UnreadableProject, [])
+            elif graph.requirements.count == 0.usize():
+                failure(Code.NoRegistryPackages, [])
+            elif shared_requirement(graph) is shared:
+                # Refused before the registry is read.
+                failure(Code.SharedName, shared)
+            elif locked_records(previous) is locked:
+                report: TufResolution::Report = TufResolution::resolve(source.registry, source.folder, graph.requirements, kept(TufLock::preferences(locked), updates))
+                if report.registry.code != TufClient::Code.Ok:
+                    Result{code: Code.RegistryRefused, lock: [], package: [], registry: report.registry, conflict: report.conflict}
+                elif report.solution != Solver::SolveCode.Solved:
+                    Result{code: Code.NoSolution, lock: [], package: [], registry: report.registry, conflict: report.conflict}
+                else:
+                    finished(name, version, raw, graph, locked, records_of(report, source.registry))
+            else:
+                failure(Code.MalformedLock, [])
+
+    private:
+        def failure(code: Code, package: darray[u8]) -> Result:
+            Result{code: code, lock: [], package: package, registry: TufClient::Outcome{code: TufClient::Code.Ok, store: TufStore::Code.Ok, refusal: Tuf::ValidationCode.WellFormed, file: []}, conflict: Solver::Conflict{package: [], first_requirement: [], second_requirement: []}}
+
+        # The releases of an earlier lock. A lock of another kind holds none,
+        # and a signed one that elisapkg did not write is null.
+        def locked_records(previous: darray[u8]&) -> darray[TufLock::Record]? can[Memory.Allocate, Abort.Panic]:
+            none: darray[TufLock::Record] = []
+            TufLock::records(previous) if previous.count > 0.usize() and Json::valid_document(previous) and Lockfile::version_is(previous, Lockfile::signed_version) else none
+
+        def kept(preferences: darray[Solver::Preference], updates: Model::UpdateSelection&) -> darray[Solver::Preference] can[Memory.Allocate, Abort.Panic]:
+            [preferences[index] for index in 0..<preferences.count if not updates.everything and not ByteText::contains_null_terminator_field(updates.names, preferences[index].package)]
+
+        # The first registry package asked for that is also the project or one
+        # of its local packages.
+        def shared_requirement(graph: LocalLock::Graph&) -> darray[u8]? can[Memory.Allocate, Abort.Panic]:
+            for index in 0..<graph.requirements.count |shared: darray[u8]? = null| -> shared:
+                break graph.requirements[index].package.clone() if ByteText::contains_null_terminator_field(graph.names, graph.requirements[index].package)
+
+        # The same for the chosen releases and what they depend on.
+        def shared_record(records: darray[TufLock::Record]&, names: darray[u8]&) -> darray[u8]? can[Memory.Allocate, Abort.Panic]:
+            for index in 0..<records.count |shared: darray[u8]? = null| -> shared:
+                break records[index].package.clone() if ByteText::contains_null_terminator_field(names, records[index].package)
+
+        def records_of(report: TufResolution::Report&, registry: darray[u8]&) -> darray[TufLock::Record] can[Memory.Allocate, Abort.Panic]:
+            [TufLock::record(report.releases[index], registry) for index in 0..<report.releases.count]
+
+        def finished(name: darray[u8]&, version: darray[u8]&, raw: darray[u8]&, graph: LocalLock::Graph&, locked: darray[TufLock::Record]&, records: darray[TufLock::Record]) -> Result can[Memory.Allocate, Abort.Panic]:
+            if TufLock::changed_release(locked, records) is changed:
+                failure(Code.ChangedRelease, changed)
+            elif shared_record(records, graph.names) is shared:
+                # A release may depend on a package that shares a local name.
+                failure(Code.SharedName, shared)
+            else:
+                lock: darray[u8] = TufLock::document(name, version, raw, records, graph.records)
+                found: Result = failure(Code.TooLarge if lock.count == 0.usize() else Code.Ok, [])
+                Result{code: found.code, lock: lock, package: found.package, registry: found.registry, conflict: found.conflict}
