@@ -122,6 +122,14 @@ def check_help(work, home):
         assert f'did you mean `{meant}`?' in result.stderr, (command, result)
     repeated = elisapkg(['build', '--release', '--release'], work / 'app', home)
     assert 'did you mean' not in repeated.stderr, repeated
+    # An argument in the wrong place comes with the way to say it.
+    for arguments, hint in (
+            (['run', 'extra'], 'arguments for the program go after `--`'),
+            (['test', 'extra'], 'run one test target with --test NAME'),
+            (['build', 'extra'], 'choose a target with --bin NAME, --lib NAME or --test NAME'),
+            (['build', '--workspace'], 'there is no elisapkg-workspace.json in this directory')):
+        result = elisapkg(arguments, work / 'app', home)
+        assert result.returncode == 2 and hint in result.stderr, (arguments, result)
     # An option that takes a value says what is wrong with it.
     for arguments, expected in (
             (['build', '--lib'], '`--lib` needs a value, as in `--lib NAME`'),

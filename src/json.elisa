@@ -125,10 +125,16 @@ module Json:
                     cursor <- cursor + 1.usize()
             unsigned_at(raw, value_start, value_end, out)
 
+        def valid_document(raw: darray[u8]&) -> bool can[Memory.Allocate, Abort.Panic]:
+            error_offset(raw) == null
+
+        # Where `raw` stops being valid JSON: the first unexpected byte or the
+        # start of a malformed value, or `raw.count` for a document that ends
+        # too early. Null for a valid document.
         # Iterative grammar validation; stack states distinguish object keys,
         # values and separators, with a fixed maximum nesting depth.
-        def valid_document(raw: darray[u8]&) -> bool can[Memory.Allocate, Abort.Panic]:
-            return false if raw.count == 0.usize() or raw.count > maximum_document_bytes or not valid_utf8(raw)
+        def error_offset(raw: darray[u8]&) -> usize? can[Memory.Allocate, Abort.Panic]:
+            return 0.usize() if raw.count == 0.usize() or raw.count > maximum_document_bytes or not valid_utf8(raw)
             frames: mutable darray[GrammarFrame] = [GrammarFrame{kind: ContainerKind.Root, state: GrammarState.Value}]
             while cursor < raw.count |cursor: usize = 0.usize()|:
                 byte: u8 = raw[cursor]
@@ -137,32 +143,34 @@ module Json:
                     continue
                 top: usize = frames.count - 1.usize()
                 frame: GrammarFrame = frames[top]
-                return false if frame.state == GrammarState.Done
+                return cursor if frame.state == GrammarState.Done
                 if closes_container(frame.kind, frame.state, byte):
                     frames <- frames.resize(top)
                     cursor <- cursor + 1.usize()
                     continue
                 if frame.state == GrammarState.Colon:
-                    return false if byte != 58
+                    return cursor if byte != 58
                     frames[top].state <- GrammarState.Value
                     cursor <- cursor + 1.usize()
                     continue
                 if frame.state == GrammarState.ObjectSeparator or frame.state == GrammarState.ArraySeparator:
-                    return false if byte != 44
+                    return cursor if byte != 44
                     frames[top].state <- GrammarState.Key if frame.state == GrammarState.ObjectSeparator else GrammarState.Value
                     cursor <- cursor + 1.usize()
                     continue
                 object_key: bool = frame.state == GrammarState.FirstKey or frame.state == GrammarState.Key
                 expects_value: bool = frame.state == GrammarState.Value or frame.state == GrammarState.FirstArrayValue
-                return false if:
+                return cursor if:
                     object_key and byte != 34
                     not object_key and not expects_value
                 if byte == 34:
-                    cursor <- string_end(raw, cursor + 1.usize(), object_key)
-                    return false if cursor == 0.usize()
                     frames[top].state <- GrammarState.Colon if object_key else after_value(frame.kind)
+                    cursor <-
+                        finish: usize = string_end(raw, cursor + 1.usize(), object_key)
+                        return cursor if finish == 0.usize()
+                        finish
                 elif byte == 123 or byte == 91:
-                    return false if not expects_value or frames.count > maximum_container_depth
+                    return cursor if not expects_value or frames.count > maximum_container_depth
                     # The parent resumes only after this child frame is closed.
                     frames[top].state <- after_value(frame.kind)
                     cursor <- cursor + 1.usize()
@@ -172,10 +180,10 @@ module Json:
                     scalar_end: usize =
                         while scalar_cursor < raw.count and not is_whitespace(raw[scalar_cursor]) and raw[scalar_cursor] != 44 and raw[scalar_cursor] != 93 and raw[scalar_cursor] != 125 |scalar_cursor: usize = cursor| -> scalar_cursor:
                             scalar_cursor <- scalar_cursor + 1.usize()
-                    return false if not json_scalar(raw, cursor, scalar_end)
+                    return cursor if not json_scalar(raw, cursor, scalar_end)
                     frames[top].state <- after_value(frame.kind)
                     cursor <- scalar_end
-            frames.count == 1.usize() and frames[0].state == GrammarState.Done
+            null if frames.count == 1.usize() and frames[0].state == GrammarState.Done else raw.count
 
         def valid_utf8(raw: darray[u8]&) -> bool:
             Utf8::valid(raw)

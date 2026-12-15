@@ -313,7 +313,8 @@ field instead of text. It works with `check-manifest`, `info`, `metadata`,
 commands reject it rather than print text a script would fail to parse.
 
 For scripts, elisapkg uses exit status `0` for success, `2` for usage errors
-(including a project command run outside any project),
+(including a project command run outside any project, and an invalid
+`elisapkg.json`),
 `3` for resolution failures, `4` for source failures, `5` for verification or
 security failures, `6` for build failures, `7` for operation failures, and
 `130` for cancellation. Once a program starts through `run` or `test`, a
