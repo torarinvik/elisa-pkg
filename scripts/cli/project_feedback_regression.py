@@ -75,6 +75,16 @@ def check_metadata(work):
     assert json.loads(result.stdout) == expected, (result, expected)
 
 
+def check_quiet_build(work):
+    """A successful build says one thing: what it built."""
+    project = work / 'quiet'
+    run([BIN, 'new', project], stdout=subprocess.DEVNULL)
+    for arguments, output in ((['build'], 'built .elisapkg/build/quiet'), (['build', '--release'], 'built .elisapkg/build/release/quiet')):
+        result = subprocess.run([BIN, *arguments], cwd=project, capture_output=True, text=True, timeout=300, check=True)
+        lines = (result.stdout + result.stderr).splitlines()
+        assert len(lines) == 1 and lines[0].startswith(output), result
+
+
 def check_dependency_changes(work):
     # Adding a dependency exactly as declared changes nothing and succeeds;
     # a different path still has to be removed first.
@@ -199,6 +209,7 @@ def main():
         check_manifest_problems(work)
         check_dependency_changes(work)
         check_metadata(work)
+        check_quiet_build(work)
         check_removal_report(work)
         check_unusable_dependency_paths(work)
         check_lock_and_clean(work)

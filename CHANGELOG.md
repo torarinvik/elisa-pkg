@@ -43,6 +43,9 @@ change behaviour.
 - `--json` is accepted only by commands that print JSON.
 - `check` checks every `bin` and `lib` target, as `build` compiles them, instead
   of only the default one. `check --all-targets` adds the tests.
+- Builds on macOS no longer print two linker warnings. Programs are marked as
+  built for this computer's macOS version, as the compiler's runtime already
+  was, instead of macOS 11.
 - When `ELISAPKG_REGISTRY_DIR` names no directory, the error says so.
 - `package.description` can contain any text, including quotes and backslashes.
 - When a local dependency cannot be used, the error names the package or file
