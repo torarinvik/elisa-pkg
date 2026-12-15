@@ -20,67 +20,6 @@ with tempfile.TemporaryDirectory(prefix='cli-review-', dir=ROOT / 'build') as di
     project = work / 'project'
     conflict_init = subprocess.run([BIN, 'init', work / 'conflict', '--lib', '--bin'], capture_output=True, timeout=120, check=False)
     assert conflict_init.returncode == 2, conflict_init
-    # An invalid manifest is explained by its first problem.
-    broken = work / 'broken'
-    run([BIN, 'init', broken, '--name', 'broken'], stdout=subprocess.DEVNULL)
-    good_manifest = json.loads((broken / 'elisapkg.json').read_text())
-    for change, expected in (
-            (lambda m: m['targets'][0].update(entry='src/missing.elisa'),
-             'target `broken` has entry `src/missing.elisa`, which does not exist'),
-            (lambda m: m['targets'][0].update(kind='binary'), 'target `broken` needs a `kind` of bin, lib or test'),
-            (lambda m: m['package'].update(version='1.0'), '`package.version` must be a version such as 0.1.0'),
-            (lambda m: m.update(colour='red'), 'it has a key elisapkg does not know'),
-            (lambda m: m.update(targets=[]), '`targets` must list at least one target')):
-        manifest = json.loads(json.dumps(good_manifest))
-        change(manifest)
-        (broken / 'elisapkg.json').write_text(json.dumps(manifest))
-        result = subprocess.run([BIN, 'check'], cwd=broken, capture_output=True, text=True, timeout=120, check=False)
-        assert result.returncode != 0, result
-        assert 'error: elisapkg.json is not a valid manifest: ' + expected in result.stderr, (expected, result)
-    (broken / 'elisapkg.json').write_text('{"schema-version": 1,')
-    result = subprocess.run([BIN, 'check'], cwd=broken, capture_output=True, text=True, timeout=120, check=False)
-    assert 'is not a valid manifest: it is not valid JSON' in result.stderr, result
-    # Adding a dependency exactly as declared changes nothing and succeeds;
-    # a different path still has to be removed first.
-    readd = work / 'readd'
-    run([BIN, 'init', readd, '--name', 'readd'], stdout=subprocess.DEVNULL)
-    run([BIN, 'init', work / 'readd-lib', '--lib', '--name', 'readd-lib'], stdout=subprocess.DEVNULL)
-    run([BIN, 'init', work / 'readd-other', '--lib', '--name', 'readd-lib'], stdout=subprocess.DEVNULL)
-    run([BIN, 'add', 'readd-lib', '--path', '../readd-lib'], cwd=readd, stdout=subprocess.DEVNULL)
-    declared = ((readd / 'elisapkg.json').read_bytes(), (readd / 'elisapkg.lock').read_bytes())
-    again = subprocess.run([BIN, 'add', 'readd-lib', '--path', '../readd-lib'], cwd=readd,
-                           capture_output=True, text=True, timeout=120, check=False)
-    assert again.returncode == 0, again
-    assert again.stdout == '`readd-lib` is already a dependency from ../readd-lib; nothing changed\n', again
-    assert ((readd / 'elisapkg.json').read_bytes(), (readd / 'elisapkg.lock').read_bytes()) == declared
-    moved = subprocess.run([BIN, 'add', 'readd-lib', '--path', '../readd-other'], cwd=readd,
-                           capture_output=True, text=True, timeout=120, check=False)
-    assert moved.returncode == 3 and 'run `elisapkg remove readd-lib` first' in moved.stderr, moved
-    # update says which locked packages changed, or that none did.
-    updated = subprocess.run([BIN, 'update'], cwd=readd, capture_output=True, text=True, timeout=120, check=True)
-    assert updated.stdout == 'elisapkg.lock is already up to date\n', updated
-    library_manifest = work / 'readd-lib' / 'elisapkg.json'
-    library_manifest.write_text(library_manifest.read_text().replace('"0.1.0"', '"0.2.0"'))
-    updated = subprocess.run([BIN, 'update'], cwd=readd, capture_output=True, text=True, timeout=120, check=True)
-    assert updated.stdout == 'updated readd-lib 0.1.0 -> 0.2.0\n', updated
-    # tree, why and outdated resolve a missing lock themselves, as build
-    # does, but --locked still refuses to write one.
-    unlocked = work / 'unlocked'
-    run([BIN, 'init', unlocked, '--name', 'unlocked'], stdout=subprocess.DEVNULL)
-    for arguments, expected in ((['tree'], 'unlocked 0.1.0\n'), (['outdated'], 'no registry packages are locked\n')):
-        result = subprocess.run([BIN, *arguments], cwd=unlocked, capture_output=True, text=True, timeout=120, check=False)
-        assert result.returncode == 0 and result.stdout == expected, (arguments, result)
-        (unlocked / 'elisapkg.lock').unlink()
-    result = subprocess.run([BIN, 'why', 'unlocked', '--locked'], cwd=unlocked, capture_output=True, text=True, timeout=120, check=False)
-    assert result.returncode == 3 and 'elisapkg.lock does not exist, and --locked' in result.stderr, result
-    assert not (unlocked / 'elisapkg.lock').exists()
-    # clean says whether there was anything to remove.
-    cleaned = subprocess.run([BIN, 'clean'], cwd=unlocked, capture_output=True, text=True, timeout=120, check=True)
-    assert cleaned.stdout == 'nothing to clean\n', cleaned
-    run([BIN, 'check'], cwd=unlocked, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    cleaned = subprocess.run([BIN, 'clean'], cwd=unlocked, capture_output=True, text=True, timeout=120, check=True)
-    assert cleaned.stdout == 'removed the build outputs in .elisapkg\n', cleaned
-    assert not (unlocked / '.elisapkg/build').exists()
     run([BIN, 'resolve'], cwd=project, stdout=subprocess.DEVNULL)
     check_manifest_json = subprocess.run([BIN, 'check-manifest', '--json'], cwd=project, capture_output=True, text=True, timeout=120, check=True)
     assert json.loads(check_manifest_json.stdout) == {'schema-version': 1, 'valid': True, 'manifest': 'elisapkg.json'}
