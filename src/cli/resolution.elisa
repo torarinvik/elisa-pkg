@@ -1,4 +1,5 @@
 # Resolve, edit, and present project dependency locks.
+include "../json.elisa"
 include "../package/manifest.elisa"
 include "./status.elisa"
 include "../package/manifest_edits.elisa"
@@ -164,8 +165,13 @@ module ResolutionCommand:
 
         def finish_addition(edit: DependencyEdit&, local_form: bool) -> CliStatus::ExitStatus can[Global{Read,Write}, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             can Global{Read,Write}:
-                status: i64 = committed_edit(resolve_addition(edit, local_form), "error: dependency edit failed and the original manifest could not be restored\n")
-                status if status != CliStatus::success else report_added(edit, local_form)
+                resolved: i64 = resolve_addition(edit, local_form)
+                if resolved == unchanged_addition:
+                    # Nothing was published, so there is no edit to commit.
+                    report_unchanged(edit, local_form)
+                else:
+                    status: i64 = committed_edit(resolved, "error: dependency edit failed and the original manifest could not be restored\n")
+                    status if status != CliStatus::success else report_added(edit, local_form)
 
         # Check the new dependency against the root manifest, publish the
         # edited manifest, and resolve.
@@ -181,6 +187,8 @@ module ResolutionCommand:
                         CliProblem::invalid_manifest(CliStatus::usage)
                     elif ByteText::equal(edit.alias, root_name):
                         CliProblem::own_name_dependency()
+                    elif declares_same(raw, edit, local_form):
+                        unchanged_addition
                     elif declares_dependency(raw, edit.alias):
                         CliProblem::dependency_already_declared(edit.alias)
                     elif local_form and not local_dependency_matches(edit):
@@ -188,6 +196,39 @@ module ResolutionCommand:
                     else:
                         CliStatus::success
                 refusal if refusal != CliStatus::success else publish_and_resolve(root, raw, ManifestEdits::append_path(raw, dependency_key(edit), edit.alias, edit.dependency_path) if local_form else ManifestEdits::append_registry(raw, dependency_key(edit), edit.alias, edit.requirement), "error: could not add the dependency; the manifest has reached a size limit\n")
+
+        # What `resolve_addition` returns when the manifest already declares
+        # the dependency exactly as asked, so there is nothing to add.
+        const unchanged_addition: i64 = -1
+
+        # Whether the manifest already declares `edit` exactly: in the same
+        # section, from the same path or with the same version range.
+        def declares_same(raw: darray[u8]&, edit: DependencyEdit&, local_form: bool) -> bool can[Memory.Allocate, Abort.Panic]:
+            # The first and last byte of the declared entry's object, or
+            # empty when the section does not declare the alias.
+            object_bounds: darray[usize] =
+                span_start: mutable usize = 0.usize()
+                span_end: mutable usize = 0.usize()
+                if Manifest::find_entry_span(raw, dependency_key(edit), edit.alias, &span_start, &span_end):
+                    object_start: usize =
+                        for index in span_start..<span_end |found: usize = span_end| -> found:
+                            found <- index if found == span_end and raw[index] == 123
+                    [object_start, span_end - 1.usize()]
+                else:
+                    []
+            return false if object_bounds.count == 0.usize() or (not local_form and edit.requirement.count == 0.usize())
+            declared: mutable darray[u8] = []
+            Json::object_string_value(raw, object_bounds[0], object_bounds[1], "path" if local_form else "version", &declared) and ByteText::equal(declared, edit.dependency_path if local_form else edit.requirement)
+
+        def report_unchanged(edit: DependencyEdit&, local_form: bool) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global.Read:
+                CliOutput::write_ok("`")
+                CliOutput::write_bytes(1, edit.alias)
+                CliOutput::write_ok("` is already a dev-dependency " if edit.development else "` is already a dependency ")
+                CliOutput::write_ok("from " if local_form else "with version ")
+                CliOutput::write_bytes(1, edit.dependency_path if local_form else edit.requirement)
+                CliOutput::write_ok("; nothing changed\n")
+                CliStatus::success
 
         # The manifest object the edit adds to.
         def dependency_key(edit: DependencyEdit&) -> cstr:

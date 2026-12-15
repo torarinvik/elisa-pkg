@@ -380,7 +380,11 @@ PY
   "$BIN" package >/dev/null
   test -s .elisapkg/package.tar
   "$BIN" update local-util >/dev/null
-  if "$BIN" add local-util --path local-util >/dev/null 2>&1; then
+  # The same dependency again changes nothing; another path is refused.
+  cp elisapkg.json "$TEST_TMP/manifest-before-readd.json"
+  "$BIN" add local-util --path local-util | grep -F 'nothing changed' >/dev/null
+  cmp elisapkg.json "$TEST_TMP/manifest-before-readd.json"
+  if "$BIN" add local-util --path ./local-util >/dev/null 2>&1; then
     echo "duplicate dependency was accepted" >&2
     exit 1
   else

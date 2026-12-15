@@ -40,6 +40,22 @@ with tempfile.TemporaryDirectory(prefix='cli-review-', dir=ROOT / 'build') as di
     (broken / 'elisapkg.json').write_text('{"schema-version": 1,')
     result = subprocess.run([BIN, 'check'], cwd=broken, capture_output=True, text=True, timeout=120, check=False)
     assert 'is not a valid manifest: it is not valid JSON' in result.stderr, result
+    # Adding a dependency exactly as declared changes nothing and succeeds;
+    # a different path still has to be removed first.
+    readd = work / 'readd'
+    run([BIN, 'init', readd, '--name', 'readd'], stdout=subprocess.DEVNULL)
+    run([BIN, 'init', work / 'readd-lib', '--lib', '--name', 'readd-lib'], stdout=subprocess.DEVNULL)
+    run([BIN, 'init', work / 'readd-other', '--lib', '--name', 'readd-lib'], stdout=subprocess.DEVNULL)
+    run([BIN, 'add', 'readd-lib', '--path', '../readd-lib'], cwd=readd, stdout=subprocess.DEVNULL)
+    declared = ((readd / 'elisapkg.json').read_bytes(), (readd / 'elisapkg.lock').read_bytes())
+    again = subprocess.run([BIN, 'add', 'readd-lib', '--path', '../readd-lib'], cwd=readd,
+                           capture_output=True, text=True, timeout=120, check=False)
+    assert again.returncode == 0, again
+    assert again.stdout == '`readd-lib` is already a dependency from ../readd-lib; nothing changed\n', again
+    assert ((readd / 'elisapkg.json').read_bytes(), (readd / 'elisapkg.lock').read_bytes()) == declared
+    moved = subprocess.run([BIN, 'add', 'readd-lib', '--path', '../readd-other'], cwd=readd,
+                           capture_output=True, text=True, timeout=120, check=False)
+    assert moved.returncode == 3 and 'run `elisapkg remove readd-lib` first' in moved.stderr, moved
     # tree, why and outdated resolve a missing lock themselves, as build
     # does, but --locked still refuses to write one.
     unlocked = work / 'unlocked'
@@ -475,7 +491,7 @@ with tempfile.TemporaryDirectory(prefix='cli-review-', dir=ROOT / 'build') as di
     # Refused dependency edits say what is wrong and what to run instead.
     for arguments, expected in (
             (['add', 'other', '--path', '../a'], 'holds the package `a`; a local dependency is added under its own name:\n    elisapkg add a --path ../a\n'),
-            (['add', 'a', '--path', '../a'], '`a` is already a dependency; to change it, run `elisapkg remove a` first\n'),
+            (['add', 'a', '--path', '../b'], '`a` is already a dependency; to change it, run `elisapkg remove a` first\n'),
             (['add', 'app', '--path', '.'], 'a package cannot depend on itself'),
             (['remove', 'a', 'zed'], '`zed` is not a dependency of this package; nothing was changed\n')):
         refused = subprocess.run([BIN, *arguments], cwd=graph / 'app', capture_output=True, text=True,
