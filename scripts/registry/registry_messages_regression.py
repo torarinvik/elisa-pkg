@@ -92,6 +92,13 @@ def main() -> None:
         check(fixture, work / "middle", ["fetch"], 0, "base 2.0.0")
         check(fixture, app, ["outdated"], 0, "base 1.1.0 -> 2.0.0", "your version requirements allow")
         check(fixture, app, ["add", "middle"], 3, "no registry release of `base` satisfies both ^1.0.0 and ^2.0.0\n")
+        # What needs `base` is known only once `middle` is fetched.
+        edit_manifest(app, lambda manifest: manifest.update(dependencies={"middle": registry_requirement(">=0.1.0")}))
+        check(fixture, app, ["resolve"], 0)
+        check(fixture, app, ["why", "base"], 3, "`base` is needed by a registry package that is not fetched yet")
+        check(fixture, app, ["why", "absent"], 3, "`absent` is not a locked dependency")
+        check(fixture, app, ["fetch"], 0)
+        check(fixture, app, ["why", "base"], 0, "app -> middle -> base")
         # `update` moves every package, or only the named ones; `resolve` moves none.
         edit_manifest(app, lambda manifest: manifest.update(dependencies={}))
         check(fixture, app, ["resolve"], 0)

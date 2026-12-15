@@ -86,6 +86,8 @@ change behaviour.
 - `update` without a name now updates every registry dependency to the newest
   release its requirement allows. It kept all locked versions and said that the
   lockfile was up to date; only `update NAME` worked.
+- `why` no longer says that a locked package is not locked when the registry
+  package that needs it is not fetched yet. It says to run `fetch`.
 - `uninstall` takes several names. One that cannot be removed is named and does
   not stop the others.
 - `update` takes several names, as in `update one two`, and `remove one one`
