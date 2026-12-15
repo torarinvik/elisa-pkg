@@ -5,26 +5,28 @@
 # takes back a signature that the publisher made with a tool of their own.
 # Nothing is uploaded, and no existing file is replaced. The copy of the
 # registry is checked as a client checks it before anything is based on it.
-include "../../integrity.elisa"
-include "../../package/package_identity.elisa"
-include "../../platform.elisa"
-include "../../project/files.elisa"
-include "../../registry/tuf/client.elisa"
-include "../../resolution/solver.elisa"
-include "../../text/bytes.elisa"
-include "../../tuf.elisa"
-include "../../tuf/catalog.elisa"
-include "../../tuf/header.elisa"
-include "../../tuf/publication.elisa"
-include "../../tuf/releases.elisa"
-include "../../tuf/signing.elisa"
-include "../../tuf/timestamp.elisa"
-include "../messages/problems.elisa"
-include "../messages/publication_refusal.elisa"
-include "../messages/registry_refusal.elisa"
-include "../messages/signing_steps.elisa"
-include "../output.elisa"
-include "../status.elisa"
+include "../../../integrity.elisa"
+include "../../../package/package_identity.elisa"
+include "../../../platform.elisa"
+include "../../../project/files.elisa"
+include "../../../registry/tuf/client.elisa"
+include "../../../resolution/solver.elisa"
+include "../../../text/bytes.elisa"
+include "../../../tuf.elisa"
+include "../../../tuf/authority.elisa"
+include "../../../tuf/catalog.elisa"
+include "../../../tuf/header.elisa"
+include "../../../tuf/publication.elisa"
+include "../../../tuf/refresh.elisa"
+include "../../../tuf/releases.elisa"
+include "../../../tuf/signing.elisa"
+include "../../../tuf/timestamp.elisa"
+include "../../messages/problems.elisa"
+include "../../messages/publication_refusal.elisa"
+include "../../messages/registry_refusal.elisa"
+include "../../messages/signing_steps.elisa"
+include "../../output.elisa"
+include "../../status.elisa"
 
 module RegistryPublisherCommand:
     public:
@@ -44,7 +46,7 @@ module RegistryPublisherCommand:
                     package <- TufPublication::package_of(archive)
                     return PublicationRefusal::list_problem(package, [], TufPublication::Code.MalformedArchive) if not PackageIdentity::valid_name(package)
                     registry: mutable TufClient::Collection = TufClient::empty_collection()
-                    if checked(source, package, output, &registry) is refused:
+                    if checked(source, package, output, true, &registry) is refused:
                         return refused
                     TufPublication::with_release(registry.packages[0].metadata, source.name, archive, expiry(), &signed)
                 write_list(source, package, signed, output) if prepared == TufPublication::Code.Ok else PublicationRefusal::list_problem(package, [], prepared)
@@ -58,7 +60,7 @@ module RegistryPublisherCommand:
                 signed: mutable darray[u8] = []
                 prepared: TufPublication::Code = |signed|
                     registry: mutable TufClient::Collection = TufClient::empty_collection()
-                    if checked(source, package, output, &registry) is refused:
+                    if checked(source, package, output, false, &registry) is refused:
                         return refused
                     TufPublication::with_status(registry.packages[0].metadata, package, source.name, version, status, expiry(), &signed)
                 write_list(source, package, signed, output) if prepared == TufPublication::Code.Ok else PublicationRefusal::list_problem(package, version, prepared)
@@ -72,7 +74,7 @@ module RegistryPublisherCommand:
                 result: mutable darray[u8] = []
                 added: TufSigning::Code = |result|
                     registry: mutable TufClient::Collection = TufClient::empty_collection()
-                    if checked(source, package, output, &registry) is refused:
+                    if checked(source, package, output, true, &registry) is refused:
                         return refused
                     metadata: darray[u8] =
                         content: mutable darray[u8] = []
@@ -81,7 +83,7 @@ module RegistryPublisherCommand:
                     return PublicationRefusal::not_the_next_list(list_path, package) if:
                         Tuf::precheck_metadata_json(metadata) != Tuf::ValidationCode.WellFormed
                         TufReleases::problem(metadata, package, source.name) != Tuf::ValidationCode.WellFormed
-                        TufHeader::version(metadata) != TufHeader::version(registry.packages[0].metadata) + 1.u64()
+                        TufHeader::version(metadata) != TufAuthority::version_after(registry.packages[0].metadata)
                     signature: mutable darray[u8] = []
                     return PublicationRefusal::unreadable_file(signature_path) if not Platform::read_bounded_file(signature_path, SigningSteps::maximum_signature_file_bytes, &signature)
                     TufSigning::with_package_signature(metadata, package, registry.targets, signature, &result)
@@ -99,14 +101,35 @@ module RegistryPublisherCommand:
             Platform::wall_clock_seconds().u64() + list_lifetime_seconds
 
         # Check the copy of the registry, and read the list of `package`, which
-        # is the first one. Returns the status of a problem, once reported.
-        def checked(source: Source&, package: darray[u8]&, output: darray[u8]&, registry: mutable TufClient::Collection&) -> CliStatus::ExitStatus? can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+        # is the first one. With `first_list`, the package may have no list yet,
+        # which then is empty. Returns the status of a problem, once reported.
+        def checked(source: Source&, package: darray[u8]&, output: darray[u8]&, first_list: bool, registry: mutable TufClient::Collection&) -> CliStatus::ExitStatus? can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             can Global.Read:
                 return PublicationRefusal::occupied(output) if ProjectFiles::path_occupied(output)
                 outcome: TufClient::Outcome = |registry|
                     wanted: darray[Solver::Constraint] = [Solver::Constraint{package: package.clone(), requirement: ByteText::with_text([], ">=0.0.0")}]
                     TufClient::collect(source.name, source.folder, wanted, registry)
-                null if outcome.code == TufClient::Code.Ok else RegistryRefusal::registry_problem(source.name, outcome)
+                if outcome.code == TufClient::Code.Ok:
+                    null
+                elif first_list and outcome.code == TufClient::Code.Refused and outcome.refusal == Tuf::ValidationCode.UnpublishedPackage:
+                    without_list(source, package, registry)
+                else:
+                    RegistryRefusal::registry_problem(source.name, outcome)
+
+        # The same for a package that has its keys, but no list so far.
+        def without_list(source: Source&, package: darray[u8]&, registry: mutable TufClient::Collection&) -> CliStatus::ExitStatus? can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global.Read:
+                _ = |registry|
+                    current: mutable TufRefresh::Files = TufRefresh::no_files()
+                    _ = |current|
+                        outcome: TufClient::Outcome = |current|
+                            now: mutable u64 = 0.u64()
+                            TufClient::inspect(source.name, source.folder, &current, &now)
+                        return RegistryRefusal::registry_problem(source.name, outcome) if outcome.code != TufClient::Code.Ok
+                        outcome.code
+                    ByteText::replace(&registry.targets, current.targets)
+                registry.packages.push(TufClient::Package{name: package.clone(), metadata: []})
+                null
 
         def write_list(source: Source&, package: darray[u8]&, signed: darray[u8]&, output: darray[u8]&) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             can Global.Read:

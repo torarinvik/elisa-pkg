@@ -1,0 +1,121 @@
+# `elisapkg registry` for setting one up: its first root file, and the list of
+# its packages with the keys that may publish each.
+include "../../../package/package_identity.elisa"
+include "../../../platform.elisa"
+include "../../../project/files.elisa"
+include "../../../text/bytes.elisa"
+include "../../../tuf.elisa"
+include "../../../tuf/authority.elisa"
+include "../../../tuf/delegations.elisa"
+include "../../../tuf/header.elisa"
+include "../../../tuf/maintenance.elisa"
+include "../../../tuf/public_key.elisa"
+include "../../../tuf/refresh.elisa"
+include "../../../tuf/root.elisa"
+include "../../../tuf/signing.elisa"
+include "../../../tuf/timestamp.elisa"
+include "../../messages/problems.elisa"
+include "../../messages/publication_refusal.elisa"
+include "../../messages/registry_refusal.elisa"
+include "../../messages/signing_steps.elisa"
+include "../../output.elisa"
+include "../../status.elisa"
+include "./operator_command.elisa"
+include "./publisher_command.elisa"
+
+module RegistryCreationCommand:
+    public:
+        # `registry create OUTPUT ROOT TARGETS SNAPSHOT TIMESTAMP`: prepare the
+        # first root from the public keys at the last four `arguments`.
+        def create(arguments: darray[darray[u8]]&) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            requires arguments.count == 5
+            can Global.Read:
+                return PublicationRefusal::occupied(arguments[0]) if ProjectFiles::path_occupied(arguments[0])
+                _ =
+                    expires: u64 = Platform::wall_clock_seconds().u64() + lifetime_seconds
+                    signed: darray[u8] =
+                        keys: mutable darray[darray[u8]] = []
+                        if read_keys(arguments, 1.usize(), &keys) is refused:
+                            return refused
+                        TufAuthority::first_root(keys[0], keys[1], keys[2], keys[3], expires)
+                    if SigningSteps::written(arguments[0], signed) is refused:
+                        return refused
+                    else:
+                        SigningSteps::write_parts("prepared root 1, valid until ", TufTimestamp::text(expires), "\n\n")
+                SigningSteps::explain_signature(arguments[0], "the root key")
+                SigningSteps::write_parts("    elisapkg registry sign-root ", arguments[0], " SIGNATURE OUTPUT\n")
+                CliStatus::success
+
+        # `registry sign-root FILE SIGNATURE OUTPUT`: a first root is signed by
+        # the root key that it names itself.
+        def sign_root(path: darray[u8]&, signature_path: darray[u8]&, output: darray[u8]&) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global.Read:
+                return PublicationRefusal::occupied(output) if ProjectFiles::path_occupied(output)
+                result: mutable darray[u8] = []
+                added: TufSigning::Code = |result|
+                    metadata: darray[u8] =
+                        content: mutable darray[u8] = []
+                        return PublicationRefusal::unreadable_file(path) if not Platform::read_bounded_file(path, Tuf::maximum_metadata_file_bytes, &content)
+                        TufSigning::with_envelope(content)
+                    return PublicationRefusal::not_a_first_root(path) if not ByteText::equal_text(TufMaintenance::type_of(metadata), "root") or TufHeader::version(metadata) != 1.u64()
+                    signature: mutable darray[u8] = []
+                    return PublicationRefusal::unreadable_file(signature_path) if not Platform::read_bounded_file(signature_path, SigningSteps::maximum_signature_file_bytes, &signature)
+                    TufSigning::with_registry_signature(metadata, "root", metadata, signature, &result)
+                return PublicationRefusal::signature_problem(signature_path, path, added) if added != TufSigning::Code.Complete and added != TufSigning::Code.MoreNeeded
+                return PublicationRefusal::not_a_first_root(path) if added == TufSigning::Code.Complete and TufRoot::verify_initial(result) != Tuf::ValidationCode.WellFormed
+                if SigningSteps::written(output, result) is refused:
+                    refused
+                else:
+                    report_root(output, added == TufSigning::Code.Complete)
+
+        # `registry targets NAME FOLDER OUTPUT [PACKAGE KEY...]`: list one more
+        # package, whose public keys are at `key_paths`, or renew the list.
+        def targets(source: RegistryPublisherCommand::Source&, output: darray[u8]&, package: darray[u8]&, key_paths: darray[darray[u8]]&) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global.Read:
+                return PublicationRefusal::occupied(output) if ProjectFiles::path_occupied(output)
+                return CliProblem::invalid_package_name(package) if package.count > 0.usize() and not PackageIdentity::valid_name(package)
+                expires: mutable u64 = 0.u64()
+                signed: mutable darray[u8] = []
+                problem: Tuf::ValidationCode = |expires, signed|
+                    keys: mutable darray[darray[u8]] = []
+                    if read_keys(key_paths, 0.usize(), &keys) is refused:
+                        return refused
+                    current: mutable TufRefresh::Files = TufRefresh::no_files()
+                    expires <- |current|
+                        now: mutable u64 = 0.u64()
+                        if RegistryOperatorCommand::inspected(source, &current, &now) is refused:
+                            return refused
+                        now + lifetime_seconds
+                    return PublicationRefusal::known_package(package) if TufDelegations::has_package(current.targets, package)
+                    TufAuthority::next_targets(current.targets, package, keys, expires, &signed)
+                if problem == Tuf::ValidationCode.WellFormed:
+                    RegistryOperatorCommand::write_prepared(source, "prepared targets ", signed, expires, output)
+                elif problem == Tuf::ValidationCode.DuplicateKeyId:
+                    PublicationRefusal::repeated_key(package)
+                else:
+                    RegistryRefusal::file_problem(output, problem)
+
+    private:
+        # Roots and lists of packages change seldom, and their keys should stay
+        # offline in between.
+        const lifetime_seconds: u64 = 31536000.u64()
+
+        def report_root(output: darray[u8]&, complete: bool) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global.Read:
+                SigningSteps::write_parts("signed root 1 in `", output, "`\n\n")
+                CliOutput::write_ok("  give it to everyone who is to use the registry, and trust it yourself with `elisapkg registry trust`\n" if complete else "  it needs signatures by more keys; add the next one to that file\n")
+                CliStatus::success
+
+        def read_keys(paths: darray[darray[u8]]&, first: usize, keys: mutable darray[darray[u8]]&) -> CliStatus::ExitStatus? can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global.Read:
+                for index in first..<paths.count |keys|:
+                    key: darray[u8] =
+                        content: mutable darray[u8] = []
+                        return PublicationRefusal::unreadable_file(paths[index]) if not Platform::read_bounded_file(paths[index], SigningSteps::maximum_signature_file_bytes, &content)
+                        TufPublicKey::from_pem(content)
+                    return PublicationRefusal::not_a_public_key(paths[index]) if key.count == 0.usize()
+                    add_key(keys, key)
+                null
+
+        def add_key(keys: mutable darray[darray[u8]]&, key: darray[u8]&) -> void can[Memory.Allocate, Abort.Panic]:
+            keys.push(key.clone())

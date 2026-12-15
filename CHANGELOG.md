@@ -24,6 +24,8 @@ change behaviour.
   folder. Other commands do not use signed registries yet.
 - `registry release`, `yank`, `unyank`, `revoke` and `sign` prepare and sign a
   package's next release list. elisapkg never sees the private key.
+- `registry create`, `sign-root` and `targets` create a signed registry and add
+  packages to it.
 - `registry snapshot`, `timestamp` and `update` accept signed releases into a
   registry in a folder, and renew its files before they expire.
 - Cargo's short flags `-q`, `-v` and `-r`, and `--quiet`, `--verbose` and

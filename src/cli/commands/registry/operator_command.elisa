@@ -3,26 +3,27 @@
 #
 # As for publishers, elisapkg never sees a private key. Only `update` changes
 # the registry's folder, and only after checking the whole update.
-include "../../integrity.elisa"
-include "../../platform.elisa"
-include "../../project/files.elisa"
-include "../../registry/tuf/client.elisa"
-include "../../registry/tuf/store.elisa"
-include "../../registry/tuf/update.elisa"
-include "../../text/bytes.elisa"
-include "../../tuf.elisa"
-include "../../tuf/header.elisa"
-include "../../tuf/maintenance.elisa"
-include "../../tuf/members.elisa"
-include "../../tuf/refresh.elisa"
-include "../../tuf/signing.elisa"
-include "../../tuf/timestamp.elisa"
-include "../messages/publication_refusal.elisa"
-include "../messages/registry_refusal.elisa"
-include "../messages/signing_steps.elisa"
-include "../output.elisa"
-include "../status.elisa"
-include "./registry_publisher_command.elisa"
+include "../../../integrity.elisa"
+include "../../../platform.elisa"
+include "../../../project/files.elisa"
+include "../../../registry/tuf/client.elisa"
+include "../../../registry/tuf/store.elisa"
+include "../../../registry/tuf/update.elisa"
+include "../../../text/bytes.elisa"
+include "../../../tuf.elisa"
+include "../../../tuf/authority.elisa"
+include "../../../tuf/header.elisa"
+include "../../../tuf/maintenance.elisa"
+include "../../../tuf/references.elisa"
+include "../../../tuf/refresh.elisa"
+include "../../../tuf/signing.elisa"
+include "../../../tuf/timestamp.elisa"
+include "../../messages/publication_refusal.elisa"
+include "../../messages/registry_refusal.elisa"
+include "../../messages/signing_steps.elisa"
+include "../../output.elisa"
+include "../../status.elisa"
+include "./publisher_command.elisa"
 
 module RegistryOperatorCommand:
     public:
@@ -51,7 +52,7 @@ module RegistryOperatorCommand:
                 elif position < paths.count:
                     RegistryRefusal::file_problem(paths[position], problem)
                 else:
-                    RegistryRefusal::file_problem(output, problem)
+                    RegistryRefusal::file_problem(ByteText::with_text([], "targets.json"), problem)
 
         # `registry timestamp NAME FOLDER OUTPUT [SNAPSHOT]`: name the signed
         # snapshot at `path`, or the current one when `path` is empty.
@@ -67,6 +68,9 @@ module RegistryOperatorCommand:
                         return refused
                     named: mutable darray[u8] = current.snapshot.clone()
                     return PublicationRefusal::unreadable_file(path) if path.count > 0.usize() and not Platform::read_bounded_file(path, Tuf::maximum_metadata_file_bytes, &named)
+                    return RegistryRefusal::file_problem(ByteText::with_text([], "snapshot.json"), Tuf::ValidationCode.MissingMetadata) if named.count == 0.usize()
+                    # A snapshot with a new list of packages is checked by `update`.
+                    return RegistryRefusal::file_problem(ByteText::with_text([], "targets.json"), Tuf::ValidationCode.ExpiredMetadata) if TufReferences::listed_version(named, "targets.json") == TufHeader::version(current.targets) and TufHeader::expired(current.targets, now)
                     expires <- now + timestamp_lifetime_seconds
                     TufMaintenance::next_timestamp(current, named, now, expires, &signed)
                 if problem == Tuf::ValidationCode.WellFormed:
@@ -87,8 +91,8 @@ module RegistryOperatorCommand:
                         content: mutable darray[u8] = []
                         return PublicationRefusal::unreadable_file(path) if not Platform::read_bounded_file(path, Tuf::maximum_metadata_file_bytes, &content)
                         TufSigning::with_envelope(content)
-                    is_snapshot: bool = ByteText::equal_text(TufMaintenance::type_of(metadata), "snapshot")
-                    return PublicationRefusal::not_a_registry_file(path) if not is_snapshot and not ByteText::equal_text(TufMaintenance::type_of(metadata), "timestamp")
+                    role: cstr = own_role(metadata)
+                    return PublicationRefusal::not_a_registry_file(path) if Platform::c_string_length(role) == 0.usize()
                     signature: mutable darray[u8] = []
                     return PublicationRefusal::unreadable_file(signature_path) if not Platform::read_bounded_file(signature_path, SigningSteps::maximum_signature_file_bytes, &signature)
                     current: mutable TufRefresh::Files = TufRefresh::no_files()
@@ -98,8 +102,8 @@ module RegistryOperatorCommand:
                             return refused
                         now
                     # An older one was prepared before someone else's update.
-                    return RegistryRefusal::file_problem(path, Tuf::ValidationCode.UnexpectedVersion) if TufHeader::version(metadata) != TufHeader::version(current.snapshot if is_snapshot else current.timestamp) + 1.u64()
-                    TufSigning::with_registry_signature(metadata, "snapshot" if is_snapshot else "timestamp", current.root, signature, &result)
+                    return RegistryRefusal::file_problem(path, Tuf::ValidationCode.UnexpectedVersion) if TufHeader::version(metadata) != version_after(current, role)
+                    TufSigning::with_registry_signature(metadata, role, current.root, signature, &result)
                 return PublicationRefusal::signature_problem(signature_path, source.name, added) if added != TufSigning::Code.Complete and added != TufSigning::Code.MoreNeeded
                 if SigningSteps::written(output, result) is refused:
                     return refused
@@ -123,26 +127,13 @@ module RegistryOperatorCommand:
                     TufUpdate::store(source.folder, offers, plan) if prepared.code == TufUpdate::Code.Ok else prepared
                 report_stored(source, plan) if outcome.code == TufUpdate::Code.Ok else RegistryRefusal::update_problem(outcome)
 
-    private:
-        # A client can be kept from seeing an update until the timestamp that
-        # it has expires, so that time is short. The snapshot's only limits how
-        # long its key is needed in one stretch.
-        const timestamp_lifetime_seconds: u64 = 604800.u64()
-        const snapshot_lifetime_seconds: u64 = 7776000.u64()
-
+        # Check the registry for whoever runs it, or report its problem.
         def inspected(source: RegistryPublisherCommand::Source&, current: mutable TufRefresh::Files&, now: mutable u64&) -> CliStatus::ExitStatus? can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             can Global.Read:
                 outcome: TufClient::Outcome = TufClient::inspect(source.name, source.folder, current, now)
                 null if outcome.code == TufClient::Code.Ok else RegistryRefusal::registry_problem(source.name, outcome)
 
-        def read_offers(paths: darray[darray[u8]]&, limit: usize, offers: mutable darray[TufUpdate::Offer]&) -> CliStatus::ExitStatus? can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
-            can Global.Read:
-                for index in 0..<paths.count |offers|:
-                    content: mutable darray[u8] = []
-                    return PublicationRefusal::unreadable_file(paths[index]) if not Platform::read_bounded_file(paths[index], limit, &content)
-                    offers.push(TufUpdate::Offer{path: paths[index].clone(), content: content})
-                null
-
+        # Write what the registry has to sign next, and explain how.
         def write_prepared(source: RegistryPublisherCommand::Source&, opening: cstr, signed: darray[u8]&, expires: u64, output: darray[u8]&) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             can Global.Read:
                 if SigningSteps::written(output, signed) is refused:
@@ -151,6 +142,38 @@ module RegistryOperatorCommand:
                 SigningSteps::write_parts("", TufTimestamp::text(expires), "\n\n")
                 SigningSteps::explain(output, "the registry's Ed25519 key for it", source.name, source.folder, [])
                 CliStatus::success
+
+    private:
+        # A client can be kept from seeing an update until the timestamp that
+        # it has expires, so that time is short. The snapshot's only limits how
+        # long its key is needed in one stretch.
+        const timestamp_lifetime_seconds: u64 = 604800.u64()
+        const snapshot_lifetime_seconds: u64 = 7776000.u64()
+
+        # The role that signs a file of the registry itself, or nothing.
+        def own_role(metadata: darray[u8]&) -> cstr can[Memory.Allocate, Abort.Panic]:
+            if ByteText::equal_text(TufMaintenance::type_of(metadata), "snapshot"):
+                "snapshot"
+            elif ByteText::equal_text(TufMaintenance::type_of(metadata), "timestamp"):
+                "timestamp"
+            else:
+                "targets" if TufMaintenance::lists_packages(metadata) else ""
+
+        def version_after(current: TufRefresh::Files&, role: cstr) -> u64 can[Memory.Allocate, Abort.Panic]:
+            if Platform::c_string_equal(role, "snapshot"):
+                TufAuthority::version_after(current.snapshot)
+            elif Platform::c_string_equal(role, "timestamp"):
+                TufAuthority::version_after(current.timestamp)
+            else:
+                TufAuthority::version_after(current.targets)
+
+        def read_offers(paths: darray[darray[u8]]&, limit: usize, offers: mutable darray[TufUpdate::Offer]&) -> CliStatus::ExitStatus? can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global.Read:
+                for index in 0..<paths.count |offers|:
+                    content: mutable darray[u8] = []
+                    return PublicationRefusal::unreadable_file(paths[index]) if not Platform::read_bounded_file(paths[index], limit, &content)
+                    offers.push(TufUpdate::Offer{path: paths[index].clone(), content: content})
+                null
 
         def report_signed(metadata: darray[u8]&, complete: bool, output: darray[u8]&) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             can Global.Read:
@@ -161,6 +184,8 @@ module RegistryOperatorCommand:
                     CliOutput::write_ok("  it needs signatures by more keys; add the next one to that file\n")
                 elif ByteText::equal_text(TufMaintenance::type_of(metadata), "snapshot"):
                     CliOutput::write_ok("  next, name it in a new timestamp with `elisapkg registry timestamp`\n")
+                elif ByteText::equal_text(TufMaintenance::type_of(metadata), "targets"):
+                    CliOutput::write_ok("  next, name it in a new snapshot with `elisapkg registry snapshot`\n")
                 else:
                     CliOutput::write_ok("  next, store it and the other new files with `elisapkg registry update`\n")
                 CliStatus::success
