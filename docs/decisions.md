@@ -479,7 +479,9 @@ lockfile; there is no shared lock or shared dependency resolution, so a
 member behaves the same inside and outside the workspace. `--workspace` runs a
 project command in every member, in the listed order, from the member's own
 directory, exactly as if it were run there, and stops at the first failure
-with that member's exit status. Commands that name one package (`run`,
+with that member's exit status. The workspace file is looked for in the current
+directory and then in its parents, under the same trust rule as a manifest.
+Commands that name one package (`run`,
 `install`, `uninstall`, `publish`) and the dependency edits (`add`, `remove`,
 `update`) do not accept it, and it cannot be combined with `--manifest-path`.
 A shared lock and workspace-wide resolution remain possible later; they would

@@ -23,6 +23,7 @@ change behaviour.
   each target's result.
 - `doctor` shows the elisapkg home and whether installed programs are on
   `PATH`.
+- `--workspace` works from inside a member, as in Cargo.
 - `metadata` also prints the project's folder, package fields, targets and
   dependencies.
 - Commands known from Cargo and pip, such as `list` and `freeze`, say what to
