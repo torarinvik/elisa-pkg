@@ -47,6 +47,9 @@ def check_manifest_problems(work):
         (broken / 'elisapkg.json').write_text(text, encoding='utf-8')
         result = subprocess.run([BIN, 'check-manifest'], cwd=broken, capture_output=True, text=True, timeout=120, check=False)
         assert result.returncode == 2 and f'it is not valid JSON, starting at {position}\n' in result.stderr, (text, result)
+    (broken / 'elisapkg.json').write_text('{}', encoding='utf-8-sig')
+    marked = subprocess.run([BIN, 'check-manifest'], cwd=broken, capture_output=True, text=True, timeout=120, check=False)
+    assert marked.returncode == 2 and 'it starts with a byte order mark' in marked.stderr, marked
     (broken / 'elisapkg.json').write_text('{"schema-version": 1,')
     # Every command that reads the manifest explains why it stopped, with one status.
     for command in (['check-manifest'], ['build'], ['tree'], ['why', 'x'], ['outdated'], ['run'], ['test'], ['fetch'], ['cache', 'verify'], ['package'], ['package', '--list'], ['publish', '--dry-run']):
