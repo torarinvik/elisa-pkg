@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Check that project commands say what they found and what they changed:
-invalid manifests name their first problem, `add` and `update` report
-what changed, `tree`, `why` and `outdated` resolve a missing lock, and
-`clean` says whether it removed anything."""
+invalid manifests name their first problem, `add` says why a local path
+holds no package, `add` and `update` report what changed, `tree`, `why`
+and `outdated` resolve a missing lock, and `clean` says whether it
+removed anything."""
 import json
 import subprocess
 import tempfile
@@ -65,6 +66,26 @@ def check_dependency_changes(work):
     assert updated.stdout == 'updated readd-lib 0.1.0 -> 0.2.0\n', updated
 
 
+def check_unusable_dependency_paths(work):
+    # A local dependency path that holds no package says why.
+    project = work / 'paths'
+    run([BIN, 'init', project, '--name', 'paths'], stdout=subprocess.DEVNULL)
+    (work / 'paths-empty').mkdir()
+    (work / 'paths-file').write_text('')
+    run([BIN, 'init', work / 'paths-broken', '--lib', '--name', 'paths-broken'], stdout=subprocess.DEVNULL)
+    broken = work / 'paths-broken' / 'elisapkg.json'
+    broken.write_text(broken.read_text().replace('"0.1.0"', '"one"'))
+    before = (project / 'elisapkg.json').read_bytes()
+    for path, expected in (
+            ('../paths-missing', '`../paths-missing` does not exist'),
+            ('../paths-file', '`../paths-file` is not a directory'),
+            ('../paths-empty', '`../paths-empty` has no elisapkg.json; make it a library package with\n    elisapkg init ../paths-empty --lib'),
+            ('../paths-broken', '`../paths-broken/elisapkg.json` is not a valid manifest: `package.version` must be a version')):
+        result = subprocess.run([BIN, 'add', 'x', '--path', path], cwd=project, capture_output=True, text=True, timeout=120, check=False)
+        assert result.returncode == 3 and f'error: {expected}' in result.stderr, (path, result)
+    assert (project / 'elisapkg.json').read_bytes() == before
+
+
 def check_lock_and_clean(work):
     # tree, why and outdated resolve a missing lock themselves, as build
     # does, but --locked still refuses to write one.
@@ -91,6 +112,7 @@ def main():
         work = Path(directory)
         check_manifest_problems(work)
         check_dependency_changes(work)
+        check_unusable_dependency_paths(work)
         check_lock_and_clean(work)
     print('project feedback regression passed')
 
