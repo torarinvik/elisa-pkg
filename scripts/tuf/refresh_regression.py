@@ -31,13 +31,17 @@ def main(argument_count: i64, argument_vector: mutable void&) -> i64 can[Global{
         source: cstr = arguments[1].cast[cstr]
         before: cstr = arguments[2].cast[cstr]
         trusted: TufRefresh::Files = TufRefresh::Files{{root: named(before, "root.json"), timestamp: named(before, "timestamp.json"), snapshot: named(before, "snapshot.json"), targets: [], package: []}}
-        refresh: mutable TufRefresh::Refresh = TufRefresh::begin(trusted, ByteText::with_text([], "main"), ByteText::with_text([], arguments[3].cast[cstr]), {NOW}.u64())
+        refresh: mutable TufRefresh::Refresh = TufRefresh::begin(trusted, ByteText::with_text([], "main"), {NOW}.u64())
+        package: darray[u8] = ByteText::with_text([], arguments[3].cast[cstr])
         while refresh.step != TufRefresh::Step.Finished |refresh, source|:
             name: darray[u8] = TufRefresh::wanted(refresh)
             CliOutput::write_bytes(1, ByteText::with_text(name.clone(), "\\n"))
             content: darray[u8] = read(source, name)
             code: Tuf::ValidationCode = TufRefresh::absent(&refresh) if content.count == 0.usize() else TufRefresh::accept(&refresh, content)
             return code.i64() if code != Tuf::ValidationCode.WellFormed
+            if refresh.step == TufRefresh::Step.Finished and package.count > 0.usize() and not ByteText::equal(refresh.package, package):
+                found: Tuf::ValidationCode = TufRefresh::look_up(&refresh, package)
+                return found.i64() if found != Tuf::ValidationCode.WellFormed
         0
 '''
 
@@ -77,7 +81,7 @@ def check_rollback(refreshes: Refreshes, registry: Registry) -> None:
     def expect(description: str, expected: str, releases: list[str] | None = None, **versions: int) -> None:
         later = registry.copy()
         later.versions.update(versions)
-        later.releases = releases or later.releases
+        later.packages["alpha"] = {release: {} for release in releases or ["1.0.0"]}
         refreshes.expect(description, expected, later.publish("source"), trusted)
 
     expect("a newer registry", "WellFormed", ["1.0.0", "1.1.0"], timestamp=10, snapshot=8, targets=5, alpha=4)
