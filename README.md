@@ -296,7 +296,7 @@ Run project commands from anywhere inside the project; elisapkg finds `elisapkg.
 | Build and run a program | `run`, or `run --bin app -- ARGS` | Builds the default binary target, then runs it in the directory you ran `elisapkg` from, passing the arguments after `--`. The command exits with the program's status. |
 | Build a release binary | `build --bin app --release` | Places the binary under `.elisapkg/build/release/`. |
 | Run the tests | `test`, or `test --test app-tests` for one | Builds and runs every test target declared in the manifest, printing `test NAME ... ok` or `FAILED` for each, then `test result: ok. 2 passed; 0 failed`. A failing target does not stop the others, and the command exits with the first failure's status. |
-| Install a local binary | `install --local --bin app` | Installs under `$HOME/.elisapkg/bin` by default. The destination uses the package name. |
+| Install a local binary | `install --local`, or `install --local --bin app` for one of several | Builds the first `bin` target, or the named one, and installs it under `$HOME/.elisapkg/bin` by default. The destination uses the package name. |
 | List installed binaries | `install --list` | Shows each installed program with its version and path. |
 | Remove that installation | `uninstall --local app` | Removes the binary only if it matches its installation receipt. |
 | Use the Elisa agent | `agent install`, then `agent ARGS` | Installs a released Elisa agent core, or with `agent link PATH` uses a local checkout, and runs its `elisa-agent` command. See [the elisapkg home](docs/elisapkg-home.md#the-elisa-agent). |
