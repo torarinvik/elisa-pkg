@@ -489,6 +489,10 @@ with tempfile.TemporaryDirectory(prefix='cli-review-', dir=ROOT / 'build') as di
                              capture_output=True, text=True, timeout=120, check=True)
     assert checked.stdout == 'manifest valid: elisapkg.json\n' * 2, checked
     assert checked.stderr == 'note: in workspace member app\nnote: in workspace member util\n', checked
+    # Inside a member, `--workspace` finds the workspace above it.
+    nested = subprocess.run([BIN, 'check-manifest', '--workspace'], cwd=workspace / 'app/src',
+                            capture_output=True, text=True, timeout=120, check=True)
+    assert (nested.stdout, nested.stderr) == (checked.stdout, checked.stderr), nested
     run([BIN, 'resolve', '--workspace'], cwd=workspace, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     assert (workspace / 'app/elisapkg.lock').exists() and (workspace / 'util/elisapkg.lock').exists()
     for arguments in (['run', '--workspace'], ['add', 'x', '--workspace'],

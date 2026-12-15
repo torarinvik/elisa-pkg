@@ -259,7 +259,7 @@ A workspace groups packages that are developed together. Put an `elisapkg-worksp
 {"schema-version": 1, "members": ["app", "util"]}
 ```
 
-From that directory, add `--workspace` to a project command to run it in every member, in the listed order:
+Add `--workspace` to a project command to run it in every member, in the listed order. It works from that directory and from anywhere inside it:
 
 ```sh
 "$ELISAPKG" check-manifest --workspace
