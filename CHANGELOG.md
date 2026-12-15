@@ -14,6 +14,7 @@ change behaviour.
 - `add --path PATH` works without the package name, as in Cargo.
 - `new --lib` and `init --lib` write a first test, so `elisapkg test` works in a
   new library.
+- `install --path PATH` installs the project at PATH, as in Cargo.
 - `install --list` shows the programs elisapkg installed.
 - Cargo's short flags `-q`, `-v` and `-r`, and `--quiet`, `--verbose` and
   `--color` before the command.
@@ -38,6 +39,9 @@ change behaviour.
 - `--json` is accepted only by commands that print JSON.
 - `check` checks every `bin` and `lib` target, as `build` compiles them, instead
   of only the default one. `check --all-targets` adds the tests.
+- Installing a program again replaces the version elisapkg installed earlier.
+  It used to require `uninstall` first. Other files are still never replaced.
+- `uninstall NAME` no longer needs `--local`.
 - An invalid `elisapkg.json` gives exit status 2 from every command. Some gave
   3, 5 or 6.
 - `install` in a package without a `bin` target exits with 6 instead of 7.
@@ -51,6 +55,9 @@ change behaviour.
 - Editing `elisapkg.json` without changing dependencies no longer stops builds
   of a project with registry packages until you run `elisapkg resolve`.
 - `new` and `init` accept paths with `..`, such as `elisapkg new ../app`.
+- `install --local` accepts `--release` and `--profile`, which its help always
+  listed.
+- A program deleted by hand can be installed or uninstalled again.
 - `add --path` takes a path from the current directory, also in a subdirectory
   of the project, and accepts absolute paths.
 - Editing your own sources no longer makes `elisapkg.lock` out of date, so

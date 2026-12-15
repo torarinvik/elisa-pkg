@@ -19,20 +19,17 @@ module LocalInstallCommand:
     public:
         def uninstall(argument_count: i64, slots: cstr&&) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             can Global.Read:
-                # The package name, or empty when `--local` is missing.
-                name: cstr =
-                    local_seen: mutable bool = false
-                    collected_name: cstr = while index < argument_count |local_seen, index: i64 = 2, collected: cstr = ""| -> collected:
-                        argument: cstr = slots[index].cast[cstr]
-                        index <- index + 1
-                        if Platform::c_string_equal(argument, "--local"):
-                            return invalid_uninstall() if local_seen
-                            local_seen <- true
-                        elif Platform::c_string_equal(argument, "--") or Platform::c_string_length(argument) == 0.usize() or argument[0].u8() == 45 or Platform::c_string_length(collected) != 0.usize():
-                            return invalid_uninstall()
-                        else:
-                            collected <- argument
-                    collected_name if local_seen else ""
+                # Programs are installed in one place, so `--local` adds nothing.
+                name: cstr = while index < argument_count |index: i64 = 2, collected: cstr = "", local_seen: bool = false| -> collected:
+                    argument: cstr = slots[index].cast[cstr]
+                    index <- index + 1
+                    if Platform::c_string_equal(argument, "--local"):
+                        return invalid_uninstall() if local_seen
+                        local_seen <- true
+                    elif Platform::c_string_length(argument) == 0.usize() or argument[0].u8() == 45 or Platform::c_string_length(collected) != 0.usize():
+                        return invalid_uninstall()
+                    else:
+                        collected <- argument
                 if Platform::c_string_length(name) == 0.usize():
                     invalid_uninstall()
                 else:
@@ -42,7 +39,7 @@ module LocalInstallCommand:
 
         def invalid_uninstall() -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             can Global.Read:
-                CliProblem::invalid_arguments("uninstall", "`uninstall` takes --local, once, and the package name of one installed binary")
+                CliProblem::invalid_arguments("uninstall", "`uninstall` takes the package name of one installed program; `elisapkg install --list` shows them")
 
         # The caller verifies artifact_bytes against the build receipt before publication.
         def publish_verified(prefix: darray[u8]&, name: darray[u8]&, version: darray[u8]&, artifact_bytes: darray[u8]&, digest: darray[u8]&) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
@@ -64,11 +61,13 @@ module LocalInstallCommand:
                         CliOutput::write_error("error: could not close the recovered local installation lock descriptor\n")
                         CliStatus::operation_failed
                     else:
-                        report_installed("already installed ", name, paths.destination)
+                        report_installed("already installed ", name, " to ", paths.destination)
                         warn_unless_on_path(paths.binary_directory)
                         CliStatus::success
                 else:
-                    publish_new(lock_file_descriptor, prefix, name, version, artifact_bytes, digest, paths)
+                    replaced: bool = receipt_exists(paths)
+                    cleared: i64 = remove_verified(lock_file_descriptor, prefix, name, paths) if replaced else CliStatus::success
+                    cleared if cleared != CliStatus::success else publish_new(lock_file_descriptor, prefix, name, version, artifact_bytes, digest, paths, "replaced " if replaced else "installed ", " at " if replaced else " to ")
 
         # The `doctor` lines about the elisapkg home and where installed
         # programs go, and whether the shell will find them there.
@@ -150,41 +149,31 @@ module LocalInstallCommand:
                     return -1
                 lock_file_descriptor
 
-        def report_installed(prefix: cstr, name: darray[u8]&, destination: darray[u8]&) -> void can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+        def report_installed(prefix: cstr, name: darray[u8]&, preposition: cstr, destination: darray[u8]&) -> void can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             can Global.Read:
                 CliOutput::write_ok(prefix)
                 CliOutput::write_bytes(1, name)
-                CliOutput::write_ok(" to ")
+                CliOutput::write_ok(preposition)
                 CliOutput::write_bytes(1, destination)
                 CliOutput::write_ok("\n")
 
-        # Whether the package's binary or receipt already exists, after
-        # saying why that stops the installation. A package installs once;
-        # replacing it is an explicit uninstall.
-        def install_occupied(name: darray[u8]&, paths: InstallPaths&) -> bool can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+        # Whether elisapkg installed this package here before.
+        def receipt_exists(paths: InstallPaths&) -> bool can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            receipt_path: darray[u8] = fresh_copy(paths.receipt)
+            ProjectFiles::path_occupied(receipt_path)
+
+        # Whether a file elisapkg did not install is in the way, after saying
+        # so. An earlier installation is removed before this is asked.
+        def install_occupied(paths: InstallPaths&) -> bool can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             can Global.Read:
-                receipt_path: mutable darray[u8] = fresh_copy(paths.receipt)
-                destination: mutable darray[u8] = fresh_copy(paths.destination)
-                if ProjectFiles::path_occupied(&receipt_path):
-                    report_already_installed(name, paths.destination)
-                    true
-                elif ProjectFiles::path_occupied(&destination):
+                occupied: bool =
+                    destination: darray[u8] = fresh_copy(paths.destination)
+                    ProjectFiles::path_occupied(destination)
+                if occupied:
                     CliOutput::write_error("error: ")
                     CliOutput::write_bytes(2, paths.destination)
                     CliOutput::write_error(" already exists and elisapkg did not install it; refusing to overwrite\n")
-                    true
-                else:
-                    false
-
-        def report_already_installed(name: darray[u8]&, destination: darray[u8]&) -> void can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
-            can Global.Read:
-                CliOutput::write_error("error: `")
-                CliOutput::write_bytes(2, name)
-                CliOutput::write_error("` is already installed at ")
-                CliOutput::write_bytes(2, destination)
-                CliOutput::write_error("\n\n  to replace it, run\n    elisapkg uninstall --local ")
-                CliOutput::write_bytes(2, name)
-                CliOutput::write_error("\n  and install again\n")
+                occupied
 
         # The shell finds an installed binary only through PATH, so say so
         # when the install directory is not on it, as Cargo does.
@@ -237,9 +226,9 @@ module LocalInstallCommand:
 
         # Journal the installation, then publish the binary and its receipt.
         # Every step after the journal is recoverable from it.
-        def publish_new(lock_file_descriptor: i64, prefix: darray[u8]&, name: darray[u8]&, version: darray[u8]&, artifact_bytes: darray[u8]&, digest: darray[u8]&, paths: InstallPaths&) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+        def publish_new(lock_file_descriptor: i64, prefix: darray[u8]&, name: darray[u8]&, version: darray[u8]&, artifact_bytes: darray[u8]&, digest: darray[u8]&, paths: InstallPaths&, outcome: cstr, preposition: cstr) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             can Global.Read:
-                return finish_error(lock_file_descriptor, "") if install_occupied(name, paths)
+                return finish_error(lock_file_descriptor, "") if install_occupied(paths)
                 transaction_path: darray[u8] = InstallTransaction::local_install_transaction_path(prefix)
                 region transaction_scope:
                     transaction: mutable darray[u8] = []
@@ -272,7 +261,7 @@ module LocalInstallCommand:
                 elif not InstallTransaction::release_install_lock(lock_file_descriptor):
                     CliStatus::operation_failed
                 else:
-                    report_installed("installed ", name, paths.destination)
+                    report_installed(outcome, name, preposition, paths.destination)
                     warn_unless_on_path(paths.binary_directory)
                     CliStatus::success
 
@@ -310,15 +299,29 @@ module LocalInstallCommand:
             receipt_device: mutable u64
             receipt_inode: mutable u64
 
+        # Remove a verified installation, release the lock and say so.
+        def remove_installed(lock_file_descriptor: i64, prefix: darray[u8]&, name: darray[u8]&, paths: InstallPaths&) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global.Read:
+                removed: i64 = remove_verified(lock_file_descriptor, prefix, name, paths)
+                if removed != CliStatus::success:
+                    removed
+                elif not InstallTransaction::release_install_lock(lock_file_descriptor):
+                    CliStatus::operation_failed
+                else:
+                    report_uninstalled(name)
+                    CliStatus::success
+
         # Verify the installed binary against its receipt, journal the
         # removal, then remove both files. Every step after the journal is
-        # recoverable from it.
-        def remove_installed(lock_file_descriptor: i64, prefix: darray[u8]&, name: darray[u8]&, paths: InstallPaths&) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+        # recoverable from it. The lock is still held on success; a failure is
+        # reported and releases it.
+        def remove_verified(lock_file_descriptor: i64, prefix: darray[u8]&, name: darray[u8]&, paths: InstallPaths&) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             can Global.Read:
                 region destination_state_scope:
                     destination_state: i64 =
                         destination_c: darray[u8] = c_string_copy(fresh_copy(paths.destination))
                         Platform::package_file_size((&destination_c[0]).cast[cstr] can Unsafe.PointerCast)
+                    return remove_orphaned_receipt(lock_file_descriptor, name, paths) if destination_state == -2 and receipt_exists(paths)
                     return finish_error(lock_file_descriptor, not_installed_message) if destination_state == -2
                     return finish_error(lock_file_descriptor, "error: local installation is not a trusted regular file; refusing removal\n") if destination_state < 0
                 region receipt_state_scope:
@@ -344,7 +347,7 @@ module LocalInstallCommand:
                                         return finish_error(lock_file_descriptor, "error: could not verify the local installation binary\n")
                                 digest_hex
                             version: mutable darray[u8] = []
-                            return finish_error(lock_file_descriptor, "error: installation receipt does not match the current file; refusing removal\n") if not receipt_version(files.receipt, name, paths.destination, digest, &version)
+                            return finish_error(lock_file_descriptor, "error: the installed program no longer matches its installation receipt, so it is left as it is\n\n  if you do not need that file, delete it and run the command again\n") if not receipt_version(files.receipt, name, paths.destination, digest, &version)
                             InstallRecords::encode_journal("uninstall", name, version, digest, &transaction)
                         if ProjectFiles::publish_file_exclusively(transaction_path, &transaction) != 0:
                             return finish_error(lock_file_descriptor, "error: could not durably record the local uninstallation transaction\n")
@@ -363,22 +366,31 @@ module LocalInstallCommand:
                 InstallFaults::transaction_boundary("uninstall.targets.synced")
                 if not InstallTransaction::retire_local_install_transaction(transaction_path):
                     finish_error(lock_file_descriptor, "error: the local installation was removed but its transaction journal could not be retired\n")
-                elif not InstallTransaction::release_install_lock(lock_file_descriptor):
-                    CliStatus::operation_failed
                 else:
-                    report_uninstalled(name)
                     CliStatus::success
+
+        # The installed binary was deleted by hand. Its receipt names this
+        # package and describes nothing that is left, so remove it alone.
+        def remove_orphaned_receipt(lock_file_descriptor: i64, name: darray[u8]&, paths: InstallPaths&) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global.Read:
+                removed: bool =
+                    receipt: mutable darray[u8] = []
+                    device: mutable u64 = 0.u64()
+                    inode: mutable u64 = 0.u64()
+                    heading: darray[u8] = receipt_heading(name)
+                    InstallTransaction::read_trusted_install_file_identity(fresh_copy(paths.receipt), InstallRecords::maximum_record_bytes, &receipt, &device, &inode) and ByteText::starts_with(receipt, heading) and InstallTransaction::remove_trusted_install_file_identity(fresh_copy(paths.receipt), device, inode)
+                CliStatus::success if removed else finish_error(lock_file_descriptor, "error: the installed program is gone and its receipt could not be removed\n")
+
+        # What every receipt of `name` starts with, up to its version.
+        def receipt_heading(name: darray[u8]&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            with_name: darray[u8] = ByteText::with_bytes(ByteText::with_text([], "elisapkg-install-receipt:1\nname:"), name)
+            ByteText::with_text(with_name, "\nversion:")
 
         # A receipt reads "elisapkg-install-receipt:1", the name, a stable
         # version, the install path, and the artifact digest. Extract the
         # version when every other field matches.
         def receipt_version(receipt: darray[u8]&, name: darray[u8]&, destination: darray[u8]&, digest: darray[u8]&, out: mutable darray[u8]&) -> bool can[Memory.Allocate, Abort.Panic]:
-            expected_prefix: darray[u8] =
-                text: mutable darray[u8] = []
-                ByteText::append_text(&text, "elisapkg-install-receipt:1\nname:")
-                ByteText::append(&text, name)
-                ByteText::append_text(&text, "\nversion:")
-                text
+            expected_prefix: darray[u8] = receipt_heading(name)
             expected_suffix: darray[u8] =
                 text: mutable darray[u8] = []
                 ByteText::append_text(&text, "\npath:")
