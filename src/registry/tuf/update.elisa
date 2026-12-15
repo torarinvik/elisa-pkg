@@ -1,0 +1,215 @@
+# An update of a registry in a folder: which new files to store, and how.
+#
+# The files are first checked together, in the order in which a client reads
+# them, so a registry never shows something that clients would refuse. Then the
+# files with new names are written, which nothing refers to yet. The timestamp
+# comes last, and replacing it makes the whole update visible at once.
+include "../../integrity.elisa"
+include "../../json.elisa"
+include "../../project/files.elisa"
+include "../../resolution/semver.elisa"
+include "../../resolution/solver.elisa"
+include "../../platform.elisa"
+include "../../text/bytes.elisa"
+include "../../tuf.elisa"
+include "../../tuf/archives.elisa"
+include "../../tuf/catalog.elisa"
+include "../../tuf/header.elisa"
+include "../../tuf/maintenance.elisa"
+include "../../tuf/references.elisa"
+include "../../tuf/refresh.elisa"
+
+module TufUpdate:
+    public:
+        const enum Code of u8:
+            Ok
+            # Clients would refuse `Outcome.file`: see `Outcome.refusal`.
+            Refused
+            # The archive of release `Outcome.version` of package
+            # `Outcome.file` is neither in the registry nor in the update.
+            MissingArchive
+            # Nothing in the registry would refer to the file `Outcome.file`.
+            Unneeded
+            # `Outcome.file` could not be written.
+            NotStored
+
+        struct Outcome:
+            code: mutable Code
+            refusal: mutable Tuf::ValidationCode
+            file: mutable darray[u8]
+            version: mutable darray[u8]
+
+        # A file that the update brings, under the name its user gave it.
+        struct Offer:
+            path: darray[u8]
+            content: darray[u8]
+
+        # A file of the update, and the name the registry gives it.
+        struct Stored:
+            name: darray[u8]
+            offer: usize
+
+        # Check that `offers` lead from the `current` files to a registry that
+        # clients accept, and list what to store in `plan`, timestamp last.
+        def prepare(current: TufRefresh::Files&, registry: darray[u8]&, folder: darray[u8]&, offers: darray[Offer]&, now: u64, plan: mutable darray[Stored]&) -> Outcome can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            plan.resize(0)
+            check: mutable Check = begin(current, registry, now)
+            if takes_timestamp(&check, current, offers) and takes_snapshot(&check, current, offers) and takes_packages(&check, current, folder, offers) and needs_every_offer(&check, offers):
+                for index in 0..<check.plan.count |plan|:
+                    _ = plans(plan, check.plan[index].name, check.plan[index].offer)
+                # Last, because it makes everything else visible.
+                _ = plans(plan, ByteText::with_text([], "timestamp.json"), offer_of_type(offers, "timestamp"))
+            check.outcome
+
+        # Write the files of a checked plan below `folder`. A file that is
+        # already there with the same content is kept, so an update that was
+        # interrupted can be repeated.
+        def store(folder: darray[u8]&, offers: darray[Offer]&, plan: darray[Stored]&) -> Outcome can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Console.Write]:
+            requires plan.count > 0
+            for index in 0..<plan.count |folder, offers|:
+                path: darray[u8] = path_in(folder, plan[index].name)
+                stored: bool = ProjectFiles::replace_file(path, offers[plan[index].offer].content) if index + 1.usize() == plan.count else stored_once(path, offers[plan[index].offer].content)
+                return Outcome{code: Code.NotStored, refusal: Tuf::ValidationCode.WellFormed, file: path, version: []} if not stored
+            good()
+
+    private:
+        # An update while it is checked. Each step returns whether to go on,
+        # and otherwise leaves the reason in `outcome`.
+        struct Check:
+            refresh: mutable TufRefresh::Refresh
+            plan: mutable darray[Stored]
+            outcome: mutable Outcome
+
+        def begin(current: TufRefresh::Files&, registry: darray[u8]&, now: u64) -> Check can[Memory.Allocate, Abort.Panic]:
+            refresh: mutable TufRefresh::Refresh = TufRefresh::begin(TufRefresh::Files{root: current.root.clone(), timestamp: current.timestamp.clone(), snapshot: current.snapshot.clone(), targets: [], package: []}, registry.clone(), now)
+            # The newest root is in use already.
+            _ = TufRefresh::absent(&refresh)
+            Check{refresh: refresh, plan: [], outcome: good()}
+
+        def good() -> Outcome can[Memory.Allocate, Abort.Panic]:
+            Outcome{code: Code.Ok, refusal: Tuf::ValidationCode.WellFormed, file: [], version: []}
+
+        def stops(check: mutable Check&, code: Code, refusal: Tuf::ValidationCode, file: darray[u8]&, version: darray[u8]&) -> bool can[Memory.Allocate, Abort.Panic]:
+            check.outcome.code <- code
+            check.outcome.refusal <- refusal
+            ByteText::replace(&check.outcome.file, file)
+            ByteText::replace(&check.outcome.version, version)
+            false
+
+        def goes_on(check: mutable Check&, refusal: Tuf::ValidationCode, file: darray[u8]&) -> bool can[Memory.Allocate, Abort.Panic]:
+            true if refusal == Tuf::ValidationCode.WellFormed else stops(check, Code.Refused, refusal, file, [])
+
+        def plans(plan: mutable darray[Stored]&, name: darray[u8]&, offer: usize) -> bool can[Memory.Allocate, Abort.Panic]:
+            plan.push(Stored{name: name.clone(), offer: offer})
+            true
+
+        def path_in(folder: darray[u8]&, name: darray[u8]&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            ByteText::with_bytes(ByteText::with_text(folder.clone(), "/"), name)
+
+        # ---------- metadata -------------------------------------------------------------
+
+        # The first offered file of a type, or the number of offers.
+        def offer_of_type(offers: darray[Offer]&, role: cstr) -> usize can[Memory.Allocate, Abort.Panic]:
+            for index in 0..<offers.count |found: usize = offers.count| -> found:
+                break index if ByteText::equal_text(TufMaintenance::type_of(offers[index].content), role)
+
+        def offered_list(offers: darray[Offer]&, package: darray[u8]&) -> usize can[Memory.Allocate, Abort.Panic]:
+            for index in 0..<offers.count |found: usize = offers.count| -> found:
+                break index if ByteText::equal(TufMaintenance::package_of(offers[index].content), package)
+
+        # Accept the file that comes next, as a client does.
+        def takes(check: mutable Check&, content: darray[u8]&) -> bool can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            wanted: darray[u8] = TufRefresh::wanted(check.refresh)
+            goes_on(check, TufRefresh::accept(&check.refresh, content), wanted)
+
+        # The same for an offered file, which is then to be stored.
+        def takes_offer(check: mutable Check&, offers: darray[Offer]&, offer: usize) -> bool can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            if offer == offers.count:
+                goes_on(check, Tuf::ValidationCode.MissingMetadata, TufRefresh::wanted(check.refresh))
+            else:
+                plans(&check.plan, TufRefresh::wanted(check.refresh), offer) and takes(check, offers[offer].content)
+
+        # Every update has a new timestamp. The same version again could not
+        # tell clients that anything changed.
+        def takes_timestamp(check: mutable Check&, current: TufRefresh::Files&, offers: darray[Offer]&) -> bool can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            name: darray[u8] = TufRefresh::wanted(check.refresh)
+            _ = |check|
+                offer: usize = offer_of_type(offers, "timestamp")
+                return stops(check, Code.Refused, Tuf::ValidationCode.MissingMetadata, name, []) if offer == offers.count
+                return false if not takes(check, offers[offer].content)
+                offer
+            goes_on(check, Tuf::ValidationCode.UnexpectedVersion if TufHeader::version(check.refresh.current.timestamp) == TufHeader::version(current.timestamp) else Tuf::ValidationCode.WellFormed, name)
+
+        # The snapshot is new unless the update only renews the timestamp. The
+        # list of packages stays the same.
+        def takes_snapshot(check: mutable Check&, current: TufRefresh::Files&, offers: darray[Offer]&) -> bool can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            taken: bool = |check|
+                offer: usize = offer_of_type(offers, "snapshot")
+                takes(check, current.snapshot) if offer == offers.count else takes_offer(check, offers, offer)
+            taken and takes(check, current.targets)
+
+        # Accept the release list of every package that the snapshot changes.
+        def takes_packages(check: mutable Check&, current: TufRefresh::Files&, folder: darray[u8]&, offers: darray[Offer]&) -> bool can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            packages: darray[darray[u8]] = changed_packages(current.snapshot, check.refresh.current.snapshot)
+            for index in 0..<packages.count |check, complete: bool = true| -> complete:
+                complete <- takes_package(check, packages[index], folder, offers)
+                break false if not complete
+
+        def takes_package(check: mutable Check&, package: darray[u8]&, folder: darray[u8]&, offers: darray[Offer]&) -> bool can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            listed: bool = goes_on(check, TufRefresh::look_up(&check.refresh, package), package)
+            listed and takes_offer(check, offers, offered_list(offers, package)) and takes_archives(check, package, folder, offers)
+
+        # The packages whose list has another version in the later snapshot.
+        def changed_packages(earlier: darray[u8]&, later: darray[u8]&) -> darray[darray[u8]] can[Memory.Allocate, Abort.Panic]:
+            names: darray[darray[u8]] = TufReferences::listed_names(later)
+            for index in 0..<names.count |packages: mutable darray[darray[u8]] = []| -> packages:
+                continue if not ByteText::starts_with_text(names[index], "package-")
+                continue if TufReferences::listed_version_of(earlier, names[index]) == TufReferences::listed_version_of(later, names[index])
+                packages <- packages.push(ByteText::with_range([], names[index], 8.usize(), names[index].count - 5.usize()))
+
+        # ---------- archives -------------------------------------------------------------
+
+        # Find the archive of every release that clients may still get from the
+        # list just accepted.
+        def takes_archives(check: mutable Check&, package: darray[u8]&, folder: darray[u8]&, offers: darray[Offer]&) -> bool can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            releases: darray[Solver::Candidate] = TufCatalog::candidates(check.refresh.current.package, package, check.refresh.registry)
+            for index in 0..<releases.count |check, complete: bool = true| -> complete:
+                complete <- takes_archive(check, releases[index], SemVer::text(releases[index].version), folder, offers)
+                break false if not complete
+
+        # An archive that the registry has is not read again: its name contains
+        # its digest, and `registry check` verifies it.
+        def takes_archive(check: mutable Check&, release: Solver::Candidate&, version: darray[u8], folder: darray[u8]&, offers: darray[Offer]&) -> bool can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            # The release comes from this list, so it always has an archive.
+            archive: TufCatalog::Archive = get TufCatalog::archive(check.refresh.current.package, version, check.refresh.registry) else TufCatalog::Archive{path: [], digest: [], length: 0.u64()}
+            return true if ProjectFiles::path_occupied(path_in(folder, TufArchives::file_name(archive)))
+            offer: usize = offered_archive(offers, release, version, archive)
+            stops(check, Code.MissingArchive, Tuf::ValidationCode.WellFormed, release.package, version) if offer == offers.count else plans(&check.plan, TufArchives::file_name(archive), offer)
+
+        def offered_archive(offers: darray[Offer]&, release: Solver::Candidate&, version: darray[u8]&, archive: TufCatalog::Archive&) -> usize can[Memory.Allocate, Abort.Panic]:
+            for index in 0..<offers.count |found: usize = offers.count| -> found:
+                break index if TufArchives::problem(release.package, version, release.dependencies, archive, offers[index].content) == TufArchives::Code.Ok
+
+        # A file that the update does not use was probably named by mistake.
+        def needs_every_offer(check: mutable Check&, offers: darray[Offer]&) -> bool can[Memory.Allocate, Abort.Panic]:
+            timestamp: usize = offer_of_type(offers, "timestamp")
+            for index in 0..<offers.count |check| -> true:
+                return stops(check, Code.Unneeded, Tuf::ValidationCode.WellFormed, offers[index].path, []) if index != timestamp and not is_planned(check.plan, index)
+
+        def is_planned(plan: darray[Stored]&, offer: usize) -> bool:
+            for index in 0..<plan.count |planned: bool = false| -> planned:
+                break true if plan[index].offer == offer
+
+        # ---------- files ----------------------------------------------------------------
+
+        def stored_once(path: darray[u8]&, content: darray[u8]&) -> bool can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Console.Write]:
+            if ProjectFiles::path_occupied(path):
+                existing: mutable darray[u8] = []
+                Platform::read_bounded_file(path, Integrity::maximum_input, &existing) and ByteText::equal(existing, content)
+            else:
+                ProjectFiles::make_directory(directory_of(path)) and ProjectFiles::publish_file_exclusively(path, content) == 0
+
+        def directory_of(path: darray[u8]&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            finish: usize = while position > 0.usize() and path[position - 1.usize()] != 47 |position: usize = path.count| -> position:
+                position <- position - 1.usize()
+            ByteText::with_range([], path, 0.usize(), finish - 1.usize()) if finish > 1.usize() else []

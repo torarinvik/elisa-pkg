@@ -22,7 +22,7 @@ from registry_fixture import Registry
 
 PROBE = f'''include "{ROOT / "src/platform.elisa"}"
 include "{ROOT / "src/cli/output.elisa"}"
-include "{ROOT / "src/registry/tuf_resolution.elisa"}"
+include "{ROOT / "src/registry/tuf/resolution.elisa"}"
 include "{ROOT / "src/tuf/archives.elisa"}"
 include "{ROOT / "src/tuf/publication.elisa"}"
 include "{ROOT / "src/tuf/signing.elisa"}"

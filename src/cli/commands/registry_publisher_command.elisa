@@ -6,17 +6,15 @@
 # Nothing is uploaded, and no existing file is replaced. The copy of the
 # registry is checked as a client checks it before anything is based on it.
 include "../../integrity.elisa"
-include "../../json.elisa"
 include "../../package/package_identity.elisa"
 include "../../platform.elisa"
 include "../../project/files.elisa"
-include "../../registry/tuf_client.elisa"
+include "../../registry/tuf/client.elisa"
 include "../../resolution/solver.elisa"
 include "../../text/bytes.elisa"
 include "../../tuf.elisa"
 include "../../tuf/catalog.elisa"
 include "../../tuf/header.elisa"
-include "../../tuf/members.elisa"
 include "../../tuf/publication.elisa"
 include "../../tuf/releases.elisa"
 include "../../tuf/signing.elisa"
@@ -24,6 +22,7 @@ include "../../tuf/timestamp.elisa"
 include "../messages/problems.elisa"
 include "../messages/publication_refusal.elisa"
 include "../messages/registry_refusal.elisa"
+include "../messages/signing_steps.elisa"
 include "../output.elisa"
 include "../status.elisa"
 
@@ -78,16 +77,16 @@ module RegistryPublisherCommand:
                     metadata: darray[u8] =
                         content: mutable darray[u8] = []
                         return PublicationRefusal::unreadable_file(list_path) if not Platform::read_bounded_file(list_path, Tuf::maximum_metadata_file_bytes, &content)
-                        content if Json::valid_document(content) and TufHeader::signed_start(content) != TufMembers::missing else TufSigning::unsigned(content)
+                        TufSigning::with_envelope(content)
                     return PublicationRefusal::not_the_next_list(list_path, package) if:
                         Tuf::precheck_metadata_json(metadata) != Tuf::ValidationCode.WellFormed
                         TufReleases::problem(metadata, package, source.name) != Tuf::ValidationCode.WellFormed
                         TufHeader::version(metadata) != TufHeader::version(registry.packages[0].metadata) + 1.u64()
                     signature: mutable darray[u8] = []
-                    return PublicationRefusal::unreadable_file(signature_path) if not Platform::read_bounded_file(signature_path, maximum_signature_file_bytes, &signature)
+                    return PublicationRefusal::unreadable_file(signature_path) if not Platform::read_bounded_file(signature_path, SigningSteps::maximum_signature_file_bytes, &signature)
                     TufSigning::with_package_signature(metadata, package, registry.targets, signature, &result)
                 return PublicationRefusal::signature_problem(signature_path, package, added) if added != TufSigning::Code.Complete and added != TufSigning::Code.MoreNeeded
-                if written(output, result) is refused:
+                if SigningSteps::written(output, result) is refused:
                     return refused
                 report_signed(package, ByteText::with_decimal([], TufHeader::version(result)), added == TufSigning::Code.Complete, output)
 
@@ -95,8 +94,6 @@ module RegistryPublisherCommand:
         # How long clients accept a list. A registry's timestamp and snapshot
         # expire much sooner, and those are what limits hiding a newer list.
         const list_lifetime_seconds: u64 = 31536000.u64()
-        # A signature has 64 bytes; reading a few more finds files that are none.
-        const maximum_signature_file_bytes: usize = 4096.usize()
 
         def expiry() -> u64 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             Platform::wall_clock_seconds().u64() + list_lifetime_seconds
@@ -111,40 +108,24 @@ module RegistryPublisherCommand:
                     TufClient::collect(source.name, source.folder, wanted, registry)
                 null if outcome.code == TufClient::Code.Ok else RegistryRefusal::registry_problem(source.name, outcome)
 
-        # Write a new file, or report why that failed.
-        def written(output: darray[u8]&, content: darray[u8]&) -> CliStatus::ExitStatus? can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
-            can Global.Read:
-                null if ProjectFiles::publish_file_exclusively(output, content) == 0 else PublicationRefusal::unwritable(output)
-
         def write_list(source: Source&, package: darray[u8]&, signed: darray[u8]&, output: darray[u8]&) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             can Global.Read:
-                if written(output, signed) is refused:
+                if SigningSteps::written(output, signed) is refused:
                     return refused
-                write_parts("prepared release list ", ByteText::with_decimal([], TufHeader::version(TufSigning::unsigned(signed))), " of ")
-                write_parts("", package, ", valid until ")
-                write_parts("", TufTimestamp::text(expiry()), "\n\n")
-                write_parts("  sign exactly the bytes of `", output, "` with an Ed25519 key of the package, for example\n")
-                write_parts("    openssl pkeyutl -sign -rawin -inkey KEY -in ", output, " -out SIGNATURE\n")
-                write_parts("  then add the signature with\n    elisapkg registry sign ", source.name, " ")
-                write_parts("", source.folder, " ")
-                write_parts("", package, " ")
-                write_parts("", output, " SIGNATURE OUTPUT\n")
+                SigningSteps::write_parts("prepared release list ", ByteText::with_decimal([], TufHeader::version(TufSigning::unsigned(signed))), " of ")
+                SigningSteps::write_parts("", package, ", valid until ")
+                SigningSteps::write_parts("", TufTimestamp::text(expiry()), "\n\n")
+                SigningSteps::explain(output, "an Ed25519 key of the package", source.name, source.folder, package)
                 CliStatus::success
 
         def report_signed(package: darray[u8]&, number: darray[u8]&, complete: bool, output: darray[u8]&) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             can Global.Read:
-                write_parts("signed release list ", number, " of ")
-                write_parts("", package, " in `")
+                SigningSteps::write_parts("signed release list ", number, " of ")
+                SigningSteps::write_parts("", package, " in `")
                 if complete:
-                    write_parts("", output, "`\n\n  send it, and the archive of a new release, to whoever runs the registry;\n")
-                    write_parts("  there it is called ", number, ".package-")
-                    write_parts("", package, ".json\n")
+                    SigningSteps::write_parts("", output, "`\n\n  send it, and the archive of a new release, to whoever runs the registry;\n")
+                    SigningSteps::write_parts("  there it is called ", number, ".package-")
+                    SigningSteps::write_parts("", package, ".json\n")
                 else:
-                    write_parts("", output, "`\n\n  it needs signatures by more keys; add the next one to that file\n")
+                    SigningSteps::write_parts("", output, "`\n\n  it needs signatures by more keys; add the next one to that file\n")
                 CliStatus::success
-
-        def write_parts(before: cstr, value: darray[u8]&, after: cstr) -> void can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
-            can Global.Read:
-                CliOutput::write_ok(before)
-                CliOutput::write_bytes(1, value)
-                CliOutput::write_ok(after)

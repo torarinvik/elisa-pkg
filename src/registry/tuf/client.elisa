@@ -3,14 +3,15 @@
 #
 # A refresh holds the registry's lock throughout, so two commands never mix
 # their results. Only the source of the files will change for a network.
-include "../platform.elisa"
-include "../project/files.elisa"
-include "../resolution/solver.elisa"
-include "../text/bytes.elisa"
-include "../tuf.elisa"
-include "../tuf/catalog.elisa"
-include "../tuf/refresh.elisa"
-include "./tuf_store.elisa"
+include "../../platform.elisa"
+include "../../project/files.elisa"
+include "../../resolution/solver.elisa"
+include "../../text/bytes.elisa"
+include "../../tuf.elisa"
+include "../../tuf/catalog.elisa"
+include "../../tuf/header.elisa"
+include "../../tuf/refresh.elisa"
+include "./store.elisa"
 
 module TufClient:
     public:
@@ -58,7 +59,38 @@ module TufClient:
             collection <- empty_collection() if outcome.code != Code.Ok
             outcome
 
+        # Read the registry's own files for whoever runs it. `now` becomes the
+        # time to judge expiry by. The timestamp and snapshot may have expired,
+        # since renewing them is what this is for; everything else is checked
+        # as for any client. Nothing new is trusted, apart from newer roots.
+        def inspect(registry: darray[u8]&, folder: darray[u8]&, current: mutable TufRefresh::Files&, now: mutable u64&) -> Outcome can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Console.Write]:
+            lock: i64 = TufStore::lock(registry)
+            return store_failure(TufStore::Code.Unavailable) if lock < 0
+            inspected: Outcome = inspect_locked(registry, folder, current, now)
+            inspected if Platform::close_file_descriptor(lock) == 0 else store_failure(TufStore::Code.Unavailable)
+
     private:
+        def inspect_locked(registry: darray[u8]&, folder: darray[u8]&, current: mutable TufRefresh::Files&, now: mutable u64&) -> Outcome can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Console.Write]:
+            current <-
+                refresh: mutable TufRefresh::Refresh =
+                    trusted: mutable TufRefresh::Files = TufRefresh::no_files()
+                    _ =
+                        loaded: TufStore::Code = TufStore::load(registry, &trusted, now)
+                        return store_failure(loaded) if loaded != TufStore::Code.Ok
+                        loaded
+                    # Nothing has expired at time zero. Where it matters, expiry
+                    # is checked below with the real time.
+                    TufRefresh::begin(trusted, registry.clone(), 0.u64())
+                _ = |refresh|
+                    outcome: Outcome = take_files(&refresh, folder)
+                    return outcome if outcome.code != Code.Ok
+                    outcome.code
+                refresh.current
+            if TufHeader::expired(current.root, now):
+                judged(Tuf::ValidationCode.ExpiredMetadata, ByteText::with_text([], "root.json"))
+            else:
+                judged(Tuf::ValidationCode.ExpiredMetadata if TufHeader::expired(current.targets, now) else Tuf::ValidationCode.WellFormed, ByteText::with_text([], "targets.json"))
+
         def store_failure(store: TufStore::Code) -> Outcome:
             Outcome{code: Code.StoreFailed, store: store, refusal: Tuf::ValidationCode.WellFormed, file: []}
 

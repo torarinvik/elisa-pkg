@@ -1,0 +1,124 @@
+# The next snapshot and timestamp of a registry, ready to be signed.
+#
+# Whoever runs a registry signs these two files: the snapshot after a package's
+# release list changes, and the timestamp after every snapshot and before the
+# last one expires. The current files must have been checked already.
+include "../integrity.elisa"
+include "../json.elisa"
+include "../text/bytes.elisa"
+include "../tuf.elisa"
+include "./canonical_json.elisa"
+include "./chain.elisa"
+include "./delegations.elisa"
+include "./header.elisa"
+include "./members.elisa"
+include "./references.elisa"
+include "./refresh.elisa"
+include "./releases.elisa"
+include "./signing.elisa"
+include "./timestamp.elisa"
+
+module TufMaintenance:
+    public:
+        # The type that a metadata file gives itself, or nothing for a file
+        # that is no metadata.
+        def type_of(metadata: darray[u8]&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            TufMembers::text(metadata, TufHeader::signed_start(metadata), "_type") if Tuf::precheck_metadata_json(metadata) == Tuf::ValidationCode.WellFormed else []
+
+        # The package whose releases a file lists, or nothing without releases.
+        def package_of(metadata: darray[u8]&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            return [] if not ByteText::equal_text(type_of(metadata), "targets")
+            releases: darray[Json::Entry] =
+                start: usize = TufMembers::start_of(metadata, TufHeader::signed_start(metadata), "targets", 123)
+                return [] if start == TufMembers::missing
+                Json::entries(metadata, start)
+            [] if releases.count == 0.usize() else TufMembers::text(metadata, TufMembers::start_of(metadata, TufMembers::start_of(metadata, releases[0].value_start, "custom", 123), "elisapkg", 123), "package")
+
+        # The snapshot that lists `lists`, each the signed next list of a
+        # package, besides what `current` lists. On a refusal, `position` is
+        # the list that caused it, or the number of lists when none did.
+        def next_snapshot(current: TufRefresh::Files&, registry: darray[u8]&, lists: darray[darray[u8]]&, now: u64, expires: u64, signed: mutable darray[u8]&, position: mutable usize&) -> Tuf::ValidationCode can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            signed.resize(0)
+            snapshot: darray[u8] = for index in 0..<lists.count |position, snapshot: darray[u8] = snapshot_after(current.snapshot, expires, current.snapshot, [], [])| -> snapshot:
+                position <- index
+                later: darray[u8] = snapshot_after(current.snapshot, expires, snapshot, file_name(package_of(lists[index])), lists[index])
+                _ =
+                    problem: Tuf::ValidationCode = list_problem(lists[index], package_of(lists[index]), registry, snapshot, later, current.targets, now)
+                    return problem if problem != Tuf::ValidationCode.WellFormed
+                    problem
+                snapshot <- later
+            position <- lists.count
+            finished(snapshot, signed)
+
+        # The timestamp that names `snapshot`, which is either the current one
+        # or its signed successor.
+        def next_timestamp(current: TufRefresh::Files&, snapshot: darray[u8]&, now: u64, expires: u64, signed: mutable darray[u8]&) -> Tuf::ValidationCode can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            signed.resize(0)
+            return Tuf::ValidationCode.MalformedMetadata if not ByteText::equal_text(type_of(snapshot), "snapshot")
+            return Tuf::ValidationCode.UnexpectedVersion if not ByteText::equal(snapshot, current.snapshot) and TufHeader::version(snapshot) != TufHeader::version(current.snapshot) + 1.u64()
+            timestamp: darray[u8] = document("timestamp", TufHeader::version(current.timestamp) + 1.u64(), expires, entry_text(ByteText::with_text([], "snapshot.json"), snapshot))
+            problem: Tuf::ValidationCode = TufChain::verify_snapshot(snapshot, timestamp, current.root, now)
+            if problem != Tuf::ValidationCode.WellFormed:
+                problem
+            elif not TufReferences::keeps_versions(current.snapshot, snapshot):
+                Tuf::ValidationCode.RolledBackReference
+            else:
+                finished(timestamp, signed)
+
+        # `package-NAME.json`, the name that a snapshot gives a release list.
+        def file_name(package: darray[u8]&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            ByteText::with_text(ByteText::with_bytes(ByteText::with_text([], "package-"), package), ".json")
+
+    private:
+        # What keeps a list, which `later` describes, from being the next one of
+        # its package after `earlier`.
+        def list_problem(metadata: darray[u8]&, package: darray[u8], registry: darray[u8]&, earlier: darray[u8]&, later: darray[u8]&, targets: darray[u8]&, now: u64) -> Tuf::ValidationCode can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            before: u64 = TufReferences::listed_version_of(earlier, file_name(package))
+            if before == 0.u64():
+                Tuf::ValidationCode.UnknownPackage
+            elif TufHeader::version(metadata) != before + 1.u64():
+                Tuf::ValidationCode.UnexpectedVersion
+            else:
+                signatures: Tuf::ValidationCode = TufDelegations::verify_package(metadata, package, later, targets, now)
+                signatures if signatures != Tuf::ValidationCode.WellFormed else TufReleases::problem(metadata, package, registry)
+
+        # The successor of `current`, with the files of `snapshot` and `name`.
+        def snapshot_after(current: darray[u8]&, expires: u64, snapshot: darray[u8]&, name: darray[u8], content: darray[u8]&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            document("snapshot", TufHeader::version(current) + 1.u64(), expires, listing_with(snapshot, name, content))
+
+        # The files that `snapshot` lists, with `name` now standing for
+        # `content`. An empty name changes nothing.
+        def listing_with(snapshot: darray[u8]&, name: darray[u8]&, content: darray[u8]&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            files: darray[Json::Entry] = Json::entries(snapshot, TufMembers::start_of(snapshot, TufHeader::signed_start(snapshot), "meta", 123))
+            for index in 0..<files.count |text: darray[u8] = []| -> text:
+                opening: darray[u8] = text if index == 0 else ByteText::with_text(text, ",")
+                changes: bool = ByteText::range_equals(snapshot, files[index].name_start, files[index].name_end, name)
+                text <- ByteText::with_bytes(opening, entry_text(name, content)) if changes else ByteText::with_range(opening, snapshot, files[index].name_start - 1.usize(), files[index].value_end)
+
+        # `"NAME":{...}`, which describes a file byte for byte. Names come from
+        # package names and constants, so nothing in them has to be escaped.
+        def entry_text(name: darray[u8]&, content: darray[u8]&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            out: mutable darray[u8] = ByteText::with_bytes(ByteText::with_text([], "\""), name)
+            out <-
+                digest: mutable darray[u8] = []
+                # No metadata file is too large to hash. If it failed, the empty
+                # digest would be refused by the checks that follow.
+                _ = Integrity::sha256_hex(content, &digest)
+                ByteText::with_bytes(ByteText::with_text(out, "\":{\"hashes\":{\"sha256\":\""), digest)
+            out <- ByteText::with_decimal(ByteText::with_text(out, "\"},\"length\":"), content.count.u64())
+            ByteText::with_text(ByteText::with_decimal(ByteText::with_text(out, ",\"version\":"), TufHeader::version(content)), "}")
+
+        # A whole file that nobody has signed yet.
+        def document(role: cstr, version: u64, expires: u64, listing: darray[u8]&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            out: mutable darray[u8] = ByteText::with_text(ByteText::with_text([], "{\"_type\":\""), role)
+            out <- ByteText::with_bytes(ByteText::with_text(out, "\",\"expires\":\""), TufTimestamp::text(expires))
+            out <- ByteText::with_bytes(ByteText::with_text(out, "\",\"meta\":{"), listing)
+            out <- ByteText::with_text(ByteText::with_text(out, "},\"spec_version\":\""), TufHeader::written_specification_version)
+            out <- ByteText::with_decimal(ByteText::with_text(out, "\",\"version\":"), version)
+            TufSigning::unsigned(ByteText::with_text(out, "}"))
+
+        # The exact bytes to sign, unless clients would refuse the file.
+        def finished(unsigned: darray[u8]&, signed: mutable darray[u8]&) -> Tuf::ValidationCode can[Memory.Allocate, Abort.Panic]:
+            problem: Tuf::ValidationCode = Tuf::precheck_metadata_json(unsigned)
+            ByteText::replace(signed, CanonicalJson::render(unsigned, TufHeader::signed_start(unsigned))) if problem == Tuf::ValidationCode.WellFormed
+            problem
