@@ -5,6 +5,7 @@ import fcntl
 from pathlib import Path
 import subprocess
 import tempfile
+import threading
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -23,13 +24,39 @@ def run(*args: str, cwd: Path, expected: int) -> subprocess.CompletedProcess[str
     return result
 
 
+def check_parallel_commands(work: Path) -> None:
+    """Commands started side by side in one project take turns instead of failing."""
+    project = work / "parallel"
+    run("init", str(project), "--name", "parallel", cwd=ROOT, expected=0)
+    # The first round writes the missing lockfile, which every command wants to do.
+    for arguments in (["resolve"], ["tree"], ["resolve"]):
+        started = [
+            subprocess.Popen([str(BIN), *arguments], cwd=project, stdout=subprocess.PIPE,
+                             stderr=subprocess.PIPE, text=True)
+            for _ in range(8)
+        ]
+        for process in started:
+            output = process.communicate(timeout=60)
+            if process.returncode != 0:
+                raise SystemExit(f"parallel {arguments} returned {process.returncode}: {output}")
+
+    # A lock that is released while a command waits lets it go on.
+    descriptor = (project / ".elisapkg" / "transaction.flock").open("r+b")
+    fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    release = threading.Timer(1.0, descriptor.close)
+    release.start()
+    run("check-manifest", cwd=project, expected=0)
+    release.join()
+
+
 def main() -> int:
     if not BIN.is_file():
         raise SystemExit(f"error: package manager binary is missing: {BIN}")
     build = ROOT / "build"
     build.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="elisapkg-transaction-", dir=build) as raw:
-        project = Path(raw)
+        check_parallel_commands(Path(raw))
+        project = Path(raw) / "project"
         run("init", str(project), "--name", "app", cwd=ROOT, expected=0)
         run("resolve", cwd=project, expected=0)
 

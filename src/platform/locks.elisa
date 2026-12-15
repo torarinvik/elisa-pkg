@@ -4,6 +4,7 @@ include "./trusted_paths.elisa"
 include "./abi.elisa"
 include "./errors.elisa"
 include "./libc.elisa"
+include "./process.elisa"
 
 module NativeLocks:
     public:
@@ -24,6 +25,11 @@ module NativeLocks:
             acquire_named_lock(path, true)
 
     private:
+        # How long to wait for another elisapkg process to release a lock.
+        # Each is held only while files are replaced or one edit is resolved.
+        const wait_limit_milliseconds: i64 = 10000
+        const wait_step_milliseconds: i64 = 20
+
         def acquire_named_lock(path: cstr, require_trusted_parent: bool) -> i64 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             expected_user_identifier: u64 = native_geteuid().u64()
             parent: mutable darray[u8] = []
@@ -47,7 +53,14 @@ module NativeLocks:
                 return NativeErrors::negative_value(open_errno)
             return PlatformNative::close_error(file_descriptor, -5) if native_close(directory) != 0
             return PlatformNative::close_error(file_descriptor, -13) if not NativeTrustedPaths::trusted_regular_file_descriptor(file_descriptor, expected_user_identifier)
-            if native_flock(file_descriptor, lock_operation_exclusive + lock_operation_nonblocking) != 0:
-                lock_errno: i64 = NativeErrors::current_errno()
-                return PlatformNative::close_error(file_descriptor, NativeErrors::negative_value(lock_errno))
-            file_descriptor
+            status: i64 = lock_waiting(file_descriptor)
+            file_descriptor if status == 0 else PlatformNative::close_error(file_descriptor, status)
+
+        # Lock the open file, waiting while another process holds it, as
+        # commands started side by side do. 0, or a negative errno.
+        def lock_waiting(file_descriptor: i64) -> i64 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            deadline: i64 = NativeProcess::monotonic_clock_milliseconds() + wait_limit_milliseconds
+            while true |status: i64 = 0| -> status:
+                status <- 0 if native_flock(file_descriptor, lock_operation_exclusive + lock_operation_nonblocking) == 0 else NativeErrors::negative_errno()
+                break status if status != -would_block_error or NativeProcess::monotonic_clock_milliseconds() >= deadline
+                _ = NativeProcess::sleep_milliseconds(wait_step_milliseconds)

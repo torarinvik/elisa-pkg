@@ -102,7 +102,11 @@ platform adapters, not a claim that hostile build code is fully contained.
 Manifest and lock edits hold a persistent `.elisapkg/transaction.flock`
 advisory lock and acquire an exclusive `.elisapkg/transaction.guard` directory
 before journaling state. Normal lockfile publication uses the same journal and
-lock, and records the replacement bytes before publishing them. Recovery must
+lock, and records the replacement bytes before publishing them. A command waits
+up to 10 seconds for a lock another one holds, so commands started side by side
+in one project take turns; a lockfile that already has the wanted bytes is not
+written again. An edit is still refused when the manifest or lockfile changed
+after it read them. Recovery must
 acquire the advisory lock before replaying a journal; the kernel releases it if
 the process exits, allowing a later invocation to recover a stale guard. The
 guard remains as a compatibility boundary for concurrent older invocations.

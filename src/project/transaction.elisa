@@ -15,6 +15,10 @@ module ProjectTransaction:
         const live_manifest_path: cstr = "elisapkg.json"
         const live_lock_path: cstr = "elisapkg.lock"
 
+        const project_busy: cstr = "error: could not lock the project; another elisapkg command may still be changing it, so try again when that has finished\n"
+        const files_changed: cstr = "error: elisapkg.json or elisapkg.lock changed while this command ran; run it again\n"
+        const unfinished_edit: cstr = "error: an earlier change to the project did not finish; run the command again to recover it\n"
+
         # Serialized phase names are part of the on-disk journal format.
         const prepared_with_lock: cstr = "prepared-lock\n"
         const prepared_without_lock: cstr = "prepared-no-lock\n"
@@ -117,6 +121,13 @@ module ProjectTransaction:
             _ = ProjectFiles::write_file_descriptor_all(2, &bytes)
 
     public:
+        # What came of claiming the project to publish a lockfile.
+        const enum LockClaim of u8:
+            Begun = 0
+            # The project's lockfile already holds the wanted bytes.
+            Current = 1
+            Refused = 2
+
         const enum LockPublication of u8:
             Published = 0
             JournalFailed = 1
@@ -127,13 +138,41 @@ module ProjectTransaction:
             can Global.Read:
                 transaction_lock_file_descriptor >= 0
 
-        def begin_with_lock(original_manifest: darray[u8]&, expected_lock_state: i64, expected_lock: darray[u8]&) -> bool can[Global{Read,Write}, Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Console.Write]:
+        # Begin a transaction that replaces `expected_lock` by `wanted_lock`.
+        # A command that ran beside this one may have written the same lock
+        # already, which leaves nothing to do.
+        def begin_lock_publication(original_manifest: darray[u8]&, expected_lock_state: i64, expected_lock: darray[u8]&, wanted_lock: darray[u8]&) -> LockClaim can[Global{Read,Write}, Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Console.Write]:
+            can Global{Read,Write}:
+                return LockClaim.Current if live_files_match(original_manifest, wanted_lock.count.i64(), wanted_lock)
+                return LockClaim.Refused if not claim_project()
+                if live_files_match(original_manifest, wanted_lock.count.i64(), wanted_lock):
+                    LockClaim.Current if transaction_lock_release() else LockClaim.Refused
+                else:
+                    LockClaim.Begun if begin_claimed(original_manifest, expected_lock_state, expected_lock) else LockClaim.Refused
+
+        def begin(original_manifest: darray[u8]&) -> bool can[Global{Read,Write}, Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Console.Write]:
+            can Global{Read,Write}:
+                no_expected_lock: mutable darray[u8] = []
+                claim_project() and begin_claimed(original_manifest, -3, no_expected_lock)
+
+        # Wait for the project's lock and hold it, or say why it cannot be had.
+        def claim_project() -> bool can[Global{Read,Write}, Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Console.Write]:
             can Global{Read,Write}:
                 # Preserve legacy guards before opening a lock file that would
                 # change how recovery classifies them.
-                return claim_refused() if transaction_guard_state() != 0
+                return claim_refused(unfinished_edit) if transaction_guard_state() != 0 and Platform::package_file_size(kernel_lock_path) == -2
                 return false if not state_directory_ready()
-                return claim_refused() if not transaction_lock_acquire()
+                return claim_refused(project_busy) if not transaction_lock_acquire()
+                if transaction_guard_state() != 0:
+                    _ = transaction_lock_release()
+                    claim_refused(unfinished_edit)
+                else:
+                    true
+
+        # Journal the original files. The project's lock is held, and is
+        # released when this fails.
+        def begin_claimed(original_manifest: darray[u8]&, expected_lock_state: i64, expected_lock: darray[u8]&) -> bool can[Global{Read,Write}, Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Console.Write]:
+            can Global{Read,Write}:
                 region journal_exists_scope:
                     journal_exists: bool =
                         Platform::package_file_size(phase_path) != -2 or
@@ -144,7 +183,7 @@ module ProjectTransaction:
                         Platform::package_file_size(staged_missing_lock_path) != -2
                     if journal_exists:
                         _ = transaction_lock_release()
-                        return claim_refused()
+                        return claim_refused(unfinished_edit)
                 region guard_scope:
                     guard: mutable darray[u8] = []
                     ByteText::append_text(&guard, guard_path)
@@ -155,7 +194,7 @@ module ProjectTransaction:
                         return false
                     if not live_files_match(original_manifest, expected_lock_state, expected_lock):
                         _ = transaction_abort_begin(guard)
-                        return claim_refused()
+                        return claim_refused(files_changed)
                 if not written(original_manifest_path, original_manifest):
                     _ = transaction_cleanup()
                     return false
@@ -163,11 +202,6 @@ module ProjectTransaction:
                     _ = transaction_cleanup()
                     return false
                 true
-
-        def begin(original_manifest: darray[u8]&) -> bool can[Global{Read,Write}, Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Console.Write]:
-            can Global{Read,Write}:
-                no_expected_lock: mutable darray[u8] = []
-                begin_with_lock(original_manifest, -3, no_expected_lock)
 
         def publish_manifest(new_manifest: darray[u8]&) -> bool can[Global.Read, Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Console.Write]:
             # Persist the exact intended content and publish a recovery phase
@@ -241,8 +275,8 @@ module ProjectTransaction:
             false
 
         # Refuse to begin a transaction. Always false.
-        def claim_refused() -> bool can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Console.Write]:
-            report_recovery_error("error: could not claim the package transaction; another edit may be active or the manifest or lockfile may have changed\n")
+        def claim_refused(message: cstr) -> bool can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Console.Write]:
+            report_recovery_error(message)
             false
 
     private:
@@ -434,8 +468,7 @@ module ProjectTransaction:
                         return false
                 return false if not state_directory_ready()
                 if not transaction_lock_acquire():
-                    report_recovery_error("error: could not acquire the project transaction lock; wait for any active edit to finish, then retry\n")
-                    return false
+                    return claim_refused(project_busy)
                 # Read the journal and guard again now that the lock is held.
                 transaction_state: i64 = Platform::package_file_size(phase_path)
                 guard_state: i64 = transaction_guard_state()

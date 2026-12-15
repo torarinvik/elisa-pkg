@@ -83,6 +83,8 @@ change behaviour.
 - `--manifest-path` can also come before the command.
 - `ignore` in `elisapkg.json` leaves files and folders such as `node_modules`
   or large data sets out of builds and packages.
+- Commands started side by side in one project wait for each other instead of
+  failing, and `build` no longer rewrites a lockfile that is already current.
 - An `include` that cannot be read is reported at the project's own file, also in
   a project with dependencies, with a note on how to use a dependency.
 - An invalid `elisapkg-workspace.json` is explained: which member is wrong, and
