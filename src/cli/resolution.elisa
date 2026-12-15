@@ -2,6 +2,7 @@
 include "../json.elisa"
 include "../package/manifest.elisa"
 include "./status.elisa"
+include "./messages/resolution_failure.elisa"
 include "../package/manifest_edits.elisa"
 include "../package/model.elisa"
 include "../package/package_identity.elisa"
@@ -370,7 +371,7 @@ module ResolutionCommand:
                 if lock.count == 0.usize():
                     CliOutput::write_error("error: could not resolve sources; check that the project and dependency paths are readable and in trusted directories\n")
                     return CliStatus::resolution_failed
-                report_resolution_failure(lock) if lock[0] > 0 and lock[0] < 32 else publish_and_report(lock, manifest.raw, lock_state, preferred_lock, run, reported)
+                ResolutionFailure::report(lock) if lock[0] > 0 and lock[0] < 32 else publish_and_report(lock, manifest.raw, lock_state, preferred_lock, run, reported)
 
         def publish_and_report(lock: darray[u8]&, raw: darray[u8]&, lock_state: i64, preferred_lock: darray[u8]&, run: ResolveRun, reported: ManifestDocument&) -> CliStatus::ExitStatus can[Global{Read,Write}, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             can Global{Read,Write}:
@@ -403,41 +404,6 @@ module ResolutionCommand:
                 if not transaction_owned:
                     _ = ProjectTransaction::restore()
                 CliStatus::resolution_failed if publication == ProjectTransaction::LockPublication.WriteFailed else CliStatus::security_failed
-
-        # The resolver reports a registry failure as a one-byte lock holding
-        # the result code plus one, so an empty lock stays reserved for an
-        # ordinary resolution failure.
-        def report_resolution_failure(lock: darray[u8]&) -> i64 can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
-            can Global.Read:
-                code: Registry::ResultCode = decoded_result_code(lock[0] - 1.u8())
-                CliOutput::write_error("error: ")
-                CliOutput::write_error(Registry::result_message(code))
-                if code == Registry::ResultCode.Unsatisfiable:
-                    write_registry_conflict(lock)
-                    CliOutput::write_error("\n")
-                    return CliStatus::resolution_failed
-                if code == Registry::ResultCode.TrustStateUnavailable or code == Registry::ResultCode.TrustStateMalformed or code == Registry::ResultCode.ClockRollback:
-                    CliOutput::write_error(" while recording registry trust state\n")
-                else:
-                    CliOutput::write_error("\n")
-                    region hint_scope:
-                        no_package: darray[u8] = []
-                        CliProblem::registry_setup_hint(code, &no_package)
-                CliStatus::security_failed if Registry::is_security_failure(code) else CliStatus::resolution_failed
-
-        # Unknown codes decode as a malformed trust state.
-        def decoded_result_code(encoded: u8) -> Registry::ResultCode:
-            codes: darray[Registry::ResultCode] = [
-                Registry::ResultCode.NotConfigured, Registry::ResultCode.InvalidConfiguration, Registry::ResultCode.MissingIndex,
-                Registry::ResultCode.NoMatchingVersion, Registry::ResultCode.MalformedMetadata, Registry::ResultCode.MissingSignature,
-                Registry::ResultCode.MissingTrustRoot, Registry::ResultCode.InvalidSignature, Registry::ResultCode.ExpiredMetadata,
-                Registry::ResultCode.RollbackDetected, Registry::ResultCode.DigestMismatch, Registry::ResultCode.ArchiveMissing,
-                Registry::ResultCode.ResourceLimit, Registry::ResultCode.TrustStateUnavailable, Registry::ResultCode.TrustStateMalformed,
-                Registry::ResultCode.ClockRollback, Registry::ResultCode.Unsatisfiable, Registry::ResultCode.ClockUnavailable,
-                Registry::ResultCode.ExpiryHorizon, Registry::ResultCode.TrustRootChanged, Registry::ResultCode.TufEquivocationDetected]
-            index: usize = while index < codes.count and codes[index].u8() != encoded |index: usize = 0.usize()| -> index:
-                index <- index + 1.usize()
-            codes[index] if index < codes.count else Registry::ResultCode.TrustStateMalformed
 
         def write_resolved_text(name: darray[u8]&, version: darray[u8]&, options: Model::CommandOptions) -> void can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             can Global.Read:
@@ -556,41 +522,3 @@ module ResolutionCommand:
                     # A local dependency's sources can change without its version.
                     CliOutput::write_ok("elisapkg.lock is already up to date\n" if ByteText::equal(before, after) else "updated elisapkg.lock: no package changed version\n")
                     CliStatus::success
-
-        # ---------- registry conflicts --------------------------------------------------------
-
-        def registry_conflict_field(raw: darray[u8]&, wanted: usize, out: mutable darray[u8]&) -> bool can[Memory.Allocate, Abort.Panic]:
-            out.resize(0)
-            # Fields follow the status byte, each ended by a null byte.
-            while true |raw, out, cursor: usize = 1.usize(), current: usize = 0.usize()|:
-                return false if cursor >= raw.count
-                finish: usize = while finish < raw.count and raw[finish] != 0 |finish: usize = cursor| -> finish:
-                    finish <- finish + 1.usize()
-                return false if finish == raw.count
-                if current == wanted:
-                    ByteText::append_range(out, raw, cursor, finish)
-                    return true
-                current <- current + 1.usize()
-                cursor <- finish + 1.usize()
-
-        def write_registry_conflict(raw: darray[u8]&) -> void can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
-            can Global.Read:
-                package: mutable darray[u8] = []
-                first_requirement: mutable darray[u8] = []
-                second_requirement: mutable darray[u8] = []
-                if registry_conflict_fields(raw, &package, &first_requirement, &second_requirement):
-                    write_conflict(package, first_requirement, second_requirement)
-
-        # Read the three non-empty conflict fields.
-        def registry_conflict_fields(raw: darray[u8]&, package: mutable darray[u8]&, first_requirement: mutable darray[u8]&, second_requirement: mutable darray[u8]&) -> bool can[Memory.Allocate, Abort.Panic]:
-            registry_conflict_field(raw, 0, package) and registry_conflict_field(raw, 1, first_requirement) and registry_conflict_field(raw, 2, second_requirement) and package.count > 0.usize() and first_requirement.count > 0.usize() and second_requirement.count > 0.usize()
-
-        def write_conflict(package: darray[u8]&, first_requirement: darray[u8]&, second_requirement: darray[u8]&) -> void can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
-            can Global.Read:
-                CliOutput::write_error(" (package ")
-                CliOutput::write_bytes(2, package)
-                CliOutput::write_error("; requirements ")
-                CliOutput::write_bytes(2, first_requirement)
-                CliOutput::write_error(" and ")
-                CliOutput::write_bytes(2, second_requirement)
-                CliOutput::write_error(")")
