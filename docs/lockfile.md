@@ -97,11 +97,14 @@ journal after a completed transaction. An existing guard blocks recovery, so a
 second process cannot restore the old pair during a live edit. A leftover guard
 after interruption remains fail-closed and requires explicit operator recovery.
 
-Lock version 5 is prepared for signed registries, which no command uses yet, so
-every command still refuses such a lock as one it cannot read. Each record under
+Lock version 5 is for projects that use a
+[signed registry](using-a-signed-registry.md). Each record under
 `packages` names the registry, the exact version, the archive's size and
 SHA-256 digest, and the release's dependencies. `local-packages` is always
 present and may be empty. D-025 says what the records leave out and why.
+Commands accept the lock only when it fits `elisapkg.json` and is exactly what
+elisapkg would write. Builds then check its releases against the signed files
+that `fetch` stored (D-031).
 
 Absolute paths, credentials, host-specific temporary locations, and mutable branch names do not belong in a lockfile.
 

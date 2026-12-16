@@ -767,3 +767,22 @@ happened in other registries.
   key to list it, and then `add-key` and `remove-key` in the open.
 
 Fixture: `scripts/tuf/commands/removal_regression.py`.
+
+## D-031: how a project uses a signed registry
+
+- **Trust decides, not the folder.** A signed registry is required once a root
+  is trusted for `primary`, or when the lock has version 5. If the files in the
+  folder decided, an attacker could remove the signatures and have elisapkg fall
+  back to the older test registry.
+- **Builds check the signatures again.** `fetch` stores the signed files next to
+  the archives. A build starts from the trusted root and checks everything, so
+  neither the cache nor the lock has to be trusted.
+- **A build does not compare the stored files with newer ones.** Another project
+  may have fetched later, and that must not break this one. A release revoked
+  since then is noticed at the next `fetch`, or when the stored files expire.
+- **There is one registry, called `primary`.** Manifests have only this name.
+  A release that depends on another registry is not offered.
+
+Fixtures: `scripts/tuf/project_regression.py`,
+`scripts/tuf/commands/resolve_regression.py` and
+`scripts/tuf/commands/fetch_regression.py`.

@@ -21,7 +21,11 @@ change behaviour.
 - `--help COMMAND` shows that command's help, `version --json` prints JSON, and
   `-vv` means `-v`.
 - `registry trust` and `registry check` verify a copy of a signed registry in a
-  folder. Other commands do not use signed registries yet.
+  folder.
+- Projects can use packages from a signed registry in a folder: `add`, `search`,
+  `info`, `resolve`, `update`, `fetch`, `build`, `outdated`, `tree` and `why`
+  read it. Builds check every signature again. Such projects get lockfile
+  version 5, which older versions of elisapkg cannot read.
 - `registry release`, `yank`, `unyank`, `revoke` and `sign` prepare and sign a
   package's next release list. elisapkg never sees the private key.
 - `registry add-key` and `remove-key` change the keys of a signed registry or of
