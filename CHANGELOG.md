@@ -26,6 +26,8 @@ change behaviour.
   package's next release list. elisapkg never sees the private key.
 - `registry add-key` and `remove-key` change the keys of a signed registry or of
   a package in it, `keys` lists them, and `root` renews the root file.
+- `registry remove` takes a package out of a signed registry. Its name can only
+  come back with a key that signed its releases, so nobody else can take it over.
 - `registry renew` renews a release list without changing a release, also after
   it has expired.
 - `registry create`, `sign-root` and `targets` create a signed registry and add

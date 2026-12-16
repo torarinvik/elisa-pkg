@@ -73,6 +73,24 @@ module TufUpdate:
         def replaces_root(offers: darray[Offer]&) -> bool can[Memory.Allocate, Abort.Panic]:
             offer_of_type(offers, "root") != offers.count
 
+        # Whether the keys that `targets` gives a package could have signed the
+        # last release list that `snapshot` names for it. Otherwise someone
+        # else could take over the name of a package that was removed. A
+        # package that had no releases yet has nobody to protect.
+        def keeps_owner(snapshot: darray[u8]&, package: darray[u8]&, targets: darray[u8]&, folder: darray[u8]&) -> bool can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            return true if snapshot.count == 0.usize()
+            list: mutable darray[u8] = []
+            listed_name: darray[u8] = |list|
+                name: mutable darray[u8] = TufMaintenance::file_name(package)
+                _ = |list|
+                    version: u64 = TufReferences::listed_version_of(snapshot, name)
+                    return true if version == 0.u64()
+                    return false if not Platform::read_bounded_file(path_in(folder, ByteText::with_bytes(ByteText::with_text(ByteText::with_decimal([], version), "."), name)), Tuf::maximum_metadata_file_bytes, &list)
+                    version
+                name <- name.push(0)
+                name
+            TufReferences::describes(snapshot, ((&listed_name[0]).cast[cstr] can Unsafe.PointerCast), list) and TufKeyChanges::signs_package(list, package, targets)
+
         # Write the files of a checked plan below `folder`. A file that is
         # already there with the same content is kept, so an update that was
         # interrupted can be repeated.
@@ -188,7 +206,8 @@ module TufUpdate:
 
         # A list that stays the same still needs enough signatures when the keys
         # of its package change. It may have expired, which is no reason to keep
-        # its publisher from getting a new key.
+        # its publisher from getting a new key. A package that was removed keeps
+        # its place in the snapshot, and nobody has to sign for it.
         def keeps_signatures(check: mutable Check&, current: TufRefresh::Files&, folder: darray[u8]&) -> bool can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             names: darray[darray[u8]] = TufReferences::listed_names(check.refresh.current.snapshot)
             for index in 0..<names.count |check, complete: bool = true| -> complete:
@@ -198,12 +217,13 @@ module TufUpdate:
 
         def keeps_list(check: mutable Check&, current: TufRefresh::Files&, name: darray[u8]&, package: darray[u8], folder: darray[u8]&) -> bool can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             file: darray[u8] =
-                version: u64 = TufReferences::listed_version_of(check.refresh.current.snapshot, name)
-                return true if version != TufReferences::listed_version_of(current.snapshot, name) or same_keys(current.targets, check.refresh.current.targets, package)
+                version: u64 = TufReferences::listed_version_of(current.snapshot, name) if current.snapshot.count > 0.usize() else 0.u64()
+                return true if version == 0.u64() or not TufDelegations::has_package(check.refresh.current.targets, package)
+                # A new list of a package that was listed all along is signed
+                # by its keys. One that comes back could bring a stranger's.
+                return true if TufDelegations::has_package(current.targets, package) and (version != TufReferences::listed_version_of(check.refresh.current.snapshot, name) or same_keys(current.targets, check.refresh.current.targets, package))
                 ByteText::with_bytes(ByteText::with_text(ByteText::with_decimal([], version), "."), name)
-            list: mutable darray[u8] = []
-            _ = Platform::read_bounded_file(path_in(folder, file), Tuf::maximum_metadata_file_bytes, &list)
-            goes_on(check, Tuf::ValidationCode.WellFormed if TufKeyChanges::signs_package(list, package, check.refresh.current.targets) else Tuf::ValidationCode.ThresholdInsufficient, file)
+            goes_on(check, Tuf::ValidationCode.WellFormed if keeps_owner(current.snapshot, package, check.refresh.current.targets, folder) else Tuf::ValidationCode.ThresholdInsufficient, file)
 
         def same_keys(earlier: darray[u8]&, later: darray[u8]&, package: darray[u8]&) -> bool can[Memory.Allocate, Abort.Panic]:
             before: usize = TufDelegations::role_of(earlier, package)

@@ -32,6 +32,7 @@ Remote operations stay disabled.
 | Preparing, signing and storing the registry's snapshot and timestamp | Built (`elisapkg registry`, see [the guide](running-a-signed-registry.md)) |
 | Creating a registry and adding packages to it | Built (`elisapkg registry`) |
 | Changing the keys of a registry or package, and renewing a root | Built (`elisapkg registry`) |
+| Removing a package, and protecting its name | Built (`elisapkg registry remove`) |
 | Uploading a signed list | Missing |
 | Trusting a registry, and checking a copy of one in a folder | Built (`elisapkg registry`) |
 | Resolving, fetching and publishing with a signed registry, and dependencies in another one | Missing |
