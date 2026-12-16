@@ -94,6 +94,20 @@ def check_unwritable_project(app):
     assert elisapkg(app, 'remove', 'util').returncode == 0
 
 
+def check_shared_folder(work):
+    """A folder that others can change is named, with the command to fix it."""
+    assert elisapkg(work, 'new', 'shared/app').returncode == 0
+    app = work / 'shared/app'
+    assert elisapkg(app, 'resolve').returncode == 0
+    for folder, status in ((app / 'src', 2), (app, 5), (app.parent, 3)):
+        folder.chmod(0o777)
+        try:
+            expect_failure(app, ['tree'], status, f'other users can change the folder\n  {folder}\n', f"chmod go-w '{folder}'\n")
+        finally:
+            folder.chmod(0o755)
+        assert elisapkg(app, 'tree').returncode == 0, folder
+
+
 def check_failed_test(library):
     """A failed test says what it returned."""
     (library / 'tests/main.elisa').write_text('def main() -> i64:\n    3\n')
@@ -112,5 +126,6 @@ with tempfile.TemporaryDirectory(prefix='unusable-', dir=ROOT / 'build') as dire
     if not WINDOWS and os.geteuid() != 0:
         check_unreadable_manifest(app)
         check_unwritable_project(app)
+        check_shared_folder(work.resolve())
     check_failed_test(work / 'util')
 print('unusable project regression passed')

@@ -118,6 +118,8 @@ change behaviour.
   and `install --root` accepts paths such as `C:\tools`.
 - On Windows, `new`, `init`, `add --path` and `--manifest-path` accept paths with
   `\`, such as `..\library`.
+- When other users can change a project's folder, or one above it, the error names
+  the folder and how to fix it. It used to say that the entry file was missing.
 - `clean` works in a read-only project that was never built.
 - `--manifest-path` and `install --path` accept a path with `..` or a symbolic
   link in it, such as `../app`.
