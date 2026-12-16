@@ -77,7 +77,7 @@ def main() -> None:
         # `NAME@RANGE` is short for `NAME --version RANGE`.
         check(fixture, app, ["add", "base@^9.0.0"], 3, "no registry release of `base` satisfies ^9.0.0\n")
         check(fixture, app, ["add", "base@one"], 2, "`one` is not a stable version range")
-        check(fixture, app, ["add", "base@"], 2, "is not a")
+        check(fixture, app, ["add", "base@"], 2, "`base@` has no version after `@`")
         check(fixture, app, ["add", "base@^1.0.0", "--version", "^1.0.0"], 2, "is not a")
         # Several packages are added together, or not at all.
         manifest = (app / "elisapkg.json").read_bytes()
