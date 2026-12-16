@@ -54,6 +54,7 @@ def check_fetching(client: Fetching) -> None:
     library("beta", "1.0.0", "40")
     library("alpha", "1.0.0", "Beta::answer() + 2", beta="^1.0.0")
     library("alpha", "1.1.0", "7")
+    library("alpha", "1.10.0", "9")
     client.publish({"alpha": {"1.0.0": needs("beta", "^1.0.0", "primary")}, "beta": {"1.0.0": {}}})
     client.run("trust the registry", 0, "primary", "registry", "trust", "primary", client.registry.trust("enrolled", root_only=True) / "root.json")
     client.run("resolve", 0, "resolved demo", "resolve")
@@ -73,6 +74,23 @@ def check_other_projects(client: Fetching) -> None:
     client.away("a lock that was not fetched", 4, "run `elisapkg fetch`", "build")
     client.run("fetch the update", 0, "alpha 1.1.0", "fetch")
     client.away("run the update", 7, "", "run")
+
+
+def check_questions(client: Fetching) -> None:
+    """The commands that only answer questions read the signed registry too."""
+    client.publish({"alpha": {"1.0.0": needs("beta", "^1.0.0", "primary"), "1.10.0": {}, "1.1.0": {"status": "yanked"}}, "beta": {"1.0.0": {}}, "empty": {}})
+    client.away("tree", 0, "`-- alpha 1.0.0 (registry)\n    `-- beta 1.0.0 (registry)\n", "tree")
+    client.away("why", 0, "demo -> alpha -> beta\n", "why", "beta")
+    client.run("outdated", 0, "alpha 1.0.0 -> 1.10.0\n", "outdated")
+    client.run("info", 0, "latest: 1.10.0\nversions:\n  1.10.0\n  1.1.0 (yanked)\n  1.0.0\n", "info", "alpha")
+    client.run("info about a package without releases", 0, "latest: none", "info", "empty")
+    client.run("info about no package", 3, "no package named `missing`", "info", "missing")
+    client.run("search", 0, 'alpha = "1.10.0"\nbeta = "1.0.0"\n', "search", "a")
+    client.run("add", 0, "requirement ^1.0.0", "add", "beta")
+    client.run("remove", 0, "removed dependency beta", "remove", "beta")
+    client.run("add a package without releases", 3, "`empty` has no stable release", "add", "empty")
+    client.run("fetch one package", 2, "elisapkg add", "fetch", "alpha", "1.0.0")
+    client.away("no folder", 3, "set ELISAPKG_REGISTRY_DIR", "info", "alpha")
 
 
 def check_tampering(client: Fetching) -> None:
@@ -141,7 +159,7 @@ def main() -> int:
     # A trust folder below the shared /tmp is refused, so use the build folder.
     with tempfile.TemporaryDirectory(prefix="elisapkg-tuf-fetch-", dir=ROOT / "build") as raw:
         client = Fetching(Path(raw).resolve())
-        for check in (check_fetching, check_other_projects, check_tampering, check_registry_problems, check_local_packages):
+        for check in (check_fetching, check_questions, check_other_projects, check_tampering, check_registry_problems, check_local_packages):
             check(client)
     print("signed registry fetch regression passed")
     return 0

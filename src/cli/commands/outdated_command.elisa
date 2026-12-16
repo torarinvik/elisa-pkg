@@ -7,14 +7,13 @@ include "../../platform.elisa"
 include "../../project/files.elisa"
 include "../../project/lock_validation.elisa"
 include "../../project/manifest.elisa"
-include "../../registry.elisa"
-include "../../registry/newest_release.elisa"
 include "../../resolution/semver.elisa"
 include "../../text/bytes.elisa"
 include "../output.elisa"
 include "../project_context.elisa"
 include "../status.elisa"
 include "../messages/problems.elisa"
+include "./package_lookup.elisa"
 
 module OutdatedCommand:
     public:
@@ -42,18 +41,17 @@ module OutdatedCommand:
             latest: darray[u8]
 
         # What checking the lock found: the packages with a newer release,
-        # how many registry packages were checked, and the first failure.
+        # how many registry packages were checked, and how it ended.
         struct Survey:
             upgrades: mutable darray[Upgrade]
             checked: mutable usize
-            failed_package: mutable darray[u8]
-            failure: mutable Registry::ResultCode
+            status: mutable CliStatus::ExitStatus
 
         def report_upgrades(lock: darray[u8]&, json: bool) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             can Global.Read:
                 survey: Survey = survey_lock(lock)
-                if survey.failure != Registry::ResultCode.Ok:
-                    CliProblem::registry_index_failure(survey.failed_package, survey.failure)
+                if survey.status != CliStatus::success:
+                    survey.status
                 elif json:
                     write_json(survey.upgrades)
                 else:
@@ -61,20 +59,18 @@ module OutdatedCommand:
 
         # Check every registry record of the lock against its signed index,
         # stopping at the first index that cannot be read.
-        def survey_lock(lock: darray[u8]&) -> Survey can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
-            for index in 0..<lock.count |survey: mutable Survey = Survey{upgrades: [], checked: 0.usize(), failed_package: [], failure: Registry::ResultCode.Ok}| -> survey:
-                continue if survey.failure != Registry::ResultCode.Ok or lock[index] != 123
-                package_name: mutable darray[u8] = []
-                locked: mutable darray[u8] = []
-                continue if not registry_record(lock, index, &package_name, &locked)
-                latest: mutable darray[u8] = []
-                status: Registry::ResultCode = NewestRelease::find(package_name, &latest)
-                if status != Registry::ResultCode.Ok:
-                    survey.failed_package <- package_name
-                    survey.failure <- status
-                else:
-                    survey.checked <- survey.checked + 1.usize()
-                    survey.upgrades.push(Upgrade{name: package_name, locked: locked, latest: latest}) if latest.count > 0.usize() and SemVer::compare_text(latest, locked) == 1
+        def survey_lock(lock: darray[u8]&) -> Survey can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global.Read:
+                for index in 0..<lock.count |survey: mutable Survey = Survey{upgrades: [], checked: 0.usize(), status: CliStatus::success}| -> survey:
+                    continue if survey.status != CliStatus::success or lock[index] != 123
+                    package_name: mutable darray[u8] = []
+                    locked: mutable darray[u8] = []
+                    continue if not registry_record(lock, index, &package_name, &locked)
+                    latest: mutable darray[u8] = []
+                    survey.status <- PackageLookup::find(package_name, &latest)
+                    if survey.status == CliStatus::success:
+                        survey.checked <- survey.checked + 1.usize()
+                        survey.upgrades.push(Upgrade{name: package_name, locked: locked, latest: latest}) if latest.count > 0.usize() and SemVer::compare_text(latest, locked) == 1
 
         # Whether the object at `record_start` is a locked registry package,
         # reading its name and version when it is.
@@ -82,7 +78,7 @@ module OutdatedCommand:
             record_end: usize = Json::object_end(lock, record_start)
             source_start: mutable usize = 0.usize()
             source_end: mutable usize = 0.usize()
-            record_end > record_start and Json::object_string_value(lock, record_start, record_end, "name", package_name) and Json::object_string_value(lock, record_start, record_end, "version", locked) and Json::object_value_span(lock, record_start, record_end, "source", &source_start, &source_end) and Json::object_string_equals_text(lock, source_start, source_end, "type", "registry")
+            record_end > record_start and Json::object_string_value(lock, record_start, record_end, "name", package_name) and Json::object_string_value(lock, record_start, record_end, "version", locked) and Json::object_value_span(lock, record_start, record_end, "source", &source_start, &source_end) and (Json::object_string_equals_text(lock, source_start, source_end, "type", "registry") or Json::object_string_equals_text(lock, source_start, source_end, "type", "signed-registry"))
 
         # One line per package with a newer release, or a line saying none has.
         def write_text(survey: Survey&) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
