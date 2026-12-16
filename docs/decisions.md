@@ -872,6 +872,9 @@ builds the same bytes.
   one is refused.
 - **`install --git` uses the same code**, in a folder of the elisapkg home. The
   sources are removed once the program is installed.
-- **Not supported yet.** A package below the top folder of a repository.
+- **Packages are found through the workspace file.** Searching every folder, as
+  Cargo does, would also find examples and test data. A package that the file does
+  not list can still be named with `path`. The whole commit is unpacked and
+  recorded, so a package may use its neighbours, and a change to one is noticed.
 
 Fixture: `scripts/cli/git_dependency_regression.py`.

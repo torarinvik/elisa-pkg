@@ -8,13 +8,13 @@ include "../../../git/folders.elisa"
 include "../../../git/source.elisa"
 include "../../../platform.elisa"
 include "../../../project/files.elisa"
-include "../../../project/manifest.elisa"
 include "../../../source/shared_folder.elisa"
 include "../../../state/user_data.elisa"
 include "../../../text/bytes.elisa"
 include "../../messages/problems.elisa"
 include "../../output.elisa"
 include "../../status.elisa"
+include "../git_packages.elisa"
 include "../git_request.elisa"
 
 module InstallRepository:
@@ -31,7 +31,7 @@ module InstallRepository:
             can Global.Read:
                 request: Request = read_request(argument_count, slots)
                 if not request.valid:
-                    CliProblem::invalid_arguments("install", "give --git URL once, with at most one of --tag, --branch and --rev, and without\n  a package name, --local or --path")
+                    CliProblem::invalid_arguments("install", "give --git URL once, with at most one of --tag, --branch and --rev, at most\n  one package name, and without --local or --path")
                 elif CliStatus::failure(enter_folder()) is failed:
                     failed
                 else:
@@ -42,6 +42,8 @@ module InstallRepository:
             while index < argument_count |index: i64 = 2, arguments: mutable darray[cstr] = [slots[0].cast[cstr], slots[1].cast[cstr], "--local", "--manifest-path", project]| -> arguments:
                 if belongs_here(slots[index].cast[cstr]):
                     index <- index + 2
+                elif is_name(slots[index].cast[cstr], slots[index - 1].cast[cstr]):
+                    index <- index + 1
                 else:
                     arguments <- arguments.push(slots[index].cast[cstr])
                     index <- index + 1
@@ -52,7 +54,8 @@ module InstallRepository:
             can Global.Read:
                 removed: bool =
                     folder: darray[u8] = UserData::directory(home_folder)
-                    commit: darray[u8] = ByteText::with_range([], project, project.count - 1.usize() - GitSource::commit_length, project.count - 1.usize())
+                    # The project is in `folder`, at `.elisapkg/git/COMMIT`.
+                    commit: darray[u8] = GitSource::commit_of(ByteText::with_range([], project, folder.count + 1.usize(), project.count - 1.usize()))
                     entered(folder) and GitFolders::remove(GitSource::checkout(commit))
                 CliOutput::write_error("warning: the downloaded sources could not be removed from git/ in the elisapkg home\n") if not removed
 
@@ -62,6 +65,8 @@ module InstallRepository:
         struct Request:
             address: mutable cstr
             selection: mutable GitRequest::Selection
+            # Which package of the repository, or empty.
+            name: mutable cstr
             valid: mutable bool
 
         # `--git` and the options that choose its commit. Each takes a value.
@@ -69,7 +74,7 @@ module InstallRepository:
             Platform::c_string_equal(argument, "--git") or GitRequest::selects(argument)
 
         def read_request(argument_count: i64, slots: cstr&&) -> Request can[Unsafe.PointerCast]:
-            read: Request = while index < argument_count |index: i64 = 2, request: mutable Request = Request{address: "", selection: GitRequest::Selection{flag: "", name: ""}, valid: true}| -> request:
+            read: Request = while index < argument_count |index: i64 = 2, request: mutable Request = Request{address: "", selection: GitRequest::Selection{flag: "", name: ""}, name: "", valid: true}| -> request:
                 index <- |request|
                     argument: cstr = slots[index].cast[cstr]
                     value: cstr = slots[index + 1].cast[cstr] if index + 1 < argument_count else ""
@@ -82,9 +87,17 @@ module InstallRepository:
                         request.selection <- GitRequest::Selection{flag: argument, name: value}
                         index + 2
                     else:
-                        request.valid <- request.valid and (argument[0].u8() == 45 or option_takes_value(slots[index - 1].cast[cstr])) and not names_project(argument)
+                        request.name <- |request|
+                            named: bool = is_name(argument, slots[index - 1].cast[cstr])
+                            request.valid <- request.valid and not names_project(argument) and not (named and Platform::c_string_length(request.name) > 0.usize())
+                            argument if named else request.name
                         index + 1
-            Request{address: read.address, selection: read.selection, valid: read.valid and Platform::c_string_length(read.address) > 0.usize()}
+            Request{address: read.address, selection: read.selection, name: read.name, valid: read.valid and Platform::c_string_length(read.address) > 0.usize()}
+
+        # Whether `argument` is the name of a package, and neither an option nor
+        # the value of the one before it.
+        def is_name(argument: cstr, previous: cstr) -> bool:
+            Platform::c_string_length(argument) > 0.usize() and argument[0].u8() != 45 and not option_takes_value(previous)
 
         # The other options of `install` that take a value.
         def option_takes_value(option: cstr) -> bool:
@@ -126,18 +139,14 @@ module InstallRepository:
 
         def unpack(request: Request&, project: mutable darray[u8]&) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             can Global.Read:
-                location: mutable darray[u8] = []
-                full_path: darray[u8] = |location|
-                    commit: mutable darray[u8] = []
-                    if CliStatus::failure(GitRequest::obtain(request.address, request.selection, &location, &commit)) is failed:
-                        return failed
-                    ProjectFiles::path_join_bytes(UserData::directory(home_folder), GitSource::checkout(commit))
-                usable: bool =
-                    name: mutable darray[u8] = []
-                    version: mutable darray[u8] = []
-                    ProjectManifest::load_at(full_path, &name, &version)
-                if usable:
-                    ByteText::append(project, ProjectFiles::with_null_terminator(full_path))
-                    CliStatus::success
+                commit: mutable darray[u8] = []
+                package: mutable GitPackages::Package = GitPackages::Package{name: [], folder: []}
+                status: CliStatus::ExitStatus = |package, commit|
+                    location: mutable darray[u8] = []
+                    obtained: CliStatus::ExitStatus = GitRequest::obtain(request.address, request.selection, &location, &commit)
+                    obtained if obtained != CliStatus::success else GitPackages::find(ByteText::with_bounded_text([], request.name), location, commit, &package)
+                if status != CliStatus::success:
+                    status
                 else:
-                    GitRequest::no_package(location, full_path)
+                    ByteText::append(project, ProjectFiles::with_null_terminator(ProjectFiles::path_join_bytes(UserData::directory(home_folder), GitSource::package_root(commit, package.folder))))
+                    CliStatus::success

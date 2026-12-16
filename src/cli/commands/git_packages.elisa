@@ -1,0 +1,85 @@
+# The packages in a downloaded repository: the one in its top folder, and the
+# members its `elisapkg-workspace.json` lists.
+include "../../git/source.elisa"
+include "../../json.elisa"
+include "../../platform.elisa"
+include "../../project/files.elisa"
+include "../../project/manifest.elisa"
+include "../../project/workspace/workspace_file.elisa"
+include "../../text/bytes.elisa"
+include "../output.elisa"
+include "../status.elisa"
+
+module GitPackages:
+    public:
+        struct Package:
+            name: mutable darray[u8]
+            # The folder in the repository, or empty for the top one.
+            folder: mutable darray[u8]
+
+        # Find the package `name` in the sources of `commit`, which are below
+        # the current folder. An empty name is the package in the top folder, or
+        # else the only one there is. `address` is for messages.
+        def find(name: darray[u8]&, address: darray[u8]&, commit: darray[u8]&, package: mutable Package&) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global.Read:
+                packages: darray[Package] = all(commit)
+                chosen: usize = for index in 0..<packages.count |found: usize = packages.count| -> found:
+                    break index if ByteText::equal(packages[index].name, name) or (name.count == 0.usize() and (packages[index].folder.count == 0.usize() or packages.count == 1.usize()))
+                if chosen < packages.count:
+                    ByteText::append(&package.name, packages[chosen].name)
+                    ByteText::append(&package.folder, packages[chosen].folder)
+                    CliStatus::success
+                elif packages.count == 0.usize():
+                    no_package(address, commit)
+                else:
+                    not_chosen(name, address, packages)
+
+    private:
+        # Every usable package of the repository, the top one first.
+        def all(commit: darray[u8]&) -> darray[Package] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            members: mutable darray[u8] = []
+            _ =
+                raw: mutable darray[u8] = []
+                Platform::read_bounded_file(ProjectFiles::path_join(GitSource::checkout(commit), ProjectWorkspace::file_name), Json::maximum_document_bytes, &raw) and ProjectWorkspace::members_of(raw, &members)
+            for index in 0..<members.count |packages: mutable darray[Package] = with_package([], commit, []), start: usize = 0.usize()| -> packages:
+                continue if members[index] != 0
+                packages <-
+                    folder: darray[u8] = ByteText::with_range([], members, start, index)
+                    with_package(packages, commit, folder) if GitSource::valid_folder(folder) else packages
+                start <- index + 1.usize()
+
+        # `packages` with the one in `folder`, if a usable one is there.
+        def with_package(packages: mutable darray[Package], commit: darray[u8]&, folder: darray[u8]) -> darray[Package] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            name: mutable darray[u8] = []
+            usable: bool =
+                version: mutable darray[u8] = []
+                ProjectManifest::load_at(GitSource::package_root(commit, folder), &name, &version)
+            packages.push(Package{name: name, folder: folder}) if usable else packages
+
+        def no_package(address: darray[u8]&, commit: darray[u8]&) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global.Read:
+                CliOutput::write_error("error: ")
+                CliOutput::write_bytes(2, address)
+                CliOutput::write_error(" holds no usable package: it needs a valid elisapkg.json in its top folder,\n  or an elisapkg-workspace.json there that lists its packages\n\n  commit ")
+                CliOutput::write_bytes(2, commit)
+                CliOutput::write_error(" was searched; --tag, --branch or --rev chooses another\n")
+                CliStatus::source_failed
+
+        # The repository holds `packages`, none of which is called `name`, or
+        # several when no name was given.
+        def not_chosen(name: darray[u8]&, address: darray[u8]&, packages: darray[Package]&) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global.Read:
+                CliOutput::write_error("error: ")
+                CliOutput::write_bytes(2, address)
+                CliOutput::write_error(" holds the package `" if packages.count == 1.usize() else " holds the packages `")
+                _ =
+                    names: darray[u8] = for index in 0..<packages.count |text: mutable darray[u8] = []| -> text:
+                        text <- ByteText::with_bytes(ByteText::with_text(text, "" if index == 0.usize() else "`, `"), packages[index].name)
+                    CliOutput::write_bytes(2, names)
+                if name.count == 0.usize():
+                    CliOutput::write_error("`\n\n  say which one by giving its name as well\n")
+                else:
+                    CliOutput::write_error("`, not `")
+                    CliOutput::write_bytes(2, name)
+                    CliOutput::write_error("`\n")
+                CliStatus::resolution_failed

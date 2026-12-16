@@ -109,7 +109,8 @@ that `fetch` stored (D-031).
 Absolute paths, credentials, host-specific temporary locations, and mutable branch names do not belong in a lockfile.
 
 A [Git dependency](manifest.md#git-dependencies) is recorded like a local package
-whose path is `.elisapkg/git/COMMIT`, the folder its sources are unpacked to. The
+whose path is `.elisapkg/git/COMMIT`, the folder its sources are unpacked to,
+or a folder in it. The
 commit is in the path, and the address is in the manifest that names it, whose
 digest is locked.
 
