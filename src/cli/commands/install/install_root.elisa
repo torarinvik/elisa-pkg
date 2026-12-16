@@ -1,0 +1,95 @@
+# `--root PATH`: the folder that `install`, `install --list` and `uninstall`
+# work on, in place of `ELISAPKG_INSTALL_PREFIX` and the elisapkg home.
+include "../../../package/install_prefix.elisa"
+include "../../../platform.elisa"
+include "../../../project/files.elisa"
+include "../../../text/bytes.elisa"
+include "../../messages/problems.elisa"
+include "../../output.elisa"
+include "../../status.elisa"
+
+module InstallRoot:
+    public:
+        # Whether `command` was given `--root`.
+        def requested(argument_count: i64, slots: cstr&&, command: cstr) -> bool can[Unsafe.PointerCast]:
+            installs(command) and position(argument_count, slots) > 0
+
+        # Report a `--root` without a value, or a second one. Null when the
+        # option can be used.
+        def problem(argument_count: i64, slots: cstr&&, command: cstr) -> CliStatus::ExitStatus? can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global.Read:
+                option: i64 = position(argument_count, slots)
+                if option + 1 >= argument_count or Platform::c_string_length(slots[option + 1].cast[cstr]) == 0.usize() or slots[option + 1].cast[cstr][0].u8() == 45:
+                    CliProblem::invalid_arguments(command, "`--root` needs a value, as in `--root PATH`")
+                elif repeated_after(argument_count, slots, option + 2):
+                    CliProblem::invalid_arguments(command, "`--root` may be given only once")
+                else:
+                    null
+
+        # The full path of the folder `--root` names, ending in a null byte,
+        # or empty when it cannot hold installed programs. The folder need not
+        # exist yet. This runs before the command enters the project, because
+        # the path is relative to where the user is.
+        def resolved(argument_count: i64, slots: cstr&&) -> darray[u8] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            full: darray[u8] =
+                given: darray[u8] = ByteText::with_text([], slots[position(argument_count, slots) + 1].cast[cstr])
+                below_existing_folder(given)
+            ProjectFiles::with_null_terminator(full) if InstallPrefix::usable(full) else []
+
+        # The arguments with the value of `--root` replaced by `path`.
+        def with_path(argument_count: i64, slots: cstr&&, path: cstr) -> darray[cstr] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            value: i64 = position(argument_count, slots) + 1
+            [path if index == value else slots[index].cast[cstr] for index in 0..<argument_count]
+
+        # Fill `out` with the folder to use: the one `--root` names, already
+        # a full path, else the configured one. False when neither is usable.
+        def read(argument_count: i64, slots: cstr&&, out: mutable darray[u8]&) -> bool can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            option: i64 = position(argument_count, slots)
+            if option < 0:
+                InstallPrefix::read_configured(out)
+            else:
+                out.resize(0)
+                ByteText::append_text(out, slots[option + 1].cast[cstr])
+                InstallPrefix::usable(out)
+
+        # Whether `command` takes `--root`.
+        def installs(command: cstr) -> bool:
+            Platform::c_string_equal(command, "install") or Platform::c_string_equal(command, "uninstall")
+
+    private:
+        # The index of `--root`, or -1.
+        def position(argument_count: i64, slots: cstr&&) -> i64 can[Unsafe.PointerCast]:
+            for index in 2..<argument_count |found: i64 = -1| -> found:
+                break index if Platform::c_string_equal(slots[index].cast[cstr], "--root")
+
+        def repeated_after(argument_count: i64, slots: cstr&&, start: i64) -> bool can[Unsafe.PointerCast]:
+            for index in start..<argument_count |found: bool = false| -> found:
+                break true if Platform::c_string_equal(slots[index].cast[cstr], "--root")
+
+        # `path` with its longest existing part replaced by the real path of
+        # that part. The trust checks refuse links, so `..` and links are
+        # followed here, and the checks then judge the folder they lead to.
+        def below_existing_folder(path: darray[u8]&) -> darray[u8] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            for step in 0..<(path.count + 1.usize()) |full: darray[u8] = []| -> full:
+                finish: usize = path.count - step
+                continue if finish != path.count and finish != 0.usize() and path[finish] != 47
+                real: mutable darray[u8] = []
+                break with_components(real, path, finish) if ProjectFiles::canonical_existing_path(leading_part(path, finish), &real)
+
+        # The first `finish` bytes of `path`; nothing stands for the root of
+        # the file system or for the current folder.
+        def leading_part(path: darray[u8]&, finish: usize) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            if finish > 0.usize():
+                ByteText::with_range([], path, 0.usize(), finish)
+            else:
+                ByteText::with_text([], "/" if path[0] == 47 else ".")
+
+        # `folder` followed by the components of `path` from `start` on,
+        # without empty ones and `.`.
+        def with_components(folder: darray[u8]&, path: darray[u8]&, start: usize) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            joined: darray[u8] = for index in start..<(path.count + 1.usize()) |full: mutable darray[u8] = [] if ByteText::equal_text(folder, "/") else folder.clone(), component: usize = start| -> full:
+                continue if index < path.count and path[index] != 47
+                if index > component and not ByteText::range_equals_text(path, component, index, "."):
+                    full <- ByteText::with_range(full.push(47), path, component, index)
+                component <- index + 1.usize()
+            joined if joined.count > 0.usize() else folder.clone()

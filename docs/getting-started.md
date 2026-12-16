@@ -74,17 +74,15 @@ The preview shows which source files will ship. Packaging writes `.elisapkg/pack
 
 ## Install and remove a local binary
 
-From the example project directory, use a dedicated prefix under your home directory.
+From the example project directory, install the program into a folder of its own with `--root`, run it, and remove it again.
 
 ```sh
-export ELISAPKG_INSTALL_PREFIX="$HOME/.elisapkg-example"
-elisapkg install --local --bin hello
-"$ELISAPKG_INSTALL_PREFIX/bin/hello"
-elisapkg uninstall hello
-unset ELISAPKG_INSTALL_PREFIX
+elisapkg install --local --bin hello --root "$HOME/.elisapkg-example"
+"$HOME/.elisapkg-example/bin/hello"
+elisapkg uninstall hello --root "$HOME/.elisapkg-example"
 ```
 
-A program is installed under the name of its `bin` target, so a package with several programs can have them all installed. Without a custom prefix, the binary goes under `$HOME/.elisapkg/bin` in the [elisapkg home](elisapkg-home.md). On Windows, `HOME` falls back to `USERPROFILE`. Use the full path to run it if that directory is missing from your `PATH`. Keep the same prefix for uninstall so it can find the receipt and check that the installed file still matches.
+A program is installed under the name of its `bin` target, so a package with several programs can have them all installed. Without `--root`, the binary goes under `$HOME/.elisapkg/bin` in the [elisapkg home](elisapkg-home.md). On Windows, `HOME` falls back to `USERPROFILE`. Use the full path to run it if that directory is missing from your `PATH`. Give `uninstall` the same `--root` so it can find the receipt and check that the installed file still matches.
 
 ## Work on several packages at once
 

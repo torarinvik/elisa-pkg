@@ -13,6 +13,7 @@ include "../project/files.elisa"
 include "../text/bytes.elisa"
 include "../toolchain.elisa"
 include "./output.elisa"
+include "./commands/install/install_root.elisa"
 include "./messages/problems.elisa"
 
 module LocalInstallCommand:
@@ -20,11 +21,13 @@ module LocalInstallCommand:
         # Run `uninstall NAME...`.
         def uninstall(argument_count: i64, slots: cstr&&) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             can Global.Read:
-                # Programs are installed in one place, so `--local` adds nothing.
+                # Every installed program is local, so `--local` adds nothing.
                 names: darray[darray[u8]] =
-                    for index in 2..<argument_count |collected: mutable darray[darray[u8]] = [], local_seen: bool = false| -> collected:
+                    for index in 2..<argument_count |collected: mutable darray[darray[u8]] = [], local_seen: bool = false, root_value: bool = false| -> collected:
                         argument: cstr = slots[index].cast[cstr]
-                        if Platform::c_string_equal(argument, "--local"):
+                        if root_value or Platform::c_string_equal(argument, "--root"):
+                            root_value <- not root_value
+                        elif Platform::c_string_equal(argument, "--local"):
                             return invalid_uninstall() if local_seen
                             local_seen <- true
                         else:
@@ -35,7 +38,8 @@ module LocalInstallCommand:
                 if names.count == 0.usize():
                     invalid_uninstall()
                 else:
-                    uninstall_each(names)
+                    prefix: mutable darray[u8] = []
+                    uninstall_each(names, prefix) if InstallRoot::read(argument_count, slots, &prefix) else CliProblem::unusable_install_prefix()
 
         def invalid_uninstall() -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             can Global.Read:
@@ -118,11 +122,13 @@ module LocalInstallCommand:
             copy <- ProjectFiles::with_null_terminator(path)
             copy
 
-        def write_not_installed(name: darray[u8]&) -> void can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+        def write_not_installed(name: darray[u8]&, paths: InstallPaths&) -> void can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             can Global.Read:
                 CliOutput::write_error("error: no installed program is named `")
                 CliOutput::write_bytes(2, name)
-                CliOutput::write_error("`; `elisapkg install --list` shows what is installed\n")
+                CliOutput::write_error("` in ")
+                CliOutput::write_bytes(2, paths.binary_directory)
+                CliOutput::write_error("; `elisapkg install --list` shows what is installed\n")
 
         def trusted_directories(paths: InstallPaths&) -> bool can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             InstallPrefix::trusted_directory(paths.binary_directory) and InstallPrefix::trusted_directory(paths.receipt_directory)
@@ -275,10 +281,10 @@ module LocalInstallCommand:
 
         # Uninstall every program that can be, and return the first failure.
         # The programs are independent, so one failure does not stop the rest.
-        def uninstall_each(names: darray[darray[u8]]&) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+        def uninstall_each(names: darray[darray[u8]]&, prefix: darray[u8]&) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             can Global.Read:
                 for index in 0..<names.count |first_failure: i64 = CliStatus::success| -> first_failure:
-                    if CliStatus::failure(uninstall_local(names[index])) is failed:
+                    if CliStatus::failure(uninstall_local(names[index], prefix)) is failed:
                         first_failure <- failed if first_failure == CliStatus::success
                         # The message before this one may not name the program.
                         if names.count > 1.usize():
@@ -286,17 +292,15 @@ module LocalInstallCommand:
                             CliOutput::write_bytes(2, names[index])
                             CliOutput::write_error("` was not uninstalled\n")
 
-        def uninstall_local(name: darray[u8]&) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+        def uninstall_local(name: darray[u8]&, prefix: darray[u8]&) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             can Global.Read:
-                prefix: mutable darray[u8] = []
-                return CliProblem::unusable_install_prefix() if not InstallPrefix::read_configured(&prefix)
                 paths: InstallPaths = install_paths(prefix, name)
                 if not trusted_directories(paths):
                     # Before the first installation the directories do not exist yet.
                     _ =
                         directory_c: darray[u8] = c_string_copy(fresh_copy(paths.binary_directory))
                         if Platform::is_directory((&directory_c[0]).cast[cstr] can Unsafe.PointerCast) != 1:
-                            write_not_installed(name)
+                            write_not_installed(name, paths)
                         else:
                             CliOutput::write_error("error: install directories are not trusted; refusing removal\n")
                     return CliStatus::operation_failed
@@ -347,7 +351,7 @@ module LocalInstallCommand:
                         Platform::package_file_size((&destination_c[0]).cast[cstr] can Unsafe.PointerCast)
                     return remove_orphaned_receipt(lock_file_descriptor, name, paths) if destination_state == -2 and receipt_exists(paths)
                     if destination_state == -2:
-                        write_not_installed(name)
+                        write_not_installed(name, paths)
                         return finish_error(lock_file_descriptor, "")
                     return finish_error(lock_file_descriptor, "error: local installation is not a trusted regular file; refusing removal\n") if destination_state < 0
                 region receipt_state_scope:
@@ -355,7 +359,7 @@ module LocalInstallCommand:
                         receipt_c: darray[u8] = c_string_copy(fresh_copy(paths.receipt))
                         Platform::package_file_size((&receipt_c[0]).cast[cstr] can Unsafe.PointerCast)
                     if receipt_state == -2:
-                        write_not_installed(name)
+                        write_not_installed(name, paths)
                         return finish_error(lock_file_descriptor, "")
                     return finish_error(lock_file_descriptor, "error: local installation receipt is not a trusted regular file; refusing removal\n") if receipt_state < 0
                 transaction_path: darray[u8] = InstallTransaction::local_install_transaction_path(prefix)
