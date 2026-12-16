@@ -11,6 +11,7 @@ change behaviour.
 - A dependency can come from a Git repository: `add --git URL`, with `--tag`,
   `--branch` or `--rev` to choose the commit. `elisapkg.json` records the exact
   commit, and `cache gc` removes the ones no longer used.
+- `install --git URL` installs a program from a Git repository.
 - `-p NAME` or `--package NAME` runs a command on one package of a workspace, from
   anywhere inside it.
 - In a workspace's own directory, `build`, `check`, `test`, `clean` and similar

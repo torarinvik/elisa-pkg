@@ -190,6 +190,47 @@ def check_refusals(trial, app, util, base):
     manifest.write_text(good)
 
 
+def private_folder():
+    """Where only this user can change files, as installing asks for. On
+    Windows, a folder on another drive is open to other accounts."""
+    if not WINDOWS:
+        return ROOT / 'build'
+    if os.name == 'nt':
+        return Path.home()
+    return Path(subprocess.run(['cygpath', '-u', os.environ['USERPROFILE']], capture_output=True, text=True, check=True).stdout.strip())
+
+
+def check_installing(trial, app, base, private):
+    """`install --git` needs no project, and leaves only the program."""
+    tool = trial.library('tool')
+    (tool / 'elisapkg.json').write_text((app / 'elisapkg.json').read_text().replace('"app"', '"tool"'))
+    (tool / 'src' / 'main.elisa').write_bytes(PROGRAM)
+    trial.commit(tool)
+    trial.git(tool, 'tag', 'v1')
+    home, prefix = private / 'home', private / 'prefix'
+    outside = trial.folder / 'elsewhere'
+    outside.mkdir()
+    home.mkdir(mode=0o700)
+
+    def install(*arguments, status=0):
+        return trial.run(outside, 'install', *arguments, status=status, ELISAPKG_HOME=str(home))
+
+    program = prefix / 'bin' / ('tool.exe' if WINDOWS else 'tool')
+    assert 'installed tool to' in install('--git', tool.as_uri(), '--tag', 'v1', '--root', str(prefix)).stdout
+    subprocess.run([str(program)], check=True, timeout=60)
+    kept = sorted(path.name for path in (home / 'git' / '.elisapkg' / 'git').iterdir())
+    assert kept == ['repository'] and not list(outside.iterdir()), kept
+    assert 'replaced tool' in install('--git', tool.as_uri(), '--root', str(prefix), '--release').stdout
+    assert 'a library is not run or installed' in install('--git', base.as_uri(), '--root', str(prefix), status=6).stderr
+    for arguments in (('--git',), ('--git', tool.as_uri(), '--local'), ('--git', tool.as_uri(), 'tool'), ('--tag', 'v1'), ('--git', tool.as_uri(), '--path', '.')):
+        assert 'give --git URL once' in install(*arguments, status=2).stderr, arguments
+    install('--git', tool.as_uri(), '--tag', 'none', status=4)
+    if not WINDOWS:
+        home.chmod(0o777)
+        refused = install('--git', tool.as_uri(), status=7).stderr
+        assert 'where no other user can replace it' in refused and str(home) in refused, refused
+
+
 def main():
     if shutil.which('git') is None:
         print('skipped: Git dependencies need git')
@@ -207,6 +248,8 @@ def main():
         check_changed_sources(trial, app, second)
         check_fresh_copy(trial, app, util)
         check_refusals(trial, app, util, base)
+        with tempfile.TemporaryDirectory(prefix='elisapkg-git.', dir=private_folder()) as private:
+            check_installing(trial, app, base, Path(private).resolve())
         assert not marker.exists()
     print('Git dependency regressions passed')
 

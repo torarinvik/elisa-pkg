@@ -870,7 +870,8 @@ builds the same bytes.
   under the commit's name.
 - **No passwords in addresses.** `elisapkg.json` is committed, so an address with
   one is refused.
-- **Not supported yet.** A package below the top folder of a repository, and
-  `install` straight from one.
+- **`install --git` uses the same code**, in a folder of the elisapkg home. The
+  sources are removed once the program is installed.
+- **Not supported yet.** A package below the top folder of a repository.
 
 Fixture: `scripts/cli/git_dependency_regression.py`.

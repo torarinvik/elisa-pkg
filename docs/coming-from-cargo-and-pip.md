@@ -99,8 +99,8 @@ directory inside a project.
   and writes the commit to `elisapkg.json`, so `update` does not move it. Run
   the same `add` command again to do that. See
   [Git dependencies](manifest.md#git-dependencies).
-- **`install` builds from a folder**, the current project or `--path PATH`.
-  Installing a program by name (`cargo install name`) needs a network registry.
+- **`install` builds from sources**: the current project, `--path PATH` or
+  `--git URL`. Installing a program by name (`cargo install name`) needs a network registry.
 
 ## Not available yet
 

@@ -1,0 +1,143 @@
+# `install --git URL`: get the package in a Git repository, so that it can be
+# installed like one at `--path`.
+#
+# The sources are downloaded below `git/` in the elisapkg home. One install at a
+# time uses that folder, and removes the sources when it is done. Git's copy of
+# the repository stays, so the next install downloads only what is new.
+include "../../../git/folders.elisa"
+include "../../../git/source.elisa"
+include "../../../platform.elisa"
+include "../../../project/files.elisa"
+include "../../../project/manifest.elisa"
+include "../../../source/shared_folder.elisa"
+include "../../../state/user_data.elisa"
+include "../../../text/bytes.elisa"
+include "../../messages/problems.elisa"
+include "../../output.elisa"
+include "../../status.elisa"
+include "../git_request.elisa"
+
+module InstallRepository:
+    public:
+        # Whether `command` installs from a repository.
+        def requested(argument_count: i64, slots: cstr&&, command: cstr) -> bool can[Unsafe.PointerCast]:
+            return false if not Platform::c_string_equal(command, "install")
+            for index in 2..<argument_count |found: bool = false| -> found:
+                break true if belongs_here(slots[index].cast[cstr])
+
+        # Download the package and fill `project` with its full path, ending in
+        # a null byte. The elisapkg home's `git/` folder is then the current one.
+        def obtain(argument_count: i64, slots: cstr&&, project: mutable darray[u8]&) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global.Read:
+                request: Request = read_request(argument_count, slots)
+                if not request.valid:
+                    CliProblem::invalid_arguments("install", "give --git URL once, with at most one of --tag, --branch and --rev, and without\n  a package name, --local or --path")
+                elif CliStatus::failure(enter_folder()) is failed:
+                    failed
+                else:
+                    unpack(request, project)
+
+        # The arguments of `install --path PROJECT` with the same other options.
+        def with_project(argument_count: i64, slots: cstr&&, project: cstr) -> darray[cstr] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            while index < argument_count |index: i64 = 2, arguments: mutable darray[cstr] = [slots[0].cast[cstr], slots[1].cast[cstr], "--local", "--manifest-path", project]| -> arguments:
+                if belongs_here(slots[index].cast[cstr]):
+                    index <- index + 2
+                else:
+                    arguments <- arguments.push(slots[index].cast[cstr])
+                    index <- index + 1
+
+        # Remove the sources of `project` and what was built there. What cannot
+        # be removed now is replaced by the next install of that commit.
+        def finish(project: darray[u8]&) -> void can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global.Read:
+                removed: bool =
+                    folder: darray[u8] = UserData::directory(home_folder)
+                    commit: darray[u8] = ByteText::with_range([], project, project.count - 1.usize() - GitSource::commit_length, project.count - 1.usize())
+                    entered(folder) and GitFolders::remove(GitSource::checkout(commit))
+                CliOutput::write_error("warning: the downloaded sources could not be removed from git/ in the elisapkg home\n") if not removed
+
+    private:
+        const home_folder: cstr = "git"
+
+        struct Request:
+            address: mutable cstr
+            selection: mutable GitRequest::Selection
+            valid: mutable bool
+
+        # `--git` and the options that choose its commit. Each takes a value.
+        def belongs_here(argument: cstr) -> bool:
+            Platform::c_string_equal(argument, "--git") or GitRequest::selects(argument)
+
+        def read_request(argument_count: i64, slots: cstr&&) -> Request can[Unsafe.PointerCast]:
+            read: Request = while index < argument_count |index: i64 = 2, request: mutable Request = Request{address: "", selection: GitRequest::Selection{flag: "", name: ""}, valid: true}| -> request:
+                index <- |request|
+                    argument: cstr = slots[index].cast[cstr]
+                    value: cstr = slots[index + 1].cast[cstr] if index + 1 < argument_count else ""
+                    if Platform::c_string_equal(argument, "--git"):
+                        request.valid <- request.valid and Platform::c_string_length(request.address) == 0.usize() and Platform::c_string_length(value) > 0.usize()
+                        request.address <- value
+                        index + 2
+                    elif GitRequest::selects(argument):
+                        request.valid <- request.valid and Platform::c_string_length(request.selection.flag) == 0.usize() and Platform::c_string_length(value) > 0.usize()
+                        request.selection <- GitRequest::Selection{flag: argument, name: value}
+                        index + 2
+                    else:
+                        request.valid <- request.valid and (argument[0].u8() == 45 or option_takes_value(slots[index - 1].cast[cstr])) and not names_project(argument)
+                        index + 1
+            Request{address: read.address, selection: read.selection, valid: read.valid and Platform::c_string_length(read.address) > 0.usize()}
+
+        # The other options of `install` that take a value.
+        def option_takes_value(option: cstr) -> bool:
+            Platform::c_string_equal(option, "--bin") or Platform::c_string_equal(option, "--root") or Platform::c_string_equal(option, "--profile") or Platform::c_string_equal(option, "--color")
+
+        # Whether `option` says which project to install from in another way.
+        def names_project(option: cstr) -> bool:
+            Platform::c_string_equal(option, "--local") or Platform::c_string_equal(option, "--manifest-path") or Platform::c_string_equal(option, "--package") or Platform::c_string_equal(option, "--workspace") or Platform::c_string_equal(option, "--list")
+
+        # Make the home's `git/` folder the current one, and keep other
+        # installs out of it until this process ends.
+        def enter_folder() -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global.Read:
+                folder: darray[u8] = UserData::prepare(home_folder)
+                if folder.count == 0.usize() or not entered(folder):
+                    unusable_home()
+                elif Platform::acquire_project_transaction_lock("./install.lock") < 0:
+                    CliOutput::write_error("error: another `elisapkg install --git` is running; try again when it is done\n")
+                    CliStatus::operation_failed
+                else:
+                    CliStatus::success
+
+        def unusable_home() -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global.Read:
+                _ =
+                    home: darray[u8] = UserData::directory(home_folder)
+                    refused: darray[u8] = SharedFolder::untrusted(home)
+                    if home.count == 0.usize():
+                        CliOutput::write_error("error: there is no elisapkg home to download to; ELISAPKG_HOME, or else HOME, has to be a full path\n")
+                    else:
+                        CliOutput::write_error("error: elisapkg keeps what it installs from only where no other user can replace it, but\n  " if refused.count > 0.usize() else "error: cannot create or open the folder\n  ")
+                        CliOutput::write_bytes(2, ProjectFiles::system_form(home if refused.count == 0.usize() else refused))
+                        CliOutput::write_error("\n  belongs to another user or can be changed by one; set ELISAPKG_HOME to another folder\n" if refused.count > 0.usize() else "\n")
+                CliStatus::operation_failed
+
+        def entered(folder: darray[u8]&) -> bool can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            path: darray[u8] = ProjectFiles::with_null_terminator(folder)
+            Platform::change_directory((&path[0]).cast[cstr] can Unsafe.PointerCast) == 0
+
+        def unpack(request: Request&, project: mutable darray[u8]&) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global.Read:
+                location: mutable darray[u8] = []
+                full_path: darray[u8] = |location|
+                    commit: mutable darray[u8] = []
+                    if CliStatus::failure(GitRequest::obtain(request.address, request.selection, &location, &commit)) is failed:
+                        return failed
+                    ProjectFiles::path_join_bytes(UserData::directory(home_folder), GitSource::checkout(commit))
+                usable: bool =
+                    name: mutable darray[u8] = []
+                    version: mutable darray[u8] = []
+                    ProjectManifest::load_at(full_path, &name, &version)
+                if usable:
+                    ByteText::append(project, ProjectFiles::with_null_terminator(full_path))
+                    CliStatus::success
+                else:
+                    GitRequest::no_package(location, full_path)
