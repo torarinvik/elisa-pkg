@@ -825,7 +825,8 @@ directly on `C:`. The same rule there would refuse nearly every project outside
 the home folder, and the cure would be to change the access to a whole drive.
 
 - **Project folders must belong to the user or the system.** Git applies the same
-  test before it trusts a repository.
+  test before it trusts a repository. The same goes for the files elisapkg
+  replaces in them, such as `elisapkg.json`.
 - **A project found in a folder above must be the user's own.** Another account
   can add an `elisapkg.json` to `D:\`, so the file's owner is checked as well
   before elisapkg uses a project nobody named.
