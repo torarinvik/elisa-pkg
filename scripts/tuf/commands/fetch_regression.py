@@ -86,6 +86,8 @@ def check_questions(client: Fetching) -> None:
     client.run("info about a package without releases", 0, "latest: none", "info", "empty")
     client.run("info about no package", 3, "no package named `missing`", "info", "missing")
     client.run("search", 0, 'alpha = "1.10.0"\nbeta = "1.0.0"\n', "search", "a")
+    client.run("search for part of a name", 0, '"packages":[{"name":"beta","latest":"1.0.0"}]', "search", "ET", "--json")
+    client.run("search without a match", 0, "no packages match\n", "search", "zz")
     client.run("add", 0, "requirement ^1.0.0", "add", "beta")
     client.run("remove", 0, "removed dependency beta", "remove", "beta")
     client.run("add a package without releases", 3, "`empty` has no stable release", "add", "empty")
