@@ -1,7 +1,8 @@
 # Installing elisapkg
 
 elisapkg runs on Apple Silicon macOS, Linux x86-64 and arm64, and Windows
-x86-64 and arm64. Each platform needs an Elisa compiler (a Stage1 executable
+x86-64 and arm64. Every change is tested on macOS and on x86-64 Linux and
+Windows; the arm64 versions of those two are not. Each platform needs an Elisa compiler (a Stage1 executable
 and its runtime object) and the tools the compiler links with:
 
 | Platform | Shell | Needs | Build sandbox |
@@ -93,13 +94,14 @@ for each step and its options.
 ## Windows
 
 elisapkg is a native Windows program. Install
-[MSYS2](https://www.msys2.org/) and open the **MSYS2 CLANGARM64** shell on
-arm64 or **MSYS2 CLANG64** on x86-64. Run every command in that shell. Install
-the toolchain, using the `mingw-w64-clang-x86_64-` prefix under CLANG64:
+[MSYS2](https://www.msys2.org/) and open the **MSYS2 CLANG64** shell, or **MSYS2
+CLANGARM64** on arm64. Keep MSYS2 in its default folder, `C:\msys64`. Run every
+command in that shell. Install the toolchain, using the
+`mingw-w64-clang-aarch64-` prefix on arm64:
 
 ```sh
-pacman -S --needed git make python mingw-w64-clang-aarch64-clang \
-  mingw-w64-clang-aarch64-lld mingw-w64-clang-aarch64-llvm mingw-w64-clang-aarch64-z3
+pacman -S --needed git make python mingw-w64-clang-x86_64-clang \
+  mingw-w64-clang-x86_64-lld mingw-w64-clang-x86_64-llvm mingw-w64-clang-x86_64-z3
 ```
 
 The bundle installer and `bootstrap` do not support Windows. Get a Windows
@@ -122,7 +124,7 @@ export ELISAPKG="$(pwd)/build/elisapkg.exe"
 On Windows the build writes `build/elisapkg.exe`, and `toolchain link` needs
 only `bin/elisac-stage1.exe` and the runtime object. To run elisapkg from
 `cmd.exe` or PowerShell instead, put the toolchain's `bin` directory, such as
-`C:\msys64\clangarm64\bin`, on `PATH` first, since builds link with its
+`C:\msys64\clang64\bin`, on `PATH` first, since builds link with its
 clang.
 
 Two features need software outside MSYS2:
