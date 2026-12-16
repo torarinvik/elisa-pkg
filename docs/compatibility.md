@@ -91,7 +91,7 @@ them:
 - **Paths.** elisapkg passes paths with `/`. An absolute path is either
   rooted at a drive (`C:/...`) or in the form `realpath` returns, `/C:/...`.
   Environment variables holding one drive path read in that rooted form, and
-  `HOME` falls back to `USERPROFILE`.
+  the home folder is `USERPROFILE`, with `HOME` used only when that is not set.
 - **Descriptor-relative opens.** Descriptors are C runtime descriptors over
   Win32 handles. `openat` and the other `*at` calls open names relative to
   the directory's handle with `NtCreateFile`, so a renamed or replaced parent
