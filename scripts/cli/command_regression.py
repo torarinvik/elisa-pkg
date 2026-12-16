@@ -478,6 +478,10 @@ with tempfile.TemporaryDirectory(prefix='cli-review-', dir=ROOT / 'build') as di
     from_nested = subprocess.run([BIN, 'run'], cwd=nested, capture_output=True, text=True,
                                  timeout=300, check=False)
     assert from_nested.returncode == 10, from_nested
+    # The same holds when the project is named instead of found.
+    named = subprocess.run([BIN, 'run', '--manifest-path', '../..'], cwd=nested, capture_output=True, text=True,
+                           timeout=300, check=False)
+    assert named.returncode == 10, named
     assert (work / 'hello-world/.elisapkg/build/hello-world').exists()
     # A manifest in a directory that others can write to is never picked up.
     shared = work / 'shared'
@@ -537,7 +541,7 @@ with tempfile.TemporaryDirectory(prefix='cli-review-', dir=ROOT / 'build') as di
     (workspace / 'notes').mkdir()
     for folder in (workspace, workspace / 'notes'):
         unspecified = subprocess.run([BIN, 'check-manifest'], cwd=folder, capture_output=True, text=True, timeout=120, check=False)
-        assert unspecified.returncode == 2 and 'there is a workspace here; add --workspace' in unspecified.stderr, (folder, unspecified)
+        assert unspecified.returncode == 2 and 'there is a workspace here; add `-p NAME`' in unspecified.stderr, (folder, unspecified)
     run([BIN, 'resolve', '--workspace'], cwd=workspace, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     assert (workspace / 'app/elisapkg.lock').exists() and (workspace / 'util/elisapkg.lock').exists()
     for arguments in (['update', '--workspace'], ['update', '--dry-run', '--color', 'never', '--workspace']):

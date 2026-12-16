@@ -503,9 +503,15 @@ unrelated project further up is never used by mistake.
 Commands that name one package (`run`,
 `install`, `uninstall`, `publish`) and the dependency edits (`add`, `remove`,
 `update`) do not accept it, and it cannot be combined with `--manifest-path`.
+`--package NAME`, or `-p NAME`, runs a command on the one member whose manifest
+has that name, from anywhere in the workspace, as if its directory were given
+with `--manifest-path`. `update` does not accept it: in Cargo, `update -p` names a
+dependency. `new` and `init` list a new package in the nearest workspace above it,
+as Cargo does, and change nothing else in the file.
 A shared lock and workspace-wide resolution remain possible later; they would
-need a lock format that records several roots. Fixture:
-`scripts/cli/command_regression.py`.
+need a lock format that records several roots. Fixtures:
+`scripts/cli/command_regression.py` and
+`scripts/cli/workspace_members_regression.py`.
 
 ## D-019: dev-dependencies
 

@@ -146,7 +146,7 @@ def check_help(work, home):
     # Options known from Cargo say what to do instead; a misspelled one is
     # still corrected.
     for option, advice in (('-j4', 'parallel jobs'), ('--jobs', 'parallel jobs'), ('--features=x', 'no optional features'),
-                           ('--target', 'only for the computer it runs on'), ('--all', '--all-targets'), ('-p', '--manifest-path PATH')):
+                           ('--target', 'only for the computer it runs on'), ('--all', '--all-targets')):
         result = elisapkg(['build', option], work / 'app', home)
         assert result.returncode == 2 and f'unexpected argument `{option}`' in result.stderr, result
         assert advice in result.stderr and 'did you mean' not in result.stderr, result

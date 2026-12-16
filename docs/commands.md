@@ -48,7 +48,9 @@ Run project commands from anywhere inside a project. elisapkg looks for
 `elisapkg.json` in the current directory, then in each parent, and stops at a
 workspace or at a directory that other users can write to.
 `--manifest-path PATH` selects another project by its directory or its
-`elisapkg.json`.
+`elisapkg.json`. In a [workspace](getting-started.md#work-on-several-packages-at-once),
+`-p NAME` selects one package by its name, and `--workspace` runs a command in
+all of them.
 
 ## Messages and output
 

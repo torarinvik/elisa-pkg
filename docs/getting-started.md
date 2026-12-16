@@ -94,6 +94,14 @@ A workspace groups packages that are developed together. Put an `elisapkg-worksp
 {"schema-version": 1, "members": ["app", "util"]}
 ```
 
+`elisapkg new` and `elisapkg init` inside a workspace add the new package to that list.
+
+To work on one package from anywhere in the workspace, name it with `-p`:
+
+```sh
+elisapkg run -p app
+```
+
 Add `--workspace` to a project command to run it in every member, in the listed order. It works from that directory and from anywhere inside it:
 
 ```sh
@@ -102,7 +110,7 @@ elisapkg build --workspace
 elisapkg test --workspace
 ```
 
-Each member is an ordinary package with its own `elisapkg.json` and `elisapkg.lock`. A note on standard error names each member before its output. The command stops at the first member that fails and exits with that member's status. `run`, `install`, `uninstall` and `publish` name one package, so they don't accept `--workspace`; `add` and `remove` edit one manifest, so run those in the member's directory, and `update` accepts `--workspace` only without package names.
+Each member is an ordinary package with its own `elisapkg.json` and `elisapkg.lock`. A note on standard error names each member before its output. The command stops at the first member that fails and exits with that member's status. `run`, `install`, `uninstall` and `publish` name one package, so they don't accept `--workspace`; `add` and `remove` edit one manifest, so choose it with `-p`, and `update` accepts `--workspace` only without package names.
 
 The [command reference](commands.md) describes every command, and
 [the manifest reference](manifest.md) every field of `elisapkg.json`.

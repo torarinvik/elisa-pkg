@@ -40,8 +40,8 @@ elisapkg does not do yet.
 | Shell completions | `rustup completions` | `pip completion` | `elisapkg completions bash\|zsh\|fish` |
 
 Shared options work as in Cargo: `--manifest-path`, `--locked`, `--offline`,
-`--frozen`, `--quiet`, `--verbose`, `--color` and `--workspace`. The short
-forms `-q`, `-v` and `-r` (for `--release`) work too, as do `b`, `c`, `r` and
+`--frozen`, `--quiet`, `--verbose`, `--color`, `--workspace` and `--package` (`-p`),
+except that `update` takes no `-p`. The short forms `-q`, `-v` and `-r` (for `--release`) work too, as do `b`, `c`, `r` and
 `t` for `build`, `check`, `run` and `test`. An option's value may follow a space
 or an equals sign: `--bin app` or `--bin=app`. `--quiet`,
 `--verbose` and `--color` may come before the command, as in
@@ -69,7 +69,7 @@ directory inside a project.
   standard library comes in with `include "std:elisacore_runtime.elisa"`,
   which provides `print`.
 - **Workspaces.** `elisapkg-workspace.json` lists member packages; `--workspace`
-  runs a command in each.
+  runs a command in each, and `-p NAME` in one. `new` and `init` add to the list.
 - **Version requirements.** SemVer ranges: `^1.2.0` allows compatible
   updates, `~1.2.0` allows patch updates, and comparators such as
   `>=1.0.0, <2.0.0` give explicit bounds. Unlike Cargo, a bare `1.2.0` means
