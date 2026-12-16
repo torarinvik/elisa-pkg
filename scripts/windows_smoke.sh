@@ -17,7 +17,9 @@ BIN="$ROOT/build/elisapkg.exe"
   echo "error: set ELISAPKG_COMPILER and ELISA_RUNTIME_OBJ" >&2; exit 2; }
 
 WORK="$(mktemp -d "$ROOT/build/windows-smoke.XXXXXX")"
-trap 'rm -rf -- "$WORK"' EXIT
+HOME_WORK=""
+SYSTEM_WORK=""
+trap 'rm -rf -- "$WORK" ${HOME_WORK:+"$HOME_WORK"} ${SYSTEM_WORK:+"$SYSTEM_WORK"}' EXIT
 cd "$WORK"
 
 # Run a check and report it. A failure does not stop the script, so that one run
@@ -72,18 +74,29 @@ check "verify the cache" "$BIN" cache verify
 check "collect the cache" says "the cache holds nothing unused" "$BIN" cache gc
 check "clean" says "removed the build outputs" "$BIN" clean
 
-# Installing, below a folder that does not exist yet.
-check "install" says "installed app to" "$BIN" install --local --root ../tools
-check "run the installed program" ../tools/bin/app.exe
-check "install again" says "replaced app" "$BIN" install --local --root ../tools
-check "list installed programs" says "app 0.1.0" "$BIN" install --list --root ../tools
-check "uninstall" says "uninstalled app" "$BIN" uninstall app --root ../tools
-check "nothing is left" test ! -e ../tools/bin/app.exe
+# Run a command that must fail and print TEXT.
+refused() {
+  local text="$1" output; shift
+  if output="$("$@" 2>&1)"; then echo "$output"; return 1; fi
+  echo "$output"
+  [[ "$output" == *"$text"* ]]
+}
+
+# Installing, below a folder that does not exist yet. It is in the home folder,
+# because a drive may belong to another account, where nothing is installed.
+HOME_WORK="$(mktemp -d "$(cygpath -u "$USERPROFILE")/elisapkg-smoke.XXXXXX")"
+TOOLS="$HOME_WORK/tools"
+check "install" says "installed app to" "$BIN" install --local --root "$TOOLS"
+check "run the installed program" "$TOOLS/bin/app.exe"
+check "install again" says "replaced app" "$BIN" install --local --root "$TOOLS"
+check "list installed programs" says "app 0.1.0" "$BIN" install --list --root "$TOOLS"
+check "uninstall" says "uninstalled app" "$BIN" uninstall app --root "$TOOLS"
+check "nothing is left" test ! -e "$TOOLS/bin/app.exe"
 
 # The same with a path as Windows writes it, such as C:\tools.
-DRIVE_ROOT="$(cygpath -w "$PWD/../drive-tools")"
-check "install below a drive path" "$BIN" install --local --root "$DRIVE_ROOT"
-check "run the program from there" ../drive-tools/bin/app.exe
+DRIVE_ROOT="$(cygpath -w "$HOME_WORK")\\drive-tools"
+check "install below a drive path" says "$DRIVE_ROOT\\bin\\app.exe" "$BIN" install --local --root "$DRIVE_ROOT"
+check "run the program from there" "$HOME_WORK/drive-tools/bin/app.exe"
 check "uninstall from there" "$BIN" uninstall app --root "$DRIVE_ROOT"
 cd ..
 
@@ -95,6 +108,16 @@ cd app
 check "add it as a dependency" "$BIN" add --path '..\nested\shapes'
 check "the manifest has a portable path" grep -F '../nested/shapes' elisapkg.json
 cd ..
+
+# A new folder on the system drive, which every account can change. The project is
+# refused with a command that, pasted into PowerShell, makes it usable.
+SYSTEM_WORK="$(mktemp -d /c/elisapkg-smoke.XXXXXX)"
+(cd "$SYSTEM_WORK" && mkdir project && cd project && "$BIN" init --name project) > /dev/null 2>&1 || true
+cd "$SYSTEM_WORK/project"
+check "refuse a folder others can change" refused "icacls" "$BIN" build
+MSYS2_ARG_CONV_EXCL="*" check "run the suggested command" /c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe -NoProfile -Command "$(grep -F 'icacls' "$WORK/out.txt")"
+check "build there afterwards" "$BIN" build
+cd "$WORK"
 
 # A workspace, and one package of it by name.
 mkdir group

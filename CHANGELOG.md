@@ -112,8 +112,10 @@ change behaviour.
 
 ### Fixed
 
-- On Windows, projects outside your home folder, such as in `C:\projects`, can be
-  built.
+- On Windows, projects on another drive can be built. For a folder that other
+  accounts can change, as new folders directly on `C:` are, the error gives the
+  command that fixes it.
+- On Windows, messages and `metadata` show paths such as `C:\tools`, not `/C:/tools`.
 - On Windows, installed programs are named `NAME.exe`, so Windows can run them,
   and `install --root` accepts paths such as `C:\tools`.
 - On Windows, `new`, `init`, `add --path` and `--manifest-path` accept paths with
