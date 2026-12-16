@@ -48,6 +48,13 @@ def check_new_members(workspace: Path) -> None:
         refused = elisapkg(workspace, 'new', name)
         assert f'note: `{name}` could not be added to the workspace' in refused.stderr and (workspace / name / 'elisapkg.json').exists(), refused
         assert (workspace / FILE).read_text() == content
+    # In a folder that other users can change, the message names the folder.
+    workspace.chmod(0o777)
+    for command in ('new', 'init'):
+        refused = elisapkg(workspace, command, 'exposed', status=2).stderr
+        assert 'other users can change the folder\n' in refused and 'already exists' not in refused, refused
+        assert f"chmod go-w '{os.path.realpath(workspace)}'" in refused and not (workspace / 'exposed').exists(), refused
+    workspace.chmod(0o755)
     assert 'workspace' not in elisapkg(workspace.parent, 'new', 'alone').stdout
 
 

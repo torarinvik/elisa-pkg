@@ -1,9 +1,9 @@
 # Installing elisapkg
 
 elisapkg runs on Apple Silicon macOS, Linux x86-64 and arm64, and Windows
-x86-64 and arm64. Every change is tested on macOS and on x86-64 Linux and
-Windows; the arm64 versions of those two are not. Each platform needs an Elisa compiler (a Stage1 executable
-and its runtime object) and the tools the compiler links with:
+x86-64 and arm64. Every change is tested on all of these except arm64 Linux.
+Each platform needs an Elisa compiler (a Stage1 executable and its runtime
+object) and the tools the compiler links with:
 
 | Platform | Shell | Needs | Build sandbox |
 | --- | --- | --- | --- |

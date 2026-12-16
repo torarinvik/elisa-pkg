@@ -26,7 +26,7 @@ Hello, world!
 
 Projects, local dependencies, workspaces, tests and installing local programs
 work on macOS (Apple Silicon), Linux and Windows (x86-64 and arm64). Every change
-is tested on macOS, and on Linux and Windows for x86-64 only.
+is tested on all of these except arm64 Linux.
 
 **There is no public registry yet.** You can
 [use a copy of a signed registry](docs/using-a-signed-registry.md) in a folder,

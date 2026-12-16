@@ -117,6 +117,11 @@ change behaviour.
 
 - When the project's lock file cannot be opened, the error says so instead of
   blaming another elisapkg command.
+- When `new` or `init` refuses a folder that other users can change, the message
+  names the folder and how to fix it; `new` used to say that the destination
+  already exists. The note about a workspace that cannot list the package does so too.
+- On Windows, builds use the clang for the processor elisapkg was built for, when
+  MSYS2 has several.
 - On Windows, the elisapkg home is in your user folder in every shell. In an MSYS2
   shell it was in `C:\msys64`, where elisapkg refuses to keep anything because
   every account can change it.

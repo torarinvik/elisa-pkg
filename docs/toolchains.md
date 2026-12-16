@@ -107,6 +107,11 @@ python3 scripts/install-toolchain.py pack "$HOME/.elisac/stage1" build/elisapkg 
 arm64 host and installs it like `install` does. It needs only Python 3,
 git, and the tools that `--provision` can install.
 
+On some arm64 servers it stops with `Cannot implicitly convert a scalable size
+to a fixed-width size`. The current compiler cannot be built on processors with
+scalable vectors (SVE). Pack a bundle on an arm64 machine without them, such as
+a Raspberry Pi or a Linux virtual machine on a Mac, and install that one.
+
 ```sh
 python3 scripts/install-toolchain.py bootstrap --provision --compiler-revision "$ELISA_COMPILER_REVISION"
 export PATH="$HOME/.elisapkg/bin:$PATH"
