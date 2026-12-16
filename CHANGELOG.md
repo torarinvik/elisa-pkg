@@ -120,6 +120,9 @@ change behaviour.
   `\`, such as `..\library`.
 - When other users can change a project's folder, or one above it, the error names
   the folder and how to fix it. It used to say that the entry file was missing.
+- `install` names the folder it does not trust, instead of only stating the rule.
+- On Windows, a program or compiler that crashes or lacks a DLL is reported as
+  such, instead of as stopped by signal 9.
 - `clean` works in a read-only project that was never built.
 - `--manifest-path` and `install --path` accept a path with `..` or a symbolic
   link in it, such as `../app`.
