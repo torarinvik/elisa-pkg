@@ -82,6 +82,8 @@ elisapkg builds and runs natively on Windows x86-64 and arm64 from an MSYS2
 shell with clang (the CLANGARM64 or CLANG64 environment). Build it with
 `scripts/build.sh`, which writes `build/elisapkg.exe`, from a Stage1 compiler
 built for Windows (see the compiler's `docs/development/windows.md`).
+MSYS2 must be in its default folder, `C:\msys64`: builds run with a fixed search
+path, and the compiler finds its DLLs there.
 
 The Windows platform layer keeps POSIX semantics where elisapkg depends on
 them:
