@@ -26,7 +26,8 @@ with tempfile.TemporaryDirectory(prefix='cli-review-', dir=ROOT / 'build') as di
     resolved_json = subprocess.run([BIN, 'resolve', '--json'], cwd=project, capture_output=True, text=True, timeout=120, check=True)
     assert json.loads(resolved_json.stdout) == {'schema-version': 1, 'resolved': True, 'package': {'name': 'app', 'version': '0.1.0'}}
     tree_json = subprocess.run([BIN, 'tree', '--json'], cwd=project, capture_output=True, text=True, timeout=120, check=True)
-    assert json.loads(tree_json.stdout) == {'schema-version': 1, 'packages': [{'name': 'app', 'version': '0.1.0'}]}
+    assert json.loads(tree_json.stdout) == {'schema-version': 1, 'packages': [
+        {'name': 'app', 'version': '0.1.0', 'source': None, 'dependencies': [], 'dev-dependencies': []}]}
     run([BIN, 'fetch', '--offline'], cwd=project, stdout=subprocess.DEVNULL)
     lockfile = project / 'elisapkg.lock'
     local_lock = lockfile.read_bytes()
@@ -520,6 +521,12 @@ with tempfile.TemporaryDirectory(prefix='cli-review-', dir=ROOT / 'build') as di
                            '|   `-- c 0.1.0 (path ../c)\n'
                            '`-- b 0.1.0 (path ../b)\n'
                            '    `-- a 0.1.0 (path ../a) (*)\n'), tree.stdout
+    # `tree --json` gives scripts the same edges, and where each package is.
+    packages = {package['name']: package for package in json.loads(subprocess.run(
+        [BIN, 'tree', '--json'], cwd=graph / 'app', capture_output=True, text=True, timeout=120, check=True).stdout)['packages']}
+    assert {name: package['dependencies'] for name, package in packages.items()} == {
+        'app': ['a', 'b'], 'a': ['c'], 'b': ['a'], 'c': []}, packages
+    assert packages['app']['source'] is None and packages['c']['source'] == {'type': 'path', 'path': '../c'}, packages
 
     # `--workspace` runs a command in each member of elisapkg-workspace.json.
     workspace = work / 'workspace'
@@ -537,11 +544,15 @@ with tempfile.TemporaryDirectory(prefix='cli-review-', dir=ROOT / 'build') as di
                             capture_output=True, text=True, timeout=120, check=True)
     assert (nested.stdout, nested.stderr) == (checked.stdout, checked.stderr), nested
     # Without it, the search for a project ends at the workspace, not at the
-    # project of this test's own repository, which lies further up.
+    # project of this test's own repository, which lies further up. There, a
+    # command covers every member unless it needs one package.
     (workspace / 'notes').mkdir()
     for folder in (workspace, workspace / 'notes'):
-        unspecified = subprocess.run([BIN, 'check-manifest'], cwd=folder, capture_output=True, text=True, timeout=120, check=False)
-        assert unspecified.returncode == 2 and 'there is a workspace here; add `-p NAME`' in unspecified.stderr, (folder, unspecified)
+        implied = subprocess.run([BIN, 'check-manifest', '--color', 'never'], cwd=folder, capture_output=True, text=True, timeout=120, check=True)
+        assert (implied.stdout, implied.stderr) == (checked.stdout, checked.stderr), (folder, implied)
+        for arguments in (['run'], ['build', '--bin', 'app'], ['tree', '--json'], ['add', 'x'], ['metadata']):
+            unspecified = subprocess.run([BIN, *arguments], cwd=folder, capture_output=True, text=True, timeout=120, check=False)
+            assert unspecified.returncode == 2 and 'this is a workspace, not a package' in unspecified.stderr, (folder, unspecified)
     run([BIN, 'resolve', '--workspace'], cwd=workspace, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     assert (workspace / 'app/elisapkg.lock').exists() and (workspace / 'util/elisapkg.lock').exists()
     for arguments in (['update', '--workspace'], ['update', '--dry-run', '--color', 'never', '--workspace']):

@@ -100,13 +100,14 @@ To work on one package from anywhere in the workspace, name it with `-p`:
 elisapkg run -p app
 ```
 
-Add `--workspace` to a project command to run it in every member, in the listed order. It works from that directory and from anywhere inside it:
+In the workspace's own directory, commands such as `build`, `check`, `test` and `clean` run in every member, in the listed order:
 
 ```sh
-elisapkg check-manifest --workspace
-elisapkg build --workspace
-elisapkg test --workspace
+elisapkg build
+elisapkg test
 ```
+
+Inside a member, the same commands work on that member. Add `--workspace` there to run them in every member.
 
 Each member is an ordinary package with its own `elisapkg.json` and `elisapkg.lock`. A note on standard error names each member before its output. The command stops at the first member that fails and exits with that member's status. `run`, `install`, `uninstall` and `publish` name one package, so they don't accept `--workspace`; `add` and `remove` edit one manifest, so choose it with `-p`, and `update` accepts `--workspace` only without package names.
 

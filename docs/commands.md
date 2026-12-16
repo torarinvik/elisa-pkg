@@ -12,7 +12,7 @@ options of one. This page groups the commands by what you want to do.
 | Use a library only in tests | `add --path ../my-probe --dev` | Adds it to `dev-dependencies`, locks it with the other dependencies, compiles it into `test` targets, and leaves it out of `bin` and `lib` builds. Those who use your package never need them. |
 | Remove a dependency | `remove my-lib` | Removes it from `dependencies` or `dev-dependencies` and resolves the lockfile again. |
 | Update the lockfile | `update`, or `update json-lite` for one package | Resolves every locked dependency again, or only the named one and what it needs, then lists each package it updated, added or removed. `update --dry-run` only shows what would change. |
-| Review dependency selections | `tree` or `why my-lib` | Updates `elisapkg.lock` if needed, as `build` does, then draws the locked packages as a tree, each under the packages that declare it, with its source; or prints the chain of dependencies that brings a package in, such as `app -> http -> url`. Registry packages are nested once `fetch` has cached their metadata; until then they are listed under the root as `indirect`. Dev-dependencies are marked `dev`. |
+| Review dependency selections | `tree` or `why my-lib` | Updates `elisapkg.lock` if needed, as `build` does, then draws the locked packages as a tree, each under the packages that declare it, with its source; or prints the chain of dependencies that brings a package in, such as `app -> http -> url`. Registry packages are nested once `fetch` has cached their metadata; until then they are listed under the root as `indirect`. Dev-dependencies are marked `dev`. `tree --json` gives each package's version, its source, and the names of its dependencies, or `null` while a registry package's metadata is not cached. |
 | Find a registry package | `search json` | Lists the registry packages whose names contain `json`, each with its newest stable release, as `name = "1.2.0"`. A name is listed only when its signed index verifies; a note counts the ones left out. It needs no project. |
 | See a package's releases | `info json-lite` | Lists the versions in its signed index, newest first, and marks yanked releases and prereleases. It needs no project. |
 | Find newer releases | `outdated` | Lists locked registry packages whose signed index has a newer stable release that is not yanked. It changes nothing. `update NAME` moves to the newest release your version requirement allows; for a newer one, change the requirement in `elisapkg.json` first. |
@@ -51,7 +51,8 @@ workspace or at a directory that other users can write to.
 `--manifest-path PATH` selects another project by its directory or its
 `elisapkg.json`. In a [workspace](getting-started.md#work-on-several-packages-at-once),
 `-p NAME` selects one package by its name, and `--workspace` runs a command in
-all of them.
+all of them. In the workspace's own directory, `build`, `test` and the other
+commands that fit every package do so without `--workspace`.
 
 ## Messages and output
 

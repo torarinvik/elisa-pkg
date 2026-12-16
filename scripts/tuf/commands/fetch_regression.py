@@ -82,6 +82,7 @@ def check_questions(client: Fetching) -> None:
     """The commands that only answer questions read the signed registry too."""
     client.publish({"alpha": {"1.0.0": needs("beta", "^1.0.0", "primary"), "1.10.0": {}, "1.1.0": {"status": "yanked"}}, "beta": {"1.0.0": {}}, "empty": {}})
     client.away("tree", 0, "`-- alpha 1.0.0 (registry)\n    `-- beta 1.0.0 (registry)\n", "tree")
+    client.away("tree as JSON", 0, '{"name":"alpha","version":"1.0.0","source":{"type":"registry"},"dependencies":["beta"]}', "tree", "--json")
     client.away("why", 0, "demo -> alpha -> beta\n", "why", "beta")
     client.run("outdated", 0, "alpha 1.0.0 -> 1.10.0\n", "outdated")
     client.run("info", 0, "latest: 1.10.0\nversions:\n  1.10.0\n  1.1.0 (yanked)\n  1.0.0\n", "info", "alpha")

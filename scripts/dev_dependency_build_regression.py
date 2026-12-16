@@ -116,6 +116,11 @@ def check_lock(root: Path) -> None:
     require(tree, 0, "draw a tree with dev-dependencies")
     if "helper 1.0.0 (path deps/helper)\n" not in tree.stdout or "probe 1.0.0 (path deps/probe, dev)\n" not in tree.stdout:
         raise SystemExit(f"tree does not mark the dev-dependency:\n{tree.stdout}")
+    listed = cli(root, "tree", "--json")
+    require(listed, 0, "list a tree with dev-dependencies as JSON")
+    package = json.loads(listed.stdout)["packages"][0]
+    if package["dependencies"] != ["helper"] or package["dev-dependencies"] != ["probe"]:
+        raise SystemExit(f"tree --json does not tell the dev-dependency apart:\n{listed.stdout}")
     why = cli(root, "why", "probe")
     require(why, 0, "explain a dev-dependency")
     if why.stdout != "dev-app -> probe (dev)\n":
