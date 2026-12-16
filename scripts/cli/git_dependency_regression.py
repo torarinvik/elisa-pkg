@@ -12,6 +12,8 @@ ROOT = Path(__file__).resolve().parents[2]
 BIN = os.environ.get('ELISAPKG_BIN', str(ROOT / 'build' / 'elisapkg'))
 WINDOWS = os.name == 'nt' or sys.platform in ('msys', 'cygwin')
 IDENTITY = {f'GIT_{role}_{field}': value for role in ('AUTHOR', 'COMMITTER') for field, value in (('NAME', 'Test'), ('EMAIL', 'test@example.invalid'))}
+# Some Windows programs expand braces as a shell does.
+BRANCH = 'next-{1}'
 PROGRAM = b'def main() -> i64:\n    Util::add(2, 3) - 5\n'
 
 
@@ -72,7 +74,7 @@ def hostile_library(trial, base):
     first = trial.commit(util)
     trial.git(util, 'tag', '--annotate', '--message', 'v1', 'v1')
     (util / 'README.md').write_text('newer\n')
-    trial.git(util, 'checkout', '--quiet', '-b', 'next')
+    trial.git(util, 'checkout', '--quiet', '-b', BRANCH)
     second = trial.commit(util)
     trial.git(util, 'checkout', '--quiet', 'main')
     return util, first, second, marker
@@ -101,7 +103,7 @@ def check_adding(trial, app, util, first, marker):
 
 
 def check_moving(trial, app, util, first, second):
-    assert f'moved util to commit {second}' in trial.run(app, 'add', '--git', util.as_uri(), '--branch', 'next').stdout
+    assert f'moved util to commit {second}' in trial.run(app, 'add', '--git', util.as_uri(), '--branch', BRANCH).stdout
     assert json.loads((app / 'elisapkg.json').read_text())['dependencies']['util']['rev'] == second
     assert first in trial.run(app, 'cache', 'gc', '--dry-run').stdout and checkout(app, first).exists()
     abandoned = app / '.elisapkg' / 'git' / '.staging-aaaaaa' / 'folder'
