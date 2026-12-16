@@ -190,14 +190,24 @@ def check_refusals(trial, app, util, base):
     manifest.write_text(good)
 
 
-def check_installing(trial, app, base):
+def private_folder():
+    """Where only this user can change files, as installing asks for. On
+    Windows, a folder on another drive is open to other accounts."""
+    if not WINDOWS:
+        return ROOT / 'build'
+    if os.name == 'nt':
+        return Path.home()
+    return Path(subprocess.run(['cygpath', '-u', os.environ['USERPROFILE']], capture_output=True, text=True, check=True).stdout.strip())
+
+
+def check_installing(trial, app, base, private):
     """`install --git` needs no project, and leaves only the program."""
     tool = trial.library('tool')
     (tool / 'elisapkg.json').write_text((app / 'elisapkg.json').read_text().replace('"app"', '"tool"'))
     (tool / 'src' / 'main.elisa').write_bytes(PROGRAM)
     trial.commit(tool)
     trial.git(tool, 'tag', 'v1')
-    home, prefix = trial.folder / 'home', trial.folder / 'prefix'
+    home, prefix = private / 'home', private / 'prefix'
     outside = trial.folder / 'elsewhere'
     outside.mkdir()
     home.mkdir(mode=0o700)
@@ -215,6 +225,10 @@ def check_installing(trial, app, base):
     for arguments in (('--git',), ('--git', tool.as_uri(), '--local'), ('--git', tool.as_uri(), 'tool'), ('--tag', 'v1'), ('--git', tool.as_uri(), '--path', '.')):
         assert 'give --git URL once' in install(*arguments, status=2).stderr, arguments
     install('--git', tool.as_uri(), '--tag', 'none', status=4)
+    if not WINDOWS:
+        home.chmod(0o777)
+        refused = install('--git', tool.as_uri(), status=7).stderr
+        assert 'where no other user can replace it' in refused and str(home) in refused, refused
 
 
 def main():
@@ -234,7 +248,8 @@ def main():
         check_changed_sources(trial, app, second)
         check_fresh_copy(trial, app, util)
         check_refusals(trial, app, util, base)
-        check_installing(trial, app, base)
+        with tempfile.TemporaryDirectory(prefix='elisapkg-git.', dir=private_folder()) as private:
+            check_installing(trial, app, base, Path(private).resolve())
         assert not marker.exists()
     print('Git dependency regressions passed')
 
