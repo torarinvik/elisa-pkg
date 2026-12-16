@@ -1,0 +1,72 @@
+# Edits of the workspace file that keep the rest of it as it is written.
+include "../../json.elisa"
+include "../../text/bytes.elisa"
+include "./workspace_file.elisa"
+
+module WorkspaceEdits:
+    public:
+        const enum Addition of u8:
+            Added
+            AlreadyListed
+            # The file, or the new member, is not valid.
+            Refused
+
+        struct Edit:
+            addition: Addition
+            # The whole new file, or nothing when there is nothing to write.
+            document: darray[u8]
+
+        # The workspace file `raw` with `member` listed last. An empty list,
+        # which no command accepts, may get its first member.
+        def with_member(raw: darray[u8]&, member: darray[u8]&) -> Edit can[Memory.Allocate, Abort.Panic]:
+            last: usize = last_position(raw)
+            if last >= raw.count:
+                unchanged(Addition.Refused)
+            elif raw[last] == 91:
+                checked_edit(raw, last, [], member)
+            else:
+                state: Addition = state_of(raw, member)
+                unchanged(state) if state != Addition.Added else checked_edit(raw, last, ByteText::with_bytes(ByteText::with_text([], ","), space_before_member(raw, last)), member)
+
+    private:
+        def unchanged(addition: Addition) -> Edit can[Memory.Allocate, Abort.Panic]:
+            Edit{addition: addition, document: []}
+
+        # Where the last member ends, or the opening bracket of an empty list;
+        # `raw.count` when there is no list.
+        def last_position(raw: darray[u8]&) -> usize can[Memory.Allocate, Abort.Panic]:
+            start: usize = Json::root_value_offset(raw, "members") if Json::valid_document(raw) else raw.count
+            return raw.count if start >= raw.count or raw[start] != 91
+            while is_space(raw[last]) |last: usize = Json::array_end(raw, start) - 1.usize()| -> last:
+                last <- last - 1.usize()
+
+        # `raw` with `separator` and `member` after the byte at `last`, when the
+        # result is a valid workspace file.
+        def checked_edit(raw: darray[u8]&, last: usize, separator: darray[u8], member: darray[u8]&) -> Edit can[Memory.Allocate, Abort.Panic]:
+            requires last < raw.count
+            document: darray[u8] =
+                text: darray[u8] = ByteText::with_bytes(ByteText::with_range([], raw, 0.usize(), last + 1.usize()), separator)
+                ByteText::with_range(ByteText::with_bytes(text.push(34), member).push(34), raw, last + 1.usize(), raw.count)
+            checked: mutable darray[u8] = []
+            Edit{addition: Addition.Added, document: document} if ProjectWorkspace::members_of(document, &checked) else unchanged(Addition.Refused)
+
+        # Whether `member` can be added to the valid list in `raw`.
+        def state_of(raw: darray[u8]&, member: darray[u8]&) -> Addition can[Memory.Allocate, Abort.Panic]:
+            members: mutable darray[u8] = []
+            return Addition.Refused if not ProjectWorkspace::members_of(raw, &members)
+            Addition.AlreadyListed if ProjectWorkspace::listed(members, member) else Addition.Added
+
+        def is_space(byte: u8) -> bool:
+            byte == 32 or (byte >= 9 and byte <= 13)
+
+        # What stands before the member that ends at `last`, so that the next
+        # one follows the same layout: one line each, or all on one line.
+        def space_before_member(raw: darray[u8]&, last: usize) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            space, start =
+                opening: usize = while raw[opening] != 34 |opening: usize = last - 1.usize()| -> opening:
+                    opening <- opening - 1.usize()
+                start: usize = while is_space(raw[start - 1.usize()]) |start: usize = opening| -> start:
+                    start <- start - 1.usize()
+                (ByteText::with_range([], raw, start, opening), start)
+            # The first of several on one line has nothing before it.
+            [32] if space.count == 0.usize() and raw[start - 1.usize()] == 91 else space

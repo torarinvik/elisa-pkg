@@ -1,0 +1,112 @@
+# `--package NAME`, or `-p NAME`: run a command on one package of the workspace,
+# from anywhere inside it. The package is found by the name in its manifest.
+include "../../platform.elisa"
+include "../../project/files.elisa"
+include "../../project/workspace/workspace_file.elisa"
+include "../../text/bytes.elisa"
+include "../messages/problems.elisa"
+include "../output.elisa"
+include "../project_context.elisa"
+include "../status.elisa"
+
+module MemberSelection:
+    public:
+        const option: cstr = "--package"
+
+        # Whether `--package` comes before any `--`.
+        def requested(argument_count: i64, slots: cstr&&) -> bool can[Unsafe.PointerCast]:
+            count_before_separator(argument_count, slots, option) > 0
+
+        # Find the directory of the named package. Returns the status to exit
+        # with when there is none, or null once `directory` is set. The current
+        # directory stays the same.
+        def find(argument_count: i64, slots: cstr&&, command: cstr, directory: mutable darray[u8]&) -> i64? can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global.Read:
+                if argument_problem(argument_count, slots, command) is problem:
+                    return CliProblem::invalid_arguments(command, problem)
+                status, returned = |directory|
+                    started: i64 = Platform::open_directory(".")
+                    found: i64? = find_from_workspace(named_package(argument_count, slots), directory)
+                    (found, started >= 0 and Platform::change_directory_to_descriptor(started) == 0 and Platform::close_file_descriptor(started) == 0)
+                if returned:
+                    status
+                else:
+                    CliOutput::write_error("error: the current directory cannot be opened again\n")
+                    CliStatus::operation_failed
+
+        # The arguments with `--package NAME` replaced by `--manifest-path` and
+        # the directory that was found, so every command reads just one form.
+        def with_directory(argument_count: i64, slots: cstr&&, directory: cstr) -> darray[cstr] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            [directory if names_package(index - 1, slots) else "--manifest-path" if names_package(index, slots) else slots[index].cast[cstr] for index in 0..<argument_count]
+
+        # Say why there is no usable workspace file here, and what it holds.
+        def unusable_workspace() -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global.Read:
+                if ProjectFiles::c_string_path_occupied(ProjectWorkspace::file_name):
+                    CliOutput::write_error("error: elisapkg-workspace.json is not valid: ")
+                    CliOutput::write_bytes(2, ProjectWorkspace::first_problem())
+                    CliOutput::write_error("\n")
+                else:
+                    CliOutput::write_error("error: there is no elisapkg-workspace.json in this directory or any parent directory\n")
+                CliOutput::write_error("\n  it lists the packages of a workspace by their relative paths, such as\n    {\"schema-version\": 1, \"members\": [\"app\", \"lib\"]}\n")
+                CliStatus::usage
+
+    private:
+        # Whether the argument at `index` is `--package`, before any `--`.
+        def names_package(index: i64, slots: cstr&&) -> bool can[Unsafe.PointerCast]:
+            return false if index < 2 or not Platform::c_string_equal(slots[index].cast[cstr], option)
+            for earlier in 2..<index |first_part: bool = true| -> first_part:
+                break false if Platform::c_string_equal(slots[earlier].cast[cstr], "--")
+
+        def count_before_separator(argument_count: i64, slots: cstr&&, wanted: cstr) -> i64 can[Unsafe.PointerCast]:
+            for index in 2..<argument_count |total: i64 = 0| -> total:
+                break total if Platform::c_string_equal(slots[index].cast[cstr], "--")
+                total <- total + 1 if Platform::c_string_equal(slots[index].cast[cstr], wanted)
+
+        def argument_problem(argument_count: i64, slots: cstr&&, command: cstr) -> cstr? can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            if Platform::c_string_equal(command, "update"):
+                "`update NAME` updates one dependency; to update a package of a workspace, choose it with --manifest-path PATH"
+            elif count_before_separator(argument_count, slots, "--workspace") > 0:
+                "--package chooses one package and --workspace all of them; give only one of the two"
+            elif count_before_separator(argument_count, slots, "--manifest-path") > 0:
+                "--package and --manifest-path cannot be given together"
+            elif count_before_separator(argument_count, slots, option) > 1:
+                "--package takes one package; use --workspace for all of them"
+            elif named_package(argument_count, slots).count == 0.usize():
+                "--package takes the name of a package of the workspace"
+            else:
+                null
+
+        # The value of `--package`, or nothing when it has none.
+        def named_package(argument_count: i64, slots: cstr&&) -> darray[u8] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            for index in 3..<argument_count |name: darray[u8] = []| -> name:
+                value: cstr = slots[index].cast[cstr]
+                break ByteText::with_bounded_text([], value) if Platform::c_string_equal(slots[index - 1].cast[cstr], option) and value[0].u8() != 45
+
+        def find_from_workspace(name: darray[u8]&, directory: mutable darray[u8]&) -> i64? can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global.Read:
+                _ = |directory|
+                    others: darray[u8] = |directory|
+                        root: mutable darray[u8] = []
+                        members: mutable darray[u8] = []
+                        ProjectContext::enter_enclosing_workspace()
+                        return unusable_workspace() if not ProjectFiles::canonical_existing_c_string_path(".", &root) or not ProjectWorkspace::read_members(&members)
+                        for index in 0..<members.count |directory, text: mutable darray[u8] = [], start: usize = 0.usize()| -> ByteText::with_text(text, "\n"):
+                            continue if members[index] != 0
+                            member: darray[u8] = ByteText::with_range([], members, start, index)
+                            start <- index + 1.usize()
+                            found: darray[u8] = member_name(root, member)
+                            if found.count > 0.usize() and ByteText::equal(found, name):
+                                return null if ProjectFiles::canonical_existing_c_string_path(".", directory)
+                            text <- ByteText::with_text(text, ", ") if text.count > 0.usize()
+                            text <- ByteText::with_bytes(text, found) if found.count > 0.usize() else ByteText::with_text(ByteText::with_bytes(text, member), " (no usable elisapkg.json)")
+                    CliOutput::write_error("error: the workspace has no package named `")
+                    CliOutput::write_bytes(2, name)
+                    CliOutput::write_error("`\n\n  its packages: ")
+                    CliOutput::write_bytes(2, others)
+                CliStatus::usage
+
+        # Enter `member` of the workspace at `root` and return the name of its
+        # package, or nothing when it cannot be read.
+        def member_name(root: darray[u8]&, member: darray[u8]&) -> darray[u8] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            ProjectContext::package_name() if ProjectContext::change_to_member(ProjectFiles::path_join_bytes(root, member)) else []

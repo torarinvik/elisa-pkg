@@ -8,6 +8,9 @@ change behaviour.
 
 ### Added
 
+- `-p NAME` or `--package NAME` runs a command on one package of a workspace, from
+  anywhere inside it.
+- `new` and `init` inside a workspace add the package to `elisapkg-workspace.json`.
 - A project can have local and registry dependencies together, and its local
   packages can use registry packages. Such projects get lockfile version 4,
   which older versions of elisapkg cannot read.
@@ -55,6 +58,8 @@ change behaviour.
 
 ### Changed
 
+- `run --manifest-path PATH` starts the program in your directory instead of the
+  project's, as `run` already did without it.
 - A public key file with anything after the key, such as a second key, is refused
   instead of read up to the first one.
 - `toolchain use`, `toolchain install`, `cache clean` and `add` with a web address

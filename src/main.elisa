@@ -58,7 +58,8 @@ include "./project/transaction.elisa"
 include "./project/lock_validation.elisa"
 include "./project/files.elisa"
 include "./project/manifest.elisa"
-include "./project/workspace.elisa"
+include "./project/workspace/workspace_file.elisa"
+include "./cli/workspace/member_selection.elisa"
 
 module Cli:
     private:
@@ -303,11 +304,27 @@ module Cli:
                 quiet: mutable bool = false
                 if run_project_free_command(argument_count, slots, command, &quiet) is project_free_status:
                     return project_free_status
-                return run_in_workspace(argument_count, slots, command, &quiet) if workspace_requested(argument_count, slots)
+                return run_in_named_member(argument_count, slots, command, &quiet) if MemberSelection::requested(argument_count, slots)
+                run_in_workspace(argument_count, slots, command, &quiet) if workspace_requested(argument_count, slots) else run_in_project(argument_count, slots, command, &quiet)
+
+        # Run `command` in the project that `--manifest-path` names, or the one
+        # that holds the current directory.
+        def run_in_project(argument_count: i64, slots: cstr&&, command: cstr, quiet: mutable bool&) -> CliStatus::ExitStatus can[Global{Read,Write}, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global{Read,Write}:
                 manifest: mutable ManifestPathOption = ManifestPathOption{path: [], present: false}
-                report_invalid_manifest_path() if not read_manifest_path(argument_count, slots, &manifest.path, &manifest.present) else run_with_manifest_path(argument_count, slots, command, manifest, &quiet)
+                report_invalid_manifest_path() if not read_manifest_path(argument_count, slots, &manifest.path, &manifest.present) else run_with_manifest_path(argument_count, slots, command, manifest, quiet)
 
         # ---------- workspaces (D-018) ----------------------------------------------------------
+
+        # Run `command` on the package of the workspace that `--package` names.
+        def run_in_named_member(argument_count: i64, slots: cstr&&, command: cstr, quiet: mutable bool&) -> CliStatus::ExitStatus can[Global{Read,Write}, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global{Read,Write}:
+                directory: mutable darray[u8] = []
+                if MemberSelection::find(argument_count, slots, command, &directory) is problem:
+                    return problem
+                directory <- directory.push(0)
+                arguments: darray[cstr] = MemberSelection::with_directory(argument_count, slots, (&directory[0]).cast[cstr] can Unsafe.PointerCast)
+                run_in_project(arguments.count.i64(), ((&arguments[0]).cast[cstr&&] can Unsafe.PointerCast), command, quiet)
 
         # Whether `--workspace` comes before any `--`.
         def workspace_requested(argument_count: i64, slots: cstr&&) -> bool can[Unsafe.PointerCast]:
@@ -339,14 +356,7 @@ module Cli:
                 elif has_manifest_path(argument_count, slots):
                     CliProblem::invalid_arguments(command, "--workspace and --manifest-path cannot be given together")
                 elif not ProjectFiles::canonical_existing_c_string_path(".", &root) or not ProjectWorkspace::read_members(&members):
-                    if ProjectFiles::c_string_path_occupied(ProjectWorkspace::file_name):
-                        CliOutput::write_error("error: elisapkg-workspace.json is not valid: ")
-                        CliOutput::write_bytes(2, ProjectWorkspace::first_problem())
-                        CliOutput::write_error("\n")
-                    else:
-                        CliOutput::write_error("error: there is no elisapkg-workspace.json in this directory or any parent directory\n")
-                    CliOutput::write_error("\n  it lists the packages of a workspace by their relative paths, such as\n    {\"schema-version\": 1, \"members\": [\"app\", \"lib\"]}\n")
-                    CliStatus::usage
+                    MemberSelection::unusable_workspace()
                 else:
                     run_members(without_workspace_flag(argument_count, slots), command, root, members, quiet)
 
@@ -480,8 +490,8 @@ module Cli:
                 # `.` means the process working directory and keeps path operations on a
                 # non-empty, well-defined byte buffer.
                 start: mutable darray[u8] = [46]
+                ProjectContext::note_starting_directory() if manifest.present else ProjectContext::enter_enclosing_project()
                 return report_unusable_manifest_path(manifest.path) if manifest.present and not ProjectContext::change_to_manifest_path(manifest.path)
-                ProjectContext::enter_enclosing_project() if not manifest.present
                 return run_doctor() if Platform::c_string_equal(command, "doctor")
                 return InfoCommand::run(argument_count, slots, options) if Platform::c_string_equal(command, "info")
                 return SearchCommand::run(argument_count, slots, options) if Platform::c_string_equal(command, "search")
