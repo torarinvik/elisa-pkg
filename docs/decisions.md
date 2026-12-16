@@ -498,6 +498,8 @@ project command in every member, in the listed order, from the member's own
 directory, exactly as if it were run there, and stops at the first failure
 with that member's exit status. The workspace file is looked for in the current
 directory and then in its parents, under the same trust rule as a manifest.
+Without `--workspace`, the search for a project ends at a workspace file, so an
+unrelated project further up is never used by mistake.
 Commands that name one package (`run`,
 `install`, `uninstall`, `publish`) and the dependency edits (`add`, `remove`,
 `update`) do not accept it, and it cannot be combined with `--manifest-path`.
