@@ -86,8 +86,12 @@ Dependency objects select exactly one source. A local dependency uses `{"path":"
   password (for `ssh://`, a user name is allowed). A `file://` address names a
   folder on this computer, as in `file:///home/me/util`, not on a server. Private repositories work when
   `git clone` can reach them without asking you for a password.
-- **The package is in the repository's top folder.** It may use packages in other
-  folders of the same repository by `path`, but nothing outside it.
+- **`path` names the package's folder**, such as `"path": "libs/util"`. Leave it out
+  for a package in the repository's top folder. For a repository with several
+  packages, `elisapkg add util --git URL` finds `util` among those that its
+  `elisapkg-workspace.json` lists, and writes the folder for you.
+- **A package may use others from the same repository** by `path`, but nothing
+  outside it.
 - **`fetch`, `resolve`, `add` and `update` download** what is missing into
   `.elisapkg/git/COMMIT`. Builds never download. If a file there is changed, the
   build stops, and `fetch` restores it.

@@ -190,6 +190,53 @@ def check_refusals(trial, app, util, base):
     manifest.write_text(good)
 
 
+def check_several_packages(trial, private):
+    """One repository with several packages, found by name in its workspace."""
+    many = trial.folder / 'many'
+    libraries = many / 'libs'
+    libraries.mkdir(parents=True)
+    for name, options in (('core', ['--lib']), ('extra', ['--lib']), ('util', [])):
+        trial.run(libraries, 'new', name, *options)
+    trial.run(libraries / 'extra', 'add', '--path', '../core')
+    trial.run(libraries / 'util', 'add', '--path', '../core')
+    (libraries / 'util' / 'src' / 'main.elisa').write_bytes(b'def main() -> i64:\n    Core::add(2, 3) - 5\n')
+    (many / 'elisapkg-workspace.json').write_text('{"schema-version": 1, "members": ["libs/core", "libs/extra", "libs/util"]}\n')
+    trial.git(many, 'init', '--quiet', '--initial-branch=main', '.')
+    commit = trial.commit(many)
+    trial.run(trial.folder, 'new', 'user')
+    user, address = trial.folder / 'user', many.as_uri()
+    trial.refused(user, 'holds the packages `core`, `extra`, `util`\n', 'add', '--git', address, status=3)
+    trial.refused(user, '`util`, not `none`', 'add', 'none', '--git', address, status=3)
+    trial.run(user, 'add', 'extra', '--git', address)
+    manifest = json.loads((user / 'elisapkg.json').read_text())
+    assert manifest['dependencies'] == {'extra': {'git': address, 'rev': commit, 'path': 'libs/extra'}}, manifest
+    assert 'nothing changed' in trial.run(user, 'add', 'extra', '--git', address).stdout
+    (user / 'src' / 'main.elisa').write_bytes(b'def main() -> i64:\n    Extra::add(2, 3) + Core::add(0, 0) - 5\n')
+    trial.run(user, 'run')
+
+    # Also the package that `extra` has beside it must be the commit's.
+    core = checkout(user, commit) / 'libs' / 'core' / 'src' / 'lib.elisa'
+    original = core.read_bytes()
+    core.write_bytes(original + b'# changed\n')
+    for arguments in (('build',), ('resolve', '--offline')):
+        trial.refused(user, 'from Git were changed in', *arguments, status=3)
+    trial.run(user, 'fetch')
+    assert core.read_bytes() == original
+    good = (user / 'elisapkg.json').read_text()
+    for folder in ('../libs/extra', 'libs/../libs/extra', '/libs', 'libs//extra', './libs/extra', 'libs/extra/', '', 'C:/libs'):
+        (user / 'elisapkg.json').write_text(good.replace('"libs/extra"', json.dumps(folder)))
+        trial.run(user, 'check-manifest', status=2)
+    (user / 'elisapkg.json').write_text(good)
+
+    home, prefix = private / 'many-home', private / 'many-prefix'
+    home.mkdir(mode=0o700)
+    result = trial.run(trial.folder, 'install', '--git', address, 'util', '--root', str(prefix), ELISAPKG_HOME=str(home))
+    assert 'installed util to' in result.stdout, result
+    assert [path.name for path in (home / 'git' / '.elisapkg' / 'git').iterdir()] == ['repository']
+    result = trial.run(trial.folder, 'install', '--git', address, '--root', str(prefix), status=3, ELISAPKG_HOME=str(home))
+    assert 'say which one' in result.stderr, result
+
+
 def private_folder():
     """Where only this user can change files, as installing asks for. On
     Windows, a folder on another drive is open to other accounts."""
@@ -222,7 +269,7 @@ def check_installing(trial, app, base, private):
     assert kept == ['repository'] and not list(outside.iterdir()), kept
     assert 'replaced tool' in install('--git', tool.as_uri(), '--root', str(prefix), '--release').stdout
     assert 'a library is not run or installed' in install('--git', base.as_uri(), '--root', str(prefix), status=6).stderr
-    for arguments in (('--git',), ('--git', tool.as_uri(), '--local'), ('--git', tool.as_uri(), 'tool'), ('--tag', 'v1'), ('--git', tool.as_uri(), '--path', '.')):
+    for arguments in (('--git',), ('--git', tool.as_uri(), '--local'), ('--git', tool.as_uri(), 'tool', 'other'), ('--tag', 'v1'), ('--git', tool.as_uri(), '--path', '.')):
         assert 'give --git URL once' in install(*arguments, status=2).stderr, arguments
     install('--git', tool.as_uri(), '--tag', 'none', status=4)
     if not WINDOWS:
@@ -250,6 +297,7 @@ def main():
         check_refusals(trial, app, util, base)
         with tempfile.TemporaryDirectory(prefix='elisapkg-git.', dir=private_folder()) as private:
             check_installing(trial, app, base, Path(private).resolve())
+            check_several_packages(trial, Path(private).resolve())
         assert not marker.exists()
     print('Git dependency regressions passed')
 
