@@ -1,10 +1,11 @@
-name: Windows x64 CI
+name: Windows CI
 
 # Stage1 compiles itself for Windows on another machine, and Windows links the
 # result (the compiler's docs/development/windows.md). So a Linux job seeds
-# Stage1 from source and cross-compiles the compiler and its runtime for
-# x86_64-w64-windows-gnu; the Windows job links them in MSYS2's CLANG64
-# environment, builds elisapkg and runs scripts/windows_smoke.sh.
+# Stage1 from source and cross-compiles the compiler and its runtime for x86-64
+# and arm64 Windows. A Windows machine of each kind links them in MSYS2's
+# CLANG64 or CLANGARM64 environment, builds elisapkg and runs
+# scripts/windows_smoke.sh.
 
 on:
   pull_request:
@@ -21,10 +22,9 @@ env:
   ELISA_CORE_SHA: 6cdeb445364207448c0a313900cf93346b9fd13b
   # The LLVM major those revisions build against, as in the Linux workflow.
   ELISA_LLVM_MAJOR: "23"
-  WINDOWS_TRIPLE: x86_64-w64-windows-gnu
 
 concurrency:
-  group: windows-x64-${{ github.ref }}
+  group: windows-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -135,15 +135,18 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          output="$RUNNER_TEMP/windows-objects"
-          mkdir -p "$output"
           cd "$ELISA_COMPILER_ROOT"
-          scripts/elisac_stage1.sh -target-triple "$WINDOWS_TRIPLE" -emit obj -O2 \
-            -o "$output/elisac-stage1-windows.o" src/driver/elisac.elisa
-          ELISA_STAGE1_RUNTIME_STD=1 ELISACORE_FORCE_CONTRACTS=1 scripts/elisac_stage1.sh \
-            -target-triple "$WINDOWS_TRIPLE" -emit obj -O2 \
-            -o "$output/runtime-windows.o" elisacore_std/elisacore_runtime.elisa
-          ls -l "$output"
+          for processor in x86_64 aarch64; do
+            triple="$processor-w64-windows-gnu"
+            output="$RUNNER_TEMP/windows-objects/$processor"
+            mkdir -p "$output"
+            scripts/elisac_stage1.sh -target-triple "$triple" -emit obj -O2 \
+              -o "$output/elisac-stage1-windows.o" src/driver/elisac.elisa
+            ELISA_STAGE1_RUNTIME_STD=1 ELISACORE_FORCE_CONTRACTS=1 scripts/elisac_stage1.sh \
+              -target-triple "$triple" -emit obj -O2 \
+              -o "$output/runtime-windows.o" elisacore_std/elisacore_runtime.elisa
+            ls -l "$output"
+          done
 
       # elisapkg's own Windows code paths must compile before the Windows job
       # spends time linking the compiler.
@@ -151,8 +154,11 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          "$ELISA_COMPILER_ROOT/scripts/elisac_stage1.sh" -target-triple "$WINDOWS_TRIPLE" -emit obj \
-            -o "$RUNNER_TEMP/elisapkg-windows.o" src/main.elisa
+          for processor in x86_64 aarch64; do
+            "$ELISA_COMPILER_ROOT/scripts/elisac_stage1.sh" -emit obj \
+              -target-triple "$processor-w64-windows-gnu" \
+              -o "$RUNNER_TEMP/elisapkg-windows-$processor.o" src/main.elisa
+          done
 
       - name: Upload the Windows objects
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -163,9 +169,21 @@ jobs:
           if-no-files-found: error
 
   smoke:
-    name: Windows build and smoke test
+    name: Windows ${{ matrix.architecture }} build and smoke test
     needs: cross-compile
-    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - architecture: x64
+            runner: windows-latest
+            environment: CLANG64
+            processor: x86_64
+          - architecture: arm64
+            runner: windows-11-arm
+            environment: CLANGARM64
+            processor: aarch64
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
     defaults:
       run:
@@ -182,21 +200,30 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Install the MSYS2 CLANG64 toolchain
+      - name: Look for MSYS2
+        id: msys2
+        shell: pwsh
+        run: |
+          $found = (Test-Path C:\msys64\usr\bin\bash.exe).ToString().ToLower()
+          "found=$found" | Tee-Object -Append $env:GITHUB_OUTPUT
+
+      - name: Install the MSYS2 toolchain
         uses: msys2/setup-msys2@3c51bf698df1e37b2261f53cb67797b97761185c # v2.34.0
         with:
-          msystem: CLANG64
-          # Use the MSYS2 at C:\msys64, where elisapkg and most people have it.
-          release: false
+          msystem: ${{ matrix.environment }}
+          # Use the MSYS2 at C:\msys64, where elisapkg and most people have it,
+          # or put one there on machines that come without it.
+          release: ${{ steps.msys2.outputs.found != 'true' }}
+          location: 'C:\'
           update: true
           install: >-
             git
             make
             python
-            mingw-w64-clang-x86_64-clang
-            mingw-w64-clang-x86_64-lld
-            mingw-w64-clang-x86_64-llvm
-            mingw-w64-clang-x86_64-z3
+            mingw-w64-clang-${{ matrix.processor }}-clang
+            mingw-w64-clang-${{ matrix.processor }}-lld
+            mingw-w64-clang-${{ matrix.processor }}-llvm
+            mingw-w64-clang-${{ matrix.processor }}-z3
 
       - name: Fetch the pinned compiler sources
         run: |
@@ -221,7 +248,7 @@ jobs:
       - name: Link the Stage1 compiler
         run: |
           set -euo pipefail
-          objects="$(cygpath -u "$RUNNER_TEMP")/windows-objects"
+          objects="$(cygpath -u "$RUNNER_TEMP")/windows-objects/${{ matrix.processor }}"
           cd "$(cygpath -u "$ELISA_COMPILER_ROOT")"
           scripts/link_windows_stage1.sh "$objects/elisac-stage1-windows.o" "$objects/runtime-windows.o"
           bin/elisac-stage1.exe -emit exe -o "$objects/hello.exe" examples/hello.elisa
@@ -254,7 +281,7 @@ jobs:
         if: ${{ !cancelled() }}
         run: |
           set -euo pipefail
-          bundle="$(cygpath -u "$RUNNER_TEMP")/elisa-windows-x64.tar.gz"
+          bundle="$(cygpath -u "$RUNNER_TEMP")/elisa-windows-${{ matrix.architecture }}.tar.gz"
           python3 scripts/install-toolchain.py pack \
             "$(cygpath -u "$ELISA_COMPILER_ROOT")" build/elisapkg.exe "$bundle" | tee bundle.sha256
           python3 scripts/install-toolchain.py install "$bundle" --sha256 "$(cut -d' ' -f1 bundle.sha256)"
