@@ -1,0 +1,56 @@
+# The digests of a commit's sources, as Git wrote them.
+#
+# `.elisapkg/git/<commit>.digests` holds two lines: the digest of the manifest
+# and that of the other sources, like a lock record has them. Sources that no
+# longer match were changed afterwards and are not those of the commit, so
+# they are neither locked nor built.
+include "../integrity.elisa"
+include "../json.elisa"
+include "../platform.elisa"
+include "../project/files.elisa"
+include "../source/fingerprint.elisa"
+include "../text/bytes.elisa"
+include "./source.elisa"
+
+module GitRecord:
+    public:
+        def path(commit: darray[u8]&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            ByteText::with_text(GitSource::checkout(commit), ".digests")
+
+        # The record of the package in `folder`, or empty when it has files or
+        # a size that a package cannot have.
+        def of_folder(folder: darray[u8]&) -> darray[u8] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            sources: mutable darray[u8] = []
+            manifest: mutable darray[u8] = []
+            return [] if not SourceFingerprint::at(folder, &sources)
+            # A repository without a manifest is reported as such elsewhere.
+            _ = Platform::read_bounded_file(ProjectFiles::path_join(folder, "elisapkg.json"), Json::maximum_document_bytes, &manifest)
+            manifest_digest: mutable darray[u8] = []
+            rendered(manifest_digest, sources) if Integrity::sha256_hex(manifest, &manifest_digest) else []
+
+        # Whether a package at `root` with these digests may be used: one that
+        # is from Git has to be what Git wrote.
+        def allows(root: darray[u8]&, manifest_digest: darray[u8]&, source_digest: darray[u8]&) -> bool can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            commit: darray[u8] = GitSource::commit_of(root)
+            # A package in a folder of the repository was not recorded apart.
+            commit.count == 0.usize() or not ByteText::equal(root, GitSource::checkout(commit)) or ByteText::equal(recorded(commit), rendered(manifest_digest, source_digest))
+
+        # Whether the project has the sources of `commit`.
+        def is_present(commit: darray[u8]&) -> bool can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            folder: darray[u8] = ProjectFiles::with_null_terminator(GitSource::checkout(commit))
+            Platform::is_directory((&folder[0]).cast[cstr] can Unsafe.PointerCast) == 1 and recorded(commit).count > 0.usize()
+
+        # Whether the project has them and they are unchanged.
+        def is_intact(commit: darray[u8]&) -> bool can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            is_present(commit) and ByteText::equal(recorded(commit), of_folder(GitSource::checkout(commit)))
+
+    private:
+        const maximum_record_bytes: usize = 256.usize()
+
+        def recorded(commit: darray[u8]&) -> darray[u8] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            content: mutable darray[u8] = []
+            content if Platform::read_bounded_file(path(commit), maximum_record_bytes, &content) else []
+
+        def rendered(manifest_digest: darray[u8]&, source_digest: darray[u8]&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            first: darray[u8] = ByteText::with_text(ByteText::with_bytes([], manifest_digest), "\n")
+            ByteText::with_text(ByteText::with_bytes(first, source_digest), "\n")

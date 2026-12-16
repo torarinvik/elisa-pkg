@@ -1,0 +1,94 @@
+# Make the sources of every Git dependency of a project available: its own,
+# and those of its local packages and Git dependencies in turn.
+include "../json.elisa"
+include "../package/dependency_entry.elisa"
+include "../platform.elisa"
+include "../project/files.elisa"
+include "../project/local_lock.elisa"
+include "../project/manifest.elisa"
+include "../text/bytes.elisa"
+include "./checkout.elisa"
+include "./record.elisa"
+include "./source.elisa"
+
+module GitDependencies:
+    public:
+        # The first Git dependency whose sources cannot be had, and why.
+        struct Missing:
+            name: darray[u8]
+            address: darray[u8]
+            commit: darray[u8]
+            # `Ok` when the sources were only not downloaded, as asked.
+            code: GitCheckout::Code
+
+        # Download what is missing for the project whose valid manifest is
+        # `raw`, or with `download` unset only look for it. Null when every
+        # Git dependency is there. Problems of other kinds are left for the
+        # resolution, which explains them.
+        def first_missing(raw: darray[u8]&, download: bool) -> Missing? can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Console.Write]:
+            return null if ByteText::count_text(raw, "\"git\"") == 0.usize() and ByteText::count_text(raw, "\"path\"") == 0.usize()
+            while next < packages.count and next < maximum_packages |packages: mutable darray[Package] = [Package{root: ByteText::with_text([], "."), manifest: raw.clone()}], next: usize = 0.usize()|:
+                packages <-
+                    found: darray[Dependency] =
+                        ordinary: darray[Dependency] = declared(packages[next], "dependencies", [])
+                        # Only the project's own tests are built here.
+                        declared(packages[next], "dev-dependencies", ordinary) if next == 0.usize() else ordinary
+                    for index in 0..<found.count |known: mutable darray[Package] = packages| -> known:
+                        if problem(found[index], download) is failed:
+                            return failed
+                        known <- with_package(known, found[index].root)
+                next <- next + 1.usize()
+            null
+
+    private:
+        # As many as a project's local packages may be.
+        const maximum_packages: usize = 4096.usize()
+
+        struct Package:
+            root: darray[u8]
+            manifest: darray[u8]
+
+        # A dependency on a folder: a local package, whose `address` and
+        # `commit` are empty, or one from Git.
+        struct Dependency:
+            name: darray[u8]
+            root: darray[u8]
+            address: darray[u8]
+            commit: darray[u8]
+
+        # `found` with the local and Git dependencies that `package` lists
+        # under `key`.
+        def declared(package: Package&, key: cstr, found: mutable darray[Dependency]) -> darray[Dependency] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            start: usize = Json::root_value_offset(package.manifest, key)
+            return found if start >= package.manifest.count
+            finish: usize = Json::object_end(package.manifest, start)
+            return found if finish <= start or finish >= package.manifest.count
+            while cursor < finish |found, cursor: usize = Json::skip_whitespace(package.manifest, start + 1.usize(), finish)| -> found:
+                entry: mutable DependencyEntry::Span = DependencyEntry::Span{name_start: 0, name_end: 0, object_start: 0, object_end: 0}
+                break if not DependencyEntry::read(package.manifest, cursor, finish, &entry)
+                cursor <- DependencyEntry::next_start(package.manifest, entry.object_end, finish)
+                root: mutable darray[u8] = []
+                continue if not LocalLock::dependency_root(package.manifest, entry, package.root, &root)
+                address: mutable darray[u8] = []
+                commit: mutable darray[u8] = []
+                _ = GitSource::read(package.manifest, entry.object_start, entry.object_end, &address, &commit)
+                found <- found.push(Dependency{name: ByteText::with_range([], package.manifest, entry.name_start, entry.name_end), root: root, address: address, commit: commit})
+
+        # Why the sources of `dependency` are not there, or null when they are.
+        def problem(dependency: Dependency&, download: bool) -> Missing? can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Console.Write]:
+            return null if dependency.commit.count == 0.usize() or (not download and GitRecord::is_present(dependency.commit))
+            code: GitCheckout::Code = GitCheckout::obtain(dependency.address, dependency.commit) if download else GitCheckout::Code.Ok
+            return null if download and code == GitCheckout::Code.Ok
+            Missing{name: dependency.name.clone(), address: dependency.address.clone(), commit: dependency.commit.clone(), code: code}
+
+        # `packages` with the one at `root`, unless it is there already or its
+        # manifest is not valid.
+        def with_package(packages: mutable darray[Package], root: darray[u8]&) -> darray[Package] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            for index in 0..<packages.count |packages, root|:
+                return packages if ByteText::equal(packages[index].root, root)
+            manifest: mutable darray[u8] = []
+            valid: bool =
+                name: mutable darray[u8] = []
+                version: mutable darray[u8] = []
+                Platform::read_bounded_file(ProjectFiles::path_join(root, "elisapkg.json"), Json::maximum_document_bytes, &manifest) and ProjectManifest::validate_at(manifest, root, &name, &version)
+            packages.push(Package{root: root.clone(), manifest: manifest}) if valid else packages

@@ -1,0 +1,69 @@
+# Run the host's Git on the project's own bare repository,
+# `.elisapkg/git/repository`.
+#
+# The repositories it downloads from are somebody else's, so the settings here
+# win over those of the user and the system: no hooks run, no links are made,
+# and only https, ssh and file addresses are followed, also by redirects.
+include "../platform.elisa"
+include "../project/files.elisa"
+include "../project/host_tools.elisa"
+include "../text/bytes.elisa"
+
+module GitCommand:
+    public:
+        const repository: cstr = ".elisapkg/git/repository"
+        # The exit status when the host has no `git`.
+        const not_found: i64 = 127
+
+        # Give Git an environment of its own. A Git hook runs its programs with
+        # variables that name the user's repository and index, which Git would
+        # then change here. There is nobody to ask for a password either: Git's
+        # credential helpers have it or not.
+        def prepare() -> bool can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            removed: bool =
+                inherited: darray[cstr] = ["GIT_DIR", "GIT_WORK_TREE", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_COMMON_DIR", "GIT_NAMESPACE", "GIT_PREFIX", "GIT_SHALLOW_FILE", "GIT_ATTR_SOURCE"]
+                for number in 0..<inherited.count |all: bool = true| -> all:
+                    all <- Platform::remove_environment_variable(inherited[number]) and all
+            index: darray[u8] = ProjectFiles::with_null_terminator(ProjectFiles::system_form(index_path()))
+            removed and Platform::set_environment_variable("GIT_TERMINAL_PROMPT", "0") and Platform::set_environment_variable("GIT_INDEX_FILE", ((&index[0]).cast[cstr] can Unsafe.PointerCast))
+
+        # Make the bare repository. Its formats do not follow the user's
+        # settings, which may choose one that elisapkg cannot read.
+        def initialize() -> i64 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            arguments: darray[darray[u8]] = [HostTools::word("git"), HostTools::word("-c"), HostTools::word("init.defaultObjectFormat=sha1"), HostTools::word("-c"), HostTools::word("init.defaultRefFormat=files"), HostTools::word("init"), HostTools::word("--quiet"), HostTools::word("--bare"), HostTools::word("--template="), HostTools::word(repository)]
+            HostTools::run(arguments, timeout_milliseconds)
+
+        # Run one Git command on the repository and return its exit status.
+        def run(command: darray[darray[u8]]) -> i64 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            arguments: darray[darray[u8]] =
+                configured: darray[darray[u8]] =
+                    settings: darray[cstr] = [
+                        "core.hooksPath=/dev/null", "core.fsmonitor=false", "core.symlinks=false", "core.longpaths=true", "core.protectNTFS=true", "core.protectHFS=true", "core.sparseCheckout=false",
+                        "protocol.allow=never", "protocol.https.allow=always", "protocol.ssh.allow=always", "protocol.file.allow=always",
+                        "gc.auto=0", "maintenance.auto=false"
+                    ]
+                    for index in 0..<settings.count |words: mutable darray[darray[u8]] = [HostTools::word("git"), HostTools::word("--no-replace-objects"), ByteText::with_text(HostTools::word("--git-dir="), repository)]| -> words:
+                        words <- words.push(HostTools::word("-c"))
+                        words <- words.push(HostTools::word(settings[index]))
+                for index in 0..<command.count |words: mutable darray[darray[u8]] = configured| -> words:
+                    words <- words.push(command[index].clone())
+            HostTools::run(arguments, timeout_milliseconds)
+
+        # The option that makes Git work on the files in `folder`.
+        def work_tree(folder: darray[u8]&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            ByteText::with_bytes(HostTools::word("--work-tree="), folder)
+
+        # Remove the list of files that Git works from. Without one, Git takes
+        # every file in a folder for one it does not know.
+        def forget_files() -> bool can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            ProjectFiles::remove_known_file(index_path())
+
+    private:
+        const timeout_milliseconds: i64 = 900000
+
+        # Git's index, for this process alone, as another elisapkg may use the
+        # repository meanwhile. Git changes directory, so it is absolute.
+        def index_path() -> darray[u8] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            root: mutable darray[u8] = []
+            _ = ProjectFiles::canonical_existing_path(HostTools::word(".elisapkg/git"), &root)
+            ByteText::with_decimal(ByteText::with_text(root, "/repository/index-"), Platform::process_identifier().u64())

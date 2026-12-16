@@ -120,8 +120,8 @@ def check_help(work, home):
             (['toolchain', 'link', 'dev'], '`toolchain` takes `link`'),
             (['toolchain', 'link', 'dev', '/no/such/folder'], 'checkout `/no/such/folder` does not exist'),
             (['cache', 'clean'], '`elisapkg clean` removes'),
-            (['add', 'https://example.invalid/x.git'], 'clone it, then run'),
-            (['add', 'git@example.invalid:x/y'], 'clone it, then run'),
+            (['add', 'https://example.invalid/x.git'], 'elisapkg add --git '),
+            (['add', 'git@example.invalid:x/y'], 'elisapkg add --git '),
             (['add', 'git@1.x'], '`1.x` is not a stable version range'),
             (['add', 'json@'], '`json@^1.2.0`'),
             (['add', '../app'], 'elisapkg add --path ../app')):

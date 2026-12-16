@@ -8,6 +8,9 @@ change behaviour.
 
 ### Added
 
+- A dependency can come from a Git repository: `add --git URL`, with `--tag`,
+  `--branch` or `--rev` to choose the commit. `elisapkg.json` records the exact
+  commit, and `cache gc` removes the ones no longer used.
 - `-p NAME` or `--package NAME` runs a command on one package of a workspace, from
   anywhere inside it.
 - In a workspace's own directory, `build`, `check`, `test`, `clean` and similar

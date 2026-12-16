@@ -1,0 +1,144 @@
+# Get the sources of one commit with the host's Git.
+#
+# A project has one bare repository that receives what is downloaded, and one
+# folder for every commit it uses, `.elisapkg/git/<commit>`. The folder appears
+# whole, by a rename, and is recorded, so nothing is downloaded for it again
+# while it is unchanged.
+#
+# Nothing in the commit decides what is run or written: its files get their
+# exact bytes on every system, without filters or submodules, and a link
+# becomes a file with the name it points to.
+include "../platform.elisa"
+include "../project/files.elisa"
+include "../project/host_tools.elisa"
+include "../text/bytes.elisa"
+include "./command.elisa"
+include "./folders.elisa"
+include "./record.elisa"
+include "./source.elisa"
+
+module GitCheckout:
+    public:
+        const enum Code of u8:
+            Ok
+            # The host has no `git` program.
+            NoGit
+            # The address, the commit, branch or tag cannot be had. Git has
+            # said why.
+            Unavailable
+            # The commit has too many files for a package, or too large ones.
+            Unusable
+            # The sources cannot be written in the project's `.elisapkg/git`.
+            Unwritable
+
+        # Make the unchanged sources of `commit` from the repository at
+        # `address` available in the project.
+        def obtain(address: darray[u8]&, commit: darray[u8]&) -> Code can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Console.Write]:
+            requires GitSource::valid_address(address) and GitSource::valid_commit(commit)
+            return Code.Ok if GitRecord::is_intact(commit)
+            fetched: Code =
+                selected: mutable darray[u8] = []
+                fetch(address, commit, &selected)
+            fetched if fetched != Code.Ok else unpacked(commit)
+
+        # Find the commit that `reference` names in the repository at
+        # `address` now, such as `refs/tags/v1.0.0` or `HEAD`, and make its
+        # sources available. Fills `commit`.
+        def obtain_reference(address: darray[u8]&, reference: darray[u8]&, commit: mutable darray[u8]&) -> Code can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Console.Write]:
+            requires GitSource::valid_address(address) and valid_reference(reference)
+            fetched: Code = fetch(address, reference, commit)
+            fetched if fetched != Code.Ok else Code.Ok if GitRecord::is_intact(commit) else unpacked(commit)
+
+        # Whether `reference` can stand on Git's command line as the name of
+        # one branch, tag or commit.
+        def valid_reference(reference: darray[u8]&) -> bool:
+            return false if reference.count == 0.usize() or reference.count > maximum_reference_bytes or reference[0] == 45 or ByteText::count_text(reference, "..") > 0.usize()
+            for index in 0..<reference.count |valid: bool = true| -> valid:
+                byte: u8 = reference[index]
+                # Git refuses these in names: space, * : ? [ \ ^ ~
+                break false if byte <= 32 or byte >= 127 or byte == 42 or byte == 58 or byte == 63 or byte == 91 or byte == 92 or byte == 94 or byte == 126
+
+    private:
+        const maximum_reference_bytes: usize = 1024.usize()
+        const staging_template: cstr = ".elisapkg/git/.staging-XXXXXX"
+
+        # These override the `.gitattributes` of every commit, which could
+        # otherwise change line endings or run a filter.
+        const attributes: cstr = "* -text !eol !filter -ident !working-tree-encoding\n"
+
+        # Download the commit that `reference` names and fill `commit` with it.
+        def fetch(address: darray[u8]&, reference: darray[u8]&, commit: mutable darray[u8]&) -> Code can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Console.Write]:
+            prepared: Code = repository_ready()
+            prepared if prepared != Code.Ok else downloaded(address, reference, commit)
+
+        # Make the bare repository unless it is there.
+        def repository_ready() -> Code can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Console.Write]:
+            created: i64 =
+                return Code.Unwritable if not ProjectFiles::make_directory(HostTools::word(".elisapkg/git")) or not GitCommand::prepare()
+                0 if ProjectFiles::c_string_file_exists(".elisapkg/git/repository/HEAD") else GitCommand::initialize()
+            if created != 0:
+                Code.NoGit if created == GitCommand::not_found else Code.Unwritable
+            else:
+                Code.Ok if ProjectFiles::make_directory(HostTools::word(".elisapkg/git/repository/info")) and ProjectFiles::write_c_string_file(".elisapkg/git/repository/info/attributes", HostTools::word(attributes)) else Code.Unwritable
+
+        def downloaded(address: darray[u8]&, reference: darray[u8]&, commit: mutable darray[u8]&) -> Code can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            # Another elisapkg may download into the same repository, so each
+            # process notes its commit under a name of its own.
+            selected: darray[u8] = ByteText::with_decimal(ByteText::with_text([], "refs/elisapkg/selected-"), Platform::process_identifier().u64())
+            status: i64 =
+                fetched: i64 =
+                    specification: darray[u8] = ByteText::with_bytes(ByteText::with_text(ByteText::with_bytes(ByteText::with_text([], "+"), reference), ":"), selected)
+                    GitCommand::run([HostTools::word("fetch"), HostTools::word("--quiet"), HostTools::word("--no-tags"), HostTools::word("--no-recurse-submodules"), HostTools::word("--depth=1"), HostTools::word("--"), address.clone(), specification])
+                # An annotated tag is an object that points to the commit.
+                GitCommand::run([HostTools::word("update-ref"), selected.clone(), ByteText::with_text(selected.clone(), "^{commit}")]) if fetched == 0 else fetched
+            if status == GitCommand::not_found:
+                Code.NoGit
+            elif status != 0:
+                Code.Unavailable
+            else:
+                Code.Ok if read_selected(ProjectFiles::path_join_bytes(HostTools::word(GitCommand::repository), selected), commit) else Code.Unwritable
+
+        # Read the commit that Git wrote to the file `path`, and remove it.
+        def read_selected(path: darray[u8]&, commit: mutable darray[u8]&) -> bool can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            commit <-
+                content: mutable darray[u8] = []
+                found: bool = Platform::read_bounded_file(path, 128.usize(), &content) and content.count >= GitSource::commit_length
+                ByteText::with_range([], content, 0.usize(), GitSource::commit_length) if found else []
+            ProjectFiles::remove_known_file(path) and GitSource::valid_commit(commit)
+
+        # Write the files of the downloaded `commit` to its folder.
+        def unpacked(commit: darray[u8]&) -> Code can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Console.Write]:
+            code, _ =
+                staging: darray[u8] =
+                    template: mutable darray[u8] = ProjectFiles::with_null_terminator(HostTools::word(staging_template))
+                    return Code.Unwritable if Platform::make_temporary_directory(&template) != 0
+                    ByteText::with_range([], template, 0.usize(), template.count - 1.usize())
+                published: Code =
+                    written: Code = files_written(commit, staging)
+                    written if written != Code.Ok else published_at(commit, staging)
+                # What cannot be removed now, `elisapkg cache gc` removes.
+                (published, published == Code.Ok or GitFolders::discard(staging))
+            # Another elisapkg may have published the same commit meanwhile.
+            Code.Ok if GitRecord::is_intact(commit) else code
+
+        def files_written(commit: darray[u8]&, staging: darray[u8]&) -> Code can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            code: Code =
+                if GitCommand::run([GitCommand::work_tree(staging), HostTools::word("read-tree"), HostTools::word("--reset"), commit.clone()]) != 0:
+                    Code.Unavailable
+                else:
+                    Code.Ok if GitCommand::run([GitCommand::work_tree(staging), HostTools::word("checkout-index"), HostTools::word("--quiet"), HostTools::word("--all"), HostTools::word("--force")]) == 0 else Code.Unwritable
+            code if GitCommand::forget_files() or code != Code.Ok else Code.Unwritable
+
+        # Record the files in `staging` and move them to the folder of
+        # `commit`, in place of changed ones.
+        def published_at(commit: darray[u8]&, staging: darray[u8]&) -> Code can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Console.Write]:
+            record: darray[u8] = GitRecord::of_folder(staging)
+            return Code.Unusable if record.count == 0.usize()
+            folder: darray[u8] = GitSource::checkout(commit)
+            return Code.Unwritable if ProjectFiles::path_present(folder) and not GitFolders::discard(folder)
+            Code.Ok if ProjectFiles::replace_file(GitRecord::path(commit), record) and moved(staging, folder) else Code.Unwritable
+
+        def moved(staging: darray[u8]&, folder: darray[u8]&) -> bool can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            current: darray[u8] = ProjectFiles::with_null_terminator(staging)
+            final: darray[u8] = ProjectFiles::with_null_terminator(folder)
+            Platform::rename_directory(((&current[0]).cast[cstr] can Unsafe.PointerCast), ((&final[0]).cast[cstr] can Unsafe.PointerCast)) == 0

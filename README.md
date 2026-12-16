@@ -24,15 +24,16 @@ Hello, world!
 
 ## What works today
 
-Projects, local dependencies, workspaces, tests and installing local programs
-work on macOS (Apple Silicon), Linux and Windows (x86-64 and arm64). Every change
-is tested on all of these except arm64 Linux.
+Projects, dependencies from folders and Git repositories, workspaces, tests and
+installing local programs work on macOS (Apple Silicon), Linux and Windows
+(x86-64 and arm64). Every change is tested on all of these except arm64 Linux.
 
-**There is no public registry yet.** You can
-[use a copy of a signed registry](docs/using-a-signed-registry.md) in a folder,
-but elisapkg does not download packages or publish them over a network. That
-stays switched off until the signature checks have passed the official
-conformance tests and an independent security review.
+**There is no public registry yet.** Until there is, `elisapkg add --git URL`
+uses a package from its Git repository, and you can
+[use a copy of a signed registry](docs/using-a-signed-registry.md) in a folder.
+Downloading from a registry and publishing to one stay switched off until the
+signature checks have passed the official conformance tests and an independent
+security review.
 
 ## Install
 

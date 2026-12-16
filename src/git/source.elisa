@@ -1,0 +1,89 @@
+# What a Git dependency is: the address of a repository and one exact commit,
+# `{"git": "https://example.com/util.git", "rev": "<40 hex digits>"}`.
+#
+# A branch or tag can be moved to other code, a commit cannot, so the manifest
+# never names one. The sources of a commit are kept in the project at
+# `.elisapkg/git/<commit>`, whichever of its packages asks for them, and are
+# locked and built from there like those of a local package.
+include "../json.elisa"
+include "../text/bytes.elisa"
+
+module GitSource:
+    public:
+        # Where a project keeps the sources of its Git dependencies.
+        const directory: cstr = ".elisapkg/git/"
+        const commit_length: usize = 40.usize()
+
+        # Whether `address` is one elisapkg gives to Git: https, ssh or file,
+        # without a password, which the manifest would show to everyone.
+        def valid_address(address: darray[u8]&) -> bool:
+            # A host that starts with `-` could be read as an option.
+            host_start: usize = length_of_scheme(address)
+            host_start > 0.usize() and host_start < address.count and address.count <= maximum_address_bytes and address[host_start] != 45 and holds_only_plain_bytes(address) and (not ByteText::starts_with_text(address, "file://") or is_on_this_computer(address))
+
+        # Whether `address` names a user with a password, or any user of an
+        # https address, where that is usually an access token.
+        def holds_credentials(address: darray[u8]&) -> bool:
+            start: usize = length_of_scheme(address)
+            secure_shell: bool = ByteText::starts_with_text(address, "ssh://")
+            for index in start..<address.count |found: bool = false, separator: bool = false| -> found:
+                break false if address[index] == 47
+                separator <- true if address[index] == 58
+                break separator or not secure_shell if address[index] == 64
+
+        # A full commit hash, in lowercase.
+        def valid_commit(commit: darray[u8]&) -> bool:
+            return false if commit.count != commit_length
+            for index in 0..<commit.count |valid: bool = true| -> valid:
+                byte: u8 = commit[index]
+                break false if not ((byte >= 48 and byte <= 57) or (byte >= 97 and byte <= 102))
+
+        # Whether the dependency object `start..finish` is a Git dependency.
+        # The manifest may not be valid.
+        def is_declared(raw: darray[u8]&, start: usize, finish: usize) -> bool:
+            Json::object_has_key(raw, start, finish, "git")
+
+        # Read and check the address and commit of the dependency object
+        # `start..finish`.
+        def read(raw: darray[u8]&, start: usize, finish: usize, address: mutable darray[u8]&, commit: mutable darray[u8]&) -> bool can[Memory.Allocate, Abort.Panic]:
+            Json::object_string_value(raw, start, finish, "git", address) and Json::object_string_value(raw, start, finish, "rev", commit) and valid_address(address) and not holds_credentials(address) and valid_commit(commit)
+
+        # Where the project keeps the sources of `commit`.
+        def checkout(commit: darray[u8]&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            ByteText::with_bytes(ByteText::with_text([], directory), commit)
+
+        # The commit whose sources contain `path`, or empty for any other path.
+        def commit_of(path: darray[u8]&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            commit: darray[u8] =
+                start: usize = ByteText::text_length(directory)
+                finish: usize = start + commit_length
+                return [] if path.count < finish or not ByteText::starts_with_text(path, directory) or (path.count > finish and path[finish] != 47)
+                ByteText::with_range([], path, start, finish)
+            commit if valid_commit(commit) else []
+
+        # Whether a package at `origin` may depend on the folder `target`. A package
+        # from Git may use folders of its own commit, and no others.
+        def may_reach(origin: darray[u8]&, target: darray[u8]&) -> bool can[Memory.Allocate, Abort.Panic]:
+            commit: darray[u8] = commit_of(origin)
+            commit.count == 0.usize() or ByteText::equal(commit, commit_of(target))
+
+    private:
+        const maximum_address_bytes: usize = 2048.usize()
+
+        # Whether a file address has no host, as in `file:///home/me/util`.
+        # Windows signs in to the server of `file://server/share`, so a package
+        # could otherwise collect a digest of the user's password with one.
+        def is_on_this_computer(address: darray[u8]&) -> bool:
+            # `%2F` and `%5C` are the separators `/` and `\`, which Git decodes.
+            escaped: usize = ByteText::count_text(address, "%2F") + ByteText::count_text(address, "%2f") + ByteText::count_text(address, "%5C") + ByteText::count_text(address, "%5c")
+            address.count > 8.usize() and address[7] == 47 and address[8] != 47 and escaped == 0.usize()
+
+        # Only printable ASCII without a space, quote or backslash.
+        def holds_only_plain_bytes(text: darray[u8]&) -> bool:
+            for index in 0..<text.count |plain: bool = true| -> plain:
+                break false if text[index] <= 32 or text[index] >= 127 or text[index] == 34 or text[index] == 92
+
+        # The length of the scheme of `address`, or 0 when Git dependencies
+        # cannot use it. Plain http and git:// do not protect what they carry.
+        def length_of_scheme(address: darray[u8]&) -> usize:
+            8.usize() if ByteText::starts_with_text(address, "https://") else 6.usize() if ByteText::starts_with_text(address, "ssh://") else 7.usize() if ByteText::starts_with_text(address, "file://") else 0.usize()

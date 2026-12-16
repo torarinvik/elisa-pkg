@@ -20,17 +20,27 @@ include "../messages/problems.elisa"
 
 module DependencyAddition:
     public:
-        # A dependency to add: a local package or a registry requirement.
+        const enum Kind of u8:
+            Local
+            Registry
+            Git
+
+        # A dependency to add. Its kind says which of the fields are used.
         struct DependencyEdit:
             alias: mutable darray[u8]
-            local: bool
+            kind: Kind
+            # The folder of a local package, or of the sources from Git.
             dependency_path: mutable darray[u8]
+            # The versions wanted from a registry.
             requirement: mutable darray[u8]
+            # The Git repository and the full hash of the commit.
+            address: mutable darray[u8]
+            commit: mutable darray[u8]
             # Whether the entry goes under `dev-dependencies`.
             development: bool
 
-        def empty_edit(local: bool, development: bool) -> DependencyEdit:
-            DependencyEdit{alias: [], local: local, dependency_path: [], requirement: [], development: development}
+        def empty_edit(kind: Kind, development: bool) -> DependencyEdit:
+            DependencyEdit{alias: [], kind: kind, dependency_path: [], requirement: [], address: [], commit: [], development: development}
 
         # Read the local package at `path`. Without a `name` it is added under
         # the name in its own manifest.
@@ -59,7 +69,7 @@ module DependencyAddition:
                 if CliStatus::failure(apply_additions(edits, &before)) is failed:
                     return failed
                 for index in 0..<edits.count |status: i64 = CliStatus::success| -> status:
-                    status <- report_unchanged(edits[index]) if declares_same(before, edits[index]) else report_added(edits[index])
+                    status <- report_unchanged(edits[index]) if declares_same(before, edits[index]) else report_moved(edits[index]) if moves_commit(before, edits[index]) else report_added(edits[index])
 
     private:
         # Check the new dependencies against the manifest, which is kept in
@@ -83,16 +93,22 @@ module DependencyAddition:
             can Global.Read:
                 if ByteText::equal(edit.alias, root_name):
                     CliProblem::own_name_dependency()
-                elif ResolutionCommand::declares_dependency(raw, edit.alias):
+                elif ResolutionCommand::declares_dependency(raw, edit.alias) and not moves_commit(raw, edit):
                     CliProblem::dependency_already_declared(edit.alias)
-                elif edit.local and not local_dependency_matches(edit):
+                elif edit.kind == Kind.Local and not local_dependency_matches(edit):
                     report_mismatched_dependency(edit)
                 else:
                     CliStatus::success
 
         # The manifest `raw` with `edit`, or empty when it would be too large.
         def with_dependency(raw: darray[u8]&, edit: DependencyEdit&) -> darray[u8] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
-            ManifestEdits::append_path(raw, dependency_key(edit), edit.alias, edit.dependency_path) if edit.local else ManifestEdits::append_registry(raw, dependency_key(edit), edit.alias, edit.requirement)
+            if edit.kind == Kind.Local:
+                ManifestEdits::append_path(raw, dependency_key(edit), edit.alias, edit.dependency_path)
+            elif edit.kind == Kind.Registry:
+                ManifestEdits::append_registry(raw, dependency_key(edit), edit.alias, edit.requirement)
+            else:
+                kept: darray[u8] = ManifestEdits::remove(raw, edit.alias) if moves_commit(raw, edit) else raw.clone()
+                ManifestEdits::append_git(kept, dependency_key(edit), edit.alias, edit.address, edit.commit)
 
         # Take the alias of a local dependency from the manifest at its path.
         def read_alias_at_path(edit: mutable DependencyEdit&) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
@@ -112,31 +128,39 @@ module DependencyAddition:
             SemVer::parse_requirement(requirement, &parsed_requirement)
 
         # Whether the manifest already declares `edit` exactly: in the same
-        # section, from the same path or with the same version range.
+        # section, from the same path, commit or range of versions.
         def declares_same(raw: darray[u8]&, edit: DependencyEdit&) -> bool can[Memory.Allocate, Abort.Panic]:
-            # The first and last byte of the declared entry's object, or
-            # empty when the section does not declare the alias.
-            object_bounds: darray[usize] =
+            if edit.kind == Kind.Local:
+                declares_value(raw, edit, "path", edit.dependency_path)
+            elif edit.kind == Kind.Registry:
+                edit.requirement.count > 0.usize() and declares_value(raw, edit, "version", edit.requirement)
+            else:
+                declares_value(raw, edit, "git", edit.address) and declares_value(raw, edit, "rev", edit.commit)
+
+        # Whether `edit` takes another commit of a repository that the
+        # manifest already names for this dependency.
+        def moves_commit(raw: darray[u8]&, edit: DependencyEdit&) -> bool can[Memory.Allocate, Abort.Panic]:
+            edit.kind == Kind.Git and declares_value(raw, edit, "git", edit.address) and not declares_value(raw, edit, "rev", edit.commit)
+
+        # Whether the entry for `edit` in its section has `value` at `field`.
+        def declares_value(raw: darray[u8]&, edit: DependencyEdit&, field: cstr, value: darray[u8]&) -> bool can[Memory.Allocate, Abort.Panic]:
+            # The first and last byte of the entry's object.
+            object_start, object_end =
                 span_start: mutable usize = 0.usize()
                 span_end: mutable usize = 0.usize()
-                if Manifest::find_entry_span(raw, dependency_key(edit), edit.alias, &span_start, &span_end):
-                    object_start: usize =
-                        for index in span_start..<span_end |found: usize = span_end| -> found:
-                            found <- index if found == span_end and raw[index] == 123
-                    [object_start, span_end - 1.usize()]
-                else:
-                    []
-            return false if object_bounds.count == 0.usize() or (not edit.local and edit.requirement.count == 0.usize())
+                return false if not Manifest::find_entry_span(raw, dependency_key(edit), edit.alias, &span_start, &span_end)
+                for index in span_start..<span_end |opening: usize = span_end| -> (opening, span_end - 1.usize()):
+                    opening <- index if opening == span_end and raw[index] == 123
             declared: mutable darray[u8] = []
-            Json::object_string_value(raw, object_bounds[0], object_bounds[1], "path" if edit.local else "version", &declared) and ByteText::equal(declared, edit.dependency_path if edit.local else edit.requirement)
+            object_start < object_end and Json::object_string_value(raw, object_start, object_end, field, &declared) and ByteText::equal(declared, value)
 
         def report_unchanged(edit: DependencyEdit&) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             can Global.Read:
                 CliOutput::write_ok("`")
                 CliOutput::write_bytes(1, edit.alias)
                 CliOutput::write_ok("` is already a dev-dependency " if edit.development else "` is already a dependency ")
-                CliOutput::write_ok("from " if edit.local else "with version ")
-                CliOutput::write_bytes(1, edit.dependency_path if edit.local else edit.requirement)
+                CliOutput::write_ok("with version " if edit.kind == Kind.Registry else "from ")
+                write_origin(edit)
                 CliOutput::write_ok("; nothing changed\n")
                 CliStatus::success
 
@@ -203,14 +227,31 @@ module DependencyAddition:
         def report_added(edit: DependencyEdit&) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             can Global.Read:
                 CliOutput::write_ok("added ")
-                CliOutput::write_ok("local " if edit.local else "registry ")
+                CliOutput::write_ok("local " if edit.kind == Kind.Local else "registry " if edit.kind == Kind.Registry else "Git ")
                 CliOutput::write_ok("dev-dependency " if edit.development else "dependency ")
                 CliOutput::write_bytes(1, edit.alias)
-                if edit.local:
-                    CliOutput::write_ok(" from ")
-                    CliOutput::write_bytes(1, edit.dependency_path)
-                else:
-                    CliOutput::write_ok(" with requirement ")
-                    CliOutput::write_bytes(1, edit.requirement)
+                CliOutput::write_ok(" with requirement " if edit.kind == Kind.Registry else " from ")
+                write_origin(edit)
                 CliOutput::write_ok("\n")
                 CliStatus::success
+
+        def report_moved(edit: DependencyEdit&) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global.Read:
+                CliOutput::write_ok("moved ")
+                CliOutput::write_bytes(1, edit.alias)
+                CliOutput::write_ok(" to commit ")
+                CliOutput::write_bytes(1, edit.commit)
+                CliOutput::write_ok("\n")
+                CliStatus::success
+
+        # The path, the range of versions, or the repository and commit.
+        def write_origin(edit: DependencyEdit&) -> void can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global.Read:
+                if edit.kind == Kind.Local:
+                    CliOutput::write_bytes(1, edit.dependency_path)
+                elif edit.kind == Kind.Registry:
+                    CliOutput::write_bytes(1, edit.requirement)
+                else:
+                    CliOutput::write_bytes(1, edit.address)
+                    CliOutput::write_ok(" at commit ")
+                    CliOutput::write_bytes(1, edit.commit)

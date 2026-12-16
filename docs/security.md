@@ -1,7 +1,8 @@
 # Security release gates
 
-Network source acquisition is disabled in the current binary. `elisapkg fetch`
-verifies local path sources against the lockfile. When `ELISAPKG_REGISTRY_DIR`
+elisapkg does not download from a registry over the network yet. The one thing it
+downloads is a [Git dependency](#git-dependencies), at the exact commit that a
+manifest names. `elisapkg fetch` verifies local path sources against the lockfile. When `ELISAPKG_REGISTRY_DIR`
 is configured, `fetch PACKAGE VERSION` also verifies detached Ed25519
 metadata, expiry, archive size, and archive digest for a local registry
 artifact. A project can also use a [signed registry](using-a-signed-registry.md)
@@ -494,3 +495,21 @@ entries and default ACLs on trusted directories that elisapkg could create
 entries in. A same-UID race between
 the final identity comparison and `unlinkat` remains. This narrows the pathname
 window but does not make concurrent hostile same-UID mutation safe.
+
+## Git dependencies
+
+A package's manifest, also that of a dependency of a dependency, can name a Git
+repository. `fetch`, `resolve`, `add` and `update` then download it with the
+host's `git` (D-034); builds never do.
+
+- **What is trusted.** Whoever chose the commit trusts its code. There is no
+  signature that says who wrote it. The commit hash keeps the server from giving
+  you anything else, and the SHA-256 digests in `elisapkg.lock` keep everybody on
+  the same files.
+- **What a hostile repository or manifest can do.** It can make `git` contact an
+  `https` or `ssh` server of its choice, with the keys and credential helpers your
+  `git` uses for that server. It cannot run hooks, filters or submodules, write
+  outside its own folder, or name a server in a `file` address.
+- **What is checked later.** The unpacked files are recorded and compared before
+  they are locked or built, and are compiled in the same sandbox as every other
+  package.
