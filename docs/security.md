@@ -435,9 +435,15 @@ linking the verified blob and before publishing the receipt. When a package
 operation quarantines a corrupt active blob, it publishes the evidence with an exclusive hard link and refuses to replace
 an existing `<digest>.invalid` record.
 
-`cache gc --dry-run` does not delete anything. Actual cache collection remains
-disabled until it can mark live lock, lease, and installation references and
-recheck them before unlinking immutable entries.
+`cache gc` removes cache entries that the project no longer uses. The cache
+belongs to one project, so the current `elisapkg.lock` and package archive name
+everything in use. An entry is removed only when a digest in its file name is
+in neither. The lockfile must match the manifest, otherwise nothing is removed,
+and the project's lock is held from reading the lockfile to the last removal, so
+no other command can replace the lockfile meanwhile. Files with other names,
+symlinks and the quarantine directory are left alone, and a cache directory that
+is itself a symlink is refused. A removed archive that turns out to be needed is
+fetched and verified again. `--dry-run` removes nothing.
 
 Review corrections: archive, manifest, lockfile, receipt, and artifact reads
 use descriptor-relative no-follow opens for all components, including absolute

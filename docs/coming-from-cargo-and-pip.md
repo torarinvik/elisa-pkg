@@ -30,6 +30,7 @@ elisapkg does not do yet.
 | Build and run | `cargo run [-- args]` | — | `elisapkg run [-- args]` |
 | Run tests | `cargo test` | `pytest` | `elisapkg test` |
 | Remove build outputs | `cargo clean` | — | `elisapkg clean` |
+| Remove unused downloads | `cargo clean gc` (unstable) | `pip cache purge` | `elisapkg cache gc`, for one project |
 | Package a release | `cargo package [--list]` | `python -m build` | `elisapkg package [--list]` |
 | Check a release before publishing | `cargo publish --dry-run` | `twine check` | `elisapkg publish --dry-run` |
 | Install a program | `cargo install --path .` | `pip install .` | `elisapkg install --path .` |

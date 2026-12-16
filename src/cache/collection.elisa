@@ -1,0 +1,102 @@
+# Find and remove what a project's cache holds but the project no longer uses.
+#
+# `.elisapkg/cache/sha256/` keeps every archive and signed index that was ever
+# fetched or packaged, under its digest. An entry is in use while each digest in
+# its name stands in the lockfile or belongs to the current package archive.
+# `quarantine/` holds evidence of damage, and is left alone.
+include "../integrity.elisa"
+include "../platform.elisa"
+include "../project/files.elisa"
+include "../text/bytes.elisa"
+
+module CacheCollection:
+    public:
+        struct Entry:
+            path: darray[u8]
+            bytes: u64
+
+        # The unused entries in the cache of the project in the current
+        # directory, where `references` is every text that names a digest in
+        # use. Null when the cache cannot be read, or is not the project's own
+        # folder but a link to another.
+        def unused(references: darray[u8]&) -> darray[Entry]? can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            return [] if not ProjectFiles::c_string_path_occupied(store)
+            shards: darray[darray[u8]] = get names_below(ByteText::with_text([], store)) else return null
+            for index in 0..<shards.count |entries: mutable darray[Entry] = []| -> entries:
+                # Anything else was not put there by elisapkg.
+                continue if shards[index].count != shard_name_length
+                shard: darray[u8] = ProjectFiles::path_join_bytes(ByteText::with_text([], store), shards[index])
+                names: darray[darray[u8]] = get names_below(shard) else return null
+                entries <- with_unused(entries, shard, names, references)
+
+        # Remove `entry`. One that is already gone counts as removed.
+        def remove(entry: Entry&) -> bool can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            ProjectFiles::remove_known_file(entry.path)
+
+        def total_bytes(entries: darray[Entry]&) -> u64:
+            for index in 0..<entries.count |total: u64 = 0| -> total:
+                total <- total + entries[index].bytes
+
+    private:
+        const store: cstr = ".elisapkg/cache/sha256"
+        const shard_name_length: usize = 2.usize()
+        const digest_length: usize = 64.usize()
+        # Enough for the names of some ten thousand entries in one directory.
+        const listing_capacity: usize = 1048576.usize()
+
+        # The names in `directory`, which must be below the project itself.
+        def names_below(directory: darray[u8]&) -> darray[darray[u8]]? can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            listing: darray[u8] =
+                content: mutable darray[u8] = []
+                content <- content.resize(listing_capacity)
+                length: i64 =
+                    path_c: darray[u8] =
+                        canonical: mutable darray[u8] = []
+                        expected: darray[u8] =
+                            project: mutable darray[u8] = []
+                            return null if not ProjectFiles::canonical_existing_c_string_path(".", &project)
+                            ProjectFiles::path_join_bytes(project, directory)
+                        if not ProjectFiles::canonical_existing_path(directory, &canonical) or not ByteText::equal(canonical, expected):
+                            return null
+                        else:
+                            ProjectFiles::with_null_terminator(canonical)
+                    Platform::list_entry_names(((&path_c[0]).cast[cstr] can Unsafe.PointerCast), ((&content[0]).cast[mutable u8&] can Unsafe.PointerCast), listing_capacity)
+                return null if length < 0
+                ByteText::with_range([], content, 0.usize(), length.usize())
+            for index in 0..<listing.count |names: mutable darray[darray[u8]] = [], start: usize = 0.usize()| -> names:
+                continue if listing[index] != 0
+                names <- names.push(ByteText::with_range([], listing, start, index))
+                start <- index + 1.usize()
+
+        def with_unused(entries: mutable darray[Entry], shard: darray[u8]&, names: darray[darray[u8]]&, references: darray[u8]&) -> darray[Entry] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            for index in 0..<names.count |entries, shard, names, references|:
+                continue if in_use_or_foreign(names[index], references)
+                path: darray[u8] = ProjectFiles::path_join_bytes(shard, names[index])
+                size: i64 =
+                    path_c: darray[u8] = ProjectFiles::with_null_terminator(path)
+                    Platform::package_file_size((&path_c[0]).cast[cstr] can Unsafe.PointerCast)
+                entries <- entries.push(Entry{path: path, bytes: size.u64()}) if size >= 0
+            entries
+
+        def in_use_or_foreign(name: darray[u8]&, references: darray[u8]&) -> bool can[Memory.Allocate, Abort.Panic]:
+            digests: darray[darray[u8]] = digests_in(name)
+            digests.count == 0.usize() or all_referenced(digests, references)
+
+        # The digests that name a cache entry: `DIGEST`, `DIGEST.sig` or
+        # `DIGEST.DIGEST.receipt`. Nothing for any other file.
+        def digests_in(name: darray[u8]&) -> darray[darray[u8]] can[Memory.Allocate, Abort.Panic]:
+            first: darray[u8] = ByteText::with_range([], name, 0.usize(), digest_length) if name.count >= digest_length else []
+            if not Integrity::valid_sha256_hex(first):
+                []
+            elif name.count == digest_length or ByteText::range_equals_text(name, digest_length, name.count, ".sig"):
+                [first]
+            else:
+                second: darray[u8] =
+                    second_end: usize = digest_length + 1.usize() + digest_length
+                    return [] if name.count <= second_end or name[digest_length] != 46 or not ByteText::range_equals_text(name, second_end, name.count, ".receipt")
+                    ByteText::with_range([], name, digest_length + 1.usize(), second_end)
+                [first, second] if Integrity::valid_sha256_hex(second) else []
+
+        def all_referenced(digests: darray[darray[u8]]&, references: darray[u8]&) -> bool:
+            for index in 0..<digests.count |found: bool = true| -> found:
+                break false if not ByteText::contains(references, digests[index])

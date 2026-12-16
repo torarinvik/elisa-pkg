@@ -1,0 +1,118 @@
+# `elisapkg cache`: check the project's cache, or remove what it no longer uses.
+include "../../cache/collection.elisa"
+include "../../integrity.elisa"
+include "../../platform.elisa"
+include "../../project/files.elisa"
+include "../../project/lock_validation.elisa"
+include "../../project/manifest.elisa"
+include "../../project/transaction.elisa"
+include "../../text/bytes.elisa"
+include "../maintenance.elisa"
+include "../messages/problems.elisa"
+include "../output.elisa"
+include "../project_context.elisa"
+include "../status.elisa"
+
+module CacheCommand:
+    public:
+        def run(argument_count: i64, slots: cstr&&, start: darray[u8]&) -> CliStatus::ExitStatus can[Global{Read,Write}, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global{Read,Write}:
+                action: cstr = slots[2].cast[cstr] if argument_count >= 3 else ""
+                collect: bool = Platform::c_string_equal(action, "gc")
+                dry_run: bool = argument_count == 4 and Platform::c_string_equal(slots[3].cast[cstr], "--dry-run")
+                if argument_count == 3 and Platform::c_string_equal(action, "verify"):
+                    MaintenanceCommand::verify_cache(start)
+                elif collect and dry_run:
+                    preview(start)
+                elif collect and argument_count == 3:
+                    collect_claimed(start)
+                elif argument_count >= 3 and not collect and not Platform::c_string_equal(action, "verify"):
+                    CliProblem::unknown_action("cache", action)
+                else:
+                    CliProblem::invalid_arguments("cache", "`cache` takes `verify`, `gc` or `gc --dry-run`")
+
+    private:
+        # List the unused entries, and change nothing.
+        def preview(start: darray[u8]&) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global.Read:
+                entries: darray[CacheCollection::Entry] =
+                    references: mutable darray[u8] = []
+                    status: CliStatus::ExitStatus = read_references(start, &references)
+                    if status != CliStatus::success:
+                        return status
+                    else:
+                        get CacheCollection::unused(references) else return unreadable()
+                for index in 0..<entries.count |entries|:
+                    CliOutput::write_bytes(1, entries[index].path)
+                    CliOutput::write_ok("\n")
+                report("would remove ", entries.count, CacheCollection::total_bytes(entries))
+
+        # Hold the project's lock, so that no other command replaces the
+        # lockfile while entries are chosen and removed.
+        def collect_claimed(start: darray[u8]&) -> CliStatus::ExitStatus can[Global{Read,Write}, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global{Read,Write}:
+                return CliProblem::missing_manifest() if not ProjectContext::manifest_exists()
+                return CliStatus::operation_failed if not ProjectTransaction::claim_project()
+                status: CliStatus::ExitStatus = collect(start)
+                status if ProjectTransaction::release_project() else CliStatus::operation_failed
+
+        def collect(start: darray[u8]&) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global.Read:
+                entries: darray[CacheCollection::Entry] =
+                    references: mutable darray[u8] = []
+                    status: CliStatus::ExitStatus = read_references(start, &references)
+                    if status != CliStatus::success:
+                        return status
+                    else:
+                        get CacheCollection::unused(references) else return unreadable()
+                for index in 0..<entries.count |entries|:
+                    if not CacheCollection::remove(entries[index]):
+                        CliOutput::write_error("error: could not remove ")
+                        CliOutput::write_bytes(2, entries[index].path)
+                        CliOutput::write_error("\n")
+                        return CliStatus::operation_failed
+                report("removed ", entries.count, CacheCollection::total_bytes(entries))
+
+        # Read every text that names a digest in use: the lockfile, which must
+        # match the manifest, and the digest of the package archive.
+        def read_references(start: darray[u8]&, references: mutable darray[u8]&) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global.Read:
+                status: CliStatus::ExitStatus = read_current_lock(start, references)
+                append_package_digest(references) if status == CliStatus::success
+                status
+
+        def read_current_lock(start: darray[u8]&, lock: mutable darray[u8]&) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global.Read:
+                return CliProblem::missing_manifest() if not ProjectContext::manifest_exists()
+                manifest: mutable darray[u8] = []
+                name: mutable darray[u8] = []
+                version: mutable darray[u8] = []
+                return CliProblem::invalid_manifest() if not ProjectFiles::read_project_document("elisapkg.json", &manifest) or not ProjectManifest::validate_at(manifest, start, &name, &version)
+                if not ProjectFiles::read_project_document("elisapkg.lock", lock) or not LockValidation::matches_manifest(manifest, lock, name, version, start):
+                    CliProblem::lock_out_of_date(CliStatus::resolution_failed)
+                else:
+                    CliStatus::success
+
+        # The package archive in `.elisapkg` is in use as well.
+        def append_package_digest(references: mutable darray[u8]&) -> void can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            digest: mutable darray[u8] = []
+            archived: bool =
+                archive: mutable darray[u8] = []
+                Platform::read_bounded_file(ByteText::with_text([], ".elisapkg/package.tar"), Integrity::maximum_input, &archive) and Integrity::sha256_hex(archive, &digest)
+            ByteText::append(references, digest) if archived
+
+        def unreadable() -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global.Read:
+                CliOutput::write_error("error: cannot read the project's cache in .elisapkg/cache, or it is a link to another folder; nothing was removed\n")
+                CliStatus::operation_failed
+
+        def report(action: cstr, count: usize, bytes: u64) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global.Read:
+                if count == 0.usize():
+                    CliOutput::write_ok("the cache holds nothing unused\n")
+                else:
+                    line: darray[u8] =
+                        counted: darray[u8] = ByteText::with_text(ByteText::with_decimal(ByteText::with_text([], action), count.u64()), " unused file from the cache, " if count == 1.usize() else " unused files from the cache, ")
+                        ByteText::with_text(ByteText::with_decimal(counted, (bytes + 1023) / 1024), " KiB\n")
+                    CliOutput::write_bytes(1, line)
+                CliStatus::success
