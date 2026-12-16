@@ -532,6 +532,12 @@ with tempfile.TemporaryDirectory(prefix='cli-review-', dir=ROOT / 'build') as di
     nested = subprocess.run([BIN, 'check-manifest', '--workspace'], cwd=workspace / 'app/src',
                             capture_output=True, text=True, timeout=120, check=True)
     assert (nested.stdout, nested.stderr) == (checked.stdout, checked.stderr), nested
+    # Without it, the search for a project ends at the workspace, not at the
+    # project of this test's own repository, which lies further up.
+    (workspace / 'notes').mkdir()
+    for folder in (workspace, workspace / 'notes'):
+        unspecified = subprocess.run([BIN, 'check-manifest'], cwd=folder, capture_output=True, text=True, timeout=120, check=False)
+        assert unspecified.returncode == 2 and 'there is a workspace here; add --workspace' in unspecified.stderr, (folder, unspecified)
     run([BIN, 'resolve', '--workspace'], cwd=workspace, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     assert (workspace / 'app/elisapkg.lock').exists() and (workspace / 'util/elisapkg.lock').exists()
     for arguments in (['update', '--workspace'], ['update', '--dry-run', '--color', 'never', '--workspace']):
@@ -554,6 +560,12 @@ with tempfile.TemporaryDirectory(prefix='cli-review-', dir=ROOT / 'build') as di
         assert 'error: elisapkg-workspace.json is not valid: ' in refused.stderr, (members, refused)
         assert problem in refused.stderr, (members, refused)
     # The first failing member stops the run with its status.
+    # A member may not be a link, which could lead out of the workspace.
+    (workspace / 'link').symlink_to(workspace / 'app')
+    workspace_file.write_text('{"schema-version": 1, "members": ["link"]}\n')
+    linked_member = subprocess.run([BIN, 'check-manifest', '--workspace'], cwd=workspace, capture_output=True, text=True, timeout=120, check=False)
+    assert linked_member.returncode == 2 and 'workspace member `link` is not a package directory' in linked_member.stderr, linked_member
+    (workspace / 'link').unlink()
     workspace_file.write_text('{"schema-version": 1, "members": ["missing", "app"]}\n')
     stopped = subprocess.run([BIN, 'check-manifest', '--workspace'], cwd=workspace,
                              capture_output=True, text=True, timeout=120, check=False)

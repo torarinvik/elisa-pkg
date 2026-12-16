@@ -103,6 +103,15 @@ def check_help(work, home):
         assert result.returncode == 2 and f'expected a command before `{arguments[0]}`' in result.stderr, result
     result = elisapkg(['build', '--manifest-path', 'nowhere'], work / 'app', home)
     assert result.returncode == 2 and 'the project path `nowhere` is no directory' in result.stderr, result
+    # A typed path may climb and follow links, in both its forms.
+    (work / 'linked-app').symlink_to(work / 'app')
+    for path in ('../app', '../app/elisapkg.json', '../linked-app', '../linked-app/elisapkg.json', '.', 'elisapkg.json', '..//app/'):
+        result = elisapkg(['check-manifest', '--manifest-path', path], work / 'app', home)
+        assert (result.returncode, result.stdout) == (0, 'manifest valid: elisapkg.json\n'), (path, result)
+    for path in ('..', '../elisapkg.json', '../app/src/main.elisa', '../linked-app/nothing'):
+        result = elisapkg(['check-manifest', '--manifest-path', path], work / 'app', home)
+        assert result.returncode == 2, (path, result)
+    (work / 'linked-app').unlink()
     red = elisapkg(['--color', 'always', 'nothing'], work, home)
     assert '\x1b[1;31merror\x1b[0m: unknown command `nothing`' in red.stderr, red
     assert '-q, --quiet' in elisapkg(['help', 'build'], work, home).stdout

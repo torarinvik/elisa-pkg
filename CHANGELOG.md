@@ -95,6 +95,10 @@ change behaviour.
 
 ### Fixed
 
+- `--manifest-path` and `install --path` accept a path with `..` or a symbolic
+  link in it, such as `../app`.
+- A command run in a workspace folder no longer picks up an unrelated project
+  further up; it says to add `--workspace`.
 - Editing `elisapkg.json` without changing dependencies no longer stops builds
   of a project with registry packages until you run `elisapkg resolve`.
 - A damaged `elisapkg.lock`, or one with merge conflicts, is an error. It used to
