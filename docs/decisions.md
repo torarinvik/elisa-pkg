@@ -786,3 +786,22 @@ Fixture: `scripts/tuf/commands/removal_regression.py`.
 Fixtures: `scripts/tuf/project_regression.py`,
 `scripts/tuf/commands/resolve_regression.py` and
 `scripts/tuf/commands/fetch_regression.py`.
+
+## D-032: registry files are downloaded with the host's curl
+
+macOS, Windows and most Linux systems come with curl. It brings TLS, proxies and
+the system's certificates, and it runs as a process of its own. A TLS library
+inside elisapkg would have to be updated with every security fix.
+
+- **A server is only a source of bytes.** Each file takes the same path through
+  the signature checks as one from a folder.
+- **HTTPS only, and no redirects.** The user's curl settings file is not read,
+  since it could allow either or skip the check of the server's certificate.
+- **Only 404 means that a file is absent.** The search for newer root files ends
+  at the first absent one. If any error ended it, a server could hide that a
+  stolen key was replaced.
+- **Nothing can switch it on yet.** A location is a folder or a server by its
+  type, not by how its text looks. Commands create only folders, so an address in
+  `ELISAPKG_REGISTRY_DIR` is just a folder that does not exist.
+
+Fixture: `scripts/tuf/downloads/download_regression.py`.
