@@ -20,10 +20,11 @@ module ProjectContext:
         # manifest from a subdirectory. Discovery stops below a directory
         # that another user owns or can write to, so a manifest placed in a
         # shared directory such as /tmp is never picked up, and it stays in
-        # the current directory when no manifest is found.
+        # the current directory when no manifest is found. It also stops at a
+        # workspace: a project further up is not the one that was meant.
         def enter_enclosing_project() -> void can[Global.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             note_starting_directory() can Global.Write
-            return if ProjectFiles::c_string_path_occupied("elisapkg.json") or ProjectFiles::c_string_path_occupied("manifest.json")
+            return if ProjectFiles::c_string_path_occupied("elisapkg.json") or ProjectFiles::c_string_path_occupied("manifest.json") or ProjectFiles::c_string_path_occupied(ProjectWorkspace::file_name)
             enter_enclosing_directory(false)
 
         # Move to the nearest directory that holds elisapkg-workspace.json, in
@@ -73,33 +74,26 @@ module ProjectContext:
             # rather than silently preferring one based on filename order.
             current and not legacy
 
+        # Enter the project at the path the user typed: its directory, or the
+        # elisapkg.json in it. The path may hold `..` and symbolic links, as
+        # for any other program.
         def change_to_manifest_path(path: darray[u8]&) -> bool can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
-            return false if not ProjectFiles::valid_path_bytes(path)
-            path_c: darray[u8] = ProjectFiles::with_null_terminator(path)
-            selected_path: cstr = (&path_c[0]).cast[cstr] can Unsafe.PointerCast
-            # The offset of the last `/`, or `path.count` when there is none.
-            last_separator: usize = for index in 0..<path.count |last: usize = path.count| -> last:
-                last <- index if path[index] == 47
-            if Platform::change_directory(selected_path) == 0:
-                true
-            else:
-                # A file-form manifest path is accepted only when its basename is the
-                # package manifest. Otherwise a typo such as `--manifest-path settings.json`
-                # would silently switch to a different `elisapkg.json` in the same parent.
-                manifest_leaf: darray[u8] =
-                    leaf_start: usize = 0.usize() if last_separator == path.count else last_separator + 1.usize()
-                    [path[index] for index in leaf_start..<path.count]
-                if not ByteText::equal_text(manifest_leaf, "elisapkg.json") or not ProjectFiles::c_string_file_exists(selected_path):
-                    false
-                else:
-                    parent: darray[u8] =
-                        if last_separator == path.count:
-                            [46]
-                        elif last_separator == 0.usize():
-                            [47]
-                        else:
-                            [path[index] for index in 0..<last_separator]
-                    change_directory(parent)
+            return true if change_to_typed_directory(path)
+            # A file-form manifest path is accepted only when its basename is the
+            # package manifest. Otherwise a typo such as `--manifest-path settings.json`
+            # would silently switch to a different `elisapkg.json` in the same parent.
+            parent, manifest_leaf =
+                # The offset of the last `/`, or `path.count` when there is none.
+                last_separator: usize = for index in 0..<path.count |last: usize = path.count| -> last:
+                    last <- index if path[index] == 47
+                directory: darray[u8] = [46] if last_separator == path.count else [47] if last_separator == 0.usize() else [path[index] for index in 0..<last_separator]
+                (directory, [path[index] for index in 0..<path.count if last_separator == path.count or index > last_separator])
+            ByteText::equal_text(manifest_leaf, "elisapkg.json") and change_to_typed_directory(parent) and ProjectFiles::c_string_file_exists("elisapkg.json")
+
+        # Enter a workspace member. Unlike a path the user typed, it may not
+        # lead out of the workspace, so symbolic links are refused.
+        def change_to_member(path: darray[u8]&) -> bool can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            change_directory(path)
 
         def load_package(start: darray[u8]&) -> bool can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             _ = start
@@ -111,8 +105,8 @@ module ProjectContext:
             ProjectFiles::read_c_string_into("elisapkg.json", &raw) and raw.count > 0.usize() and ProjectManifest::validate(raw, &name, &version)
 
     private:
-        # Move to the nearest parent directory that holds a manifest, or a
-        # workspace file when `workspace` is set. Stay here without one.
+        # Move to the nearest parent directory that holds a manifest or a
+        # workspace file, or only the latter when `workspace` is set. Stay here without one.
         def enter_enclosing_directory(workspace: bool) -> void can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             found: darray[u8] =
                 start: mutable darray[u8] = []
@@ -123,7 +117,7 @@ module ProjectContext:
                         depth <- depth + 1
                         parent: darray[u8] = parent_directory(candidate)
                         break found if parent.count == 0.usize() or not directory_trusted(parent)
-                        if (path_occupied_in(parent, ProjectWorkspace::file_name) if workspace else holds_manifest(parent)):
+                        if (path_occupied_in(parent, ProjectWorkspace::file_name) if workspace else holds_manifest(parent) or path_occupied_in(parent, ProjectWorkspace::file_name)):
                             found <- parent
                             break found
                         candidate <- parent
@@ -165,6 +159,10 @@ module ProjectContext:
         def directory_trusted(path: darray[u8]&) -> bool can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             path_c: darray[u8] = ProjectFiles::with_null_terminator(path)
             Platform::directory_alone_trusted((&path_c[0]).cast[cstr] can Unsafe.PointerCast)
+
+        def change_to_typed_directory(path: darray[u8]&) -> bool can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            canonical: mutable darray[u8] = []
+            ProjectFiles::canonical_existing_path(path, &canonical) and change_directory(canonical)
 
         def change_directory(path: darray[u8]&) -> bool can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             return false if not ProjectFiles::valid_path_bytes(path)
