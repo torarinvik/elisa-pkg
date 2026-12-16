@@ -171,7 +171,8 @@ result, as the compiler's `docs/development/windows.md` describes:
 2. A `windows-latest` job installs MSYS2's CLANG64 clang, lld, LLVM and Z3 and
    links the compiler in a checkout of the same compiler commit. It checks that
    the compiler builds and runs a program, builds elisapkg, and runs
-   `scripts/windows_smoke.sh`.
+   `scripts/windows_smoke.sh`. Last, it packs a toolchain bundle, installs it in
+   the user folder, and uses the installed elisapkg from PowerShell.
 
 The full `scripts/test.sh` suite depends on POSIX permission bits and does not
 run on Windows. The smoke test covers creating and building projects, path

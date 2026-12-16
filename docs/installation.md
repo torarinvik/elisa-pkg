@@ -125,9 +125,9 @@ python3 scripts/install-toolchain.py pack "$ELISA_COMPILER_ROOT" build/elisapkg.
 
 ### Build both programs for Windows
 
-`bootstrap` does not support Windows. Get a Windows Stage1 compiler as the Elisa compiler's `docs/development/windows.md`
-describes: compile the compiler and its runtime for Windows on a macOS or
-Linux host, then link them in a checkout of the same commit on Windows with
+`bootstrap` does not support Windows. Get a Windows Stage1 compiler as the Elisa
+compiler's `docs/development/windows.md` describes: compile the compiler and its
+runtime for Windows on a macOS or Linux host, then link them in a checkout of the same commit on Windows with
 `scripts/link_windows_stage1.sh`. That writes `bin/elisac-stage1.exe` and
 `build/runtime/elisacore_runtime.o`. Such a compiler has no seed record, so
 set `ELISA_ALLOW_STALE_STAGE1=1` before you build:
