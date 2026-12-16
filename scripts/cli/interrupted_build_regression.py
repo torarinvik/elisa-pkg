@@ -62,6 +62,8 @@ def kill_build(project, *options):
         pass
     while running(compiler):
         time.sleep(0.005)
+    # Nobody else removes the file that the compiler's process keeps in /tmp.
+    Path(f'/tmp/elisa-stage1-callback-{compiler}.c').unlink(missing_ok=True)
     assert scratch(project), 'a killed build left nothing to remove'
 
 
