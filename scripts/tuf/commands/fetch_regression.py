@@ -93,6 +93,16 @@ def check_questions(client: Fetching) -> None:
     client.run("add a package without releases", 3, "`empty` has no stable release", "add", "empty")
     client.run("fetch one package", 2, "elisapkg add", "fetch", "alpha", "1.0.0")
     client.away("no folder", 3, "set ELISAPKG_REGISTRY_DIR", "info", "alpha")
+    # One bad release list hides its own package and no other.
+    listed = max(client.folder.glob("*.package-beta.json"), key=lambda path: int(path.name.split(".")[0]))
+    good = listed.read_bytes()
+    listed.write_bytes(good.replace(b"2099", b"2098"))
+    client.run("search with a changed list", 0, 'alpha = "1.10.0"\nnote: 1 matching name(s) were left out', "search", "a")
+    client.run("info with a changed list", 5, "is refused", "info", "beta")
+    client.run("info about the package that needs it", 0, "latest: 1.10.0", "info", "alpha")
+    client.run("outdated with a changed list", 5, "is refused", "outdated")
+    listed.write_bytes(good)
+    client.run("search as before", 0, 'beta = "1.0.0"\n', "search", "a")
 
 
 def check_tampering(client: Fetching) -> None:

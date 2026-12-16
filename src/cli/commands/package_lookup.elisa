@@ -2,7 +2,6 @@
 #
 # `info`, `search`, `outdated` and `add` ask here, so they give the same answers
 # for a signed registry as for an older one. Failures are reported here too.
-include "../../platform/path_order.elisa"
 include "../../project/signed/tuf_project.elisa"
 include "../../registry.elisa"
 include "../../registry/configuration.elisa"
@@ -12,7 +11,7 @@ include "../../resolution/semver.elisa"
 include "../../resolution/solver.elisa"
 include "../../text/bytes.elisa"
 include "../../tuf.elisa"
-include "../../tuf/delegations.elisa"
+include "../../tuf/catalog.elisa"
 include "../messages/problems.elisa"
 include "../messages/registry_refusal.elisa"
 include "../messages/signed_resolution_failure.elisa"
@@ -20,6 +19,15 @@ include "../status.elisa"
 
 module PackageLookup:
     public:
+        # A package that a search found, with its newest release.
+        struct Found:
+            name: darray[u8]
+            # The newest stable release that is not yanked, or empty.
+            newest: darray[u8]
+            # Whether its signed release list is good. Otherwise `newest` says
+            # nothing.
+            verified: bool
+
         # Read the versions of `package`, oldest first. A package that has none
         # yet gives an empty list.
         def read(package: darray[u8]&, listed: mutable NewestRelease::SignedVersions&) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
@@ -39,52 +47,81 @@ module PackageLookup:
                 _ = NewestRelease::newest_offered(listed, latest)
                 status
 
+        # The same for each of `packages`, in that order. A signed registry is
+        # refreshed only once for all of them.
+        def find_all(packages: darray[darray[u8]]&, newest: mutable darray[darray[u8]]&) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global.Read:
+                # Without names, every package of the registry would be read.
+                return CliStatus::success if packages.count == 0.usize()
+                listings: mutable darray[TufClient::Listing] = []
+                if uses_signed_registry():
+                    if CliStatus::failure(browse(packages, [], &listings)) is failed:
+                        return failed
+                for index in 0..<packages.count |newest, listings| -> CliStatus::success:
+                    latest: mutable darray[u8] = []
+                    if CliStatus::failure(newest_listed(listings[index], &latest) if listings.count > 0.usize() else find(packages[index], &latest)) is failed:
+                        return failed
+                    newest.push(latest)
+
         def uses_signed_registry() -> bool can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             TufProject::is_required([])
 
-        # The packages of the signed registry whose names contain `query`, in
-        # byte order. Unlike the folders of an older registry, the list itself
-        # is signed.
-        def matching_signed(query: darray[u8]&, names: mutable darray[darray[u8]]&) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+        # The packages of the signed registry whose names contain `query`.
+        # Unlike the folders of an older registry, the list itself is signed.
+        def search_signed(query: darray[u8]&, found: mutable darray[Found]&) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             can Global.Read:
-                found: darray[darray[u8]] =
-                    every: darray[darray[u8]] =
-                        collection: mutable TufClient::Collection = TufClient::empty_collection()
-                        if CliStatus::failure(collect([], &collection)) is failed:
-                            return failed
-                        TufDelegations::packages(collection.targets)
-                    [every[index].clone() for index in 0..<every.count if ByteText::contains(every[index], query)]
-                names <-
-                    order: mutable darray[usize] = [index for index in 0..<found.count]
-                    CollectedPathOrder::sort_indices(&order, found)
-                    [found[order[index]].clone() for index in 0..<order.count]
+                listings: mutable darray[TufClient::Listing] = []
+                if CliStatus::failure(browse([], query, &listings)) is failed:
+                    return failed
+                found <-
+                    for index in 0..<listings.count |matches: mutable darray[Found] = []| -> matches:
+                        latest: mutable darray[u8] = []
+                        _ = NewestRelease::newest_offered(versions(listings[index]), &latest)
+                        matches <- matches.push(Found{name: listings[index].name.clone(), newest: latest, verified: is_usable(listings[index])})
                 CliStatus::success
 
     private:
-        # Refresh the signed registry and read what `wanted` leads to.
-        def collect(wanted: darray[Solver::Constraint], collection: mutable TufClient::Collection&) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+        # Refresh the signed registry, and read the named packages or those
+        # whose names contain `part`.
+        def browse(names: darray[darray[u8]]&, part: darray[u8]&, listings: mutable darray[TufClient::Listing]&) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             can Global.Read:
-                outcome: TufClient::Outcome = |collection|
+                outcome: TufClient::Outcome = |listings|
                     folder: mutable darray[u8] = []
                     return SignedResolutionFailure::no_folder() if not RegistryConfiguration::configured_root(&folder)
-                    TufClient::collect(TufProject::registry_name(), folder, TufClient::Origin.Registry, wanted, collection)
-                CliStatus::success if outcome.code == TufClient::Code.Ok or outcome.refusal == Tuf::ValidationCode.UnpublishedPackage else RegistryRefusal::registry_problem(TufProject::registry_name(), outcome)
+                    TufClient::browse(TufProject::registry_name(), folder, names, part, listings)
+                CliStatus::success if outcome.code == TufClient::Code.Ok else RegistryRefusal::registry_problem(TufProject::registry_name(), outcome)
+
+        # A package without releases is no problem, it just has none.
+        def is_usable(listing: TufClient::Listing&) -> bool:
+            listing.outcome.code == TufClient::Code.Ok or listing.outcome.refusal == Tuf::ValidationCode.UnpublishedPackage
 
         def read_signed(package: darray[u8]&, listed: mutable NewestRelease::SignedVersions&) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             can Global.Read:
-                releases: darray[Solver::Candidate] =
-                    collection: mutable TufClient::Collection = TufClient::empty_collection()
-                    if CliStatus::failure(collect([Solver::Constraint{package: package.clone(), requirement: ByteText::with_text([], "*")}], &collection)) is failed:
+                listings: mutable darray[TufClient::Listing] = []
+                _ = |listings|
+                    names: darray[darray[u8]] = [package.clone() for index in 0..<1]
+                    if CliStatus::failure(browse(names, [], &listings)) is failed:
                         return failed
-                    [collection.candidates[index] for index in 0..<collection.candidates.count if ByteText::equal(collection.candidates[index].package, package)]
-                # How many releases are older gives each one its place.
-                places: darray[usize] = [older_count(releases, index) for index in 0..<releases.count]
-                for place in 0..<releases.count |listed| -> CliStatus::success:
-                    for index in 0..<releases.count |listed|:
-                        if places[index] == place:
-                            ByteText::append(&listed.versions, SemVer::text(releases[index].version))
-                            listed.versions.push(10)
-                            listed.yanked_flags.push(1.u8() if releases[index].yanked else 0.u8())
+                    names.count
+                listed <- versions(listings[0])
+                CliStatus::success if is_usable(listings[0]) else RegistryRefusal::registry_problem(TufProject::registry_name(), listings[0].outcome)
+
+        def newest_listed(listing: TufClient::Listing&, latest: mutable darray[u8]&) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global.Read:
+                _ = NewestRelease::newest_offered(versions(listing), latest)
+                CliStatus::success if is_usable(listing) else RegistryRefusal::registry_problem(TufProject::registry_name(), listing.outcome)
+
+        # The versions in a release list, oldest first.
+        def versions(listing: TufClient::Listing&) -> NewestRelease::SignedVersions can[Memory.Allocate, Abort.Panic]:
+            releases: darray[Solver::Candidate] = TufCatalog::candidates(listing.metadata, listing.name, TufProject::registry_name()) if listing.metadata.count > 0.usize() else []
+            # How many releases are older gives each one its place.
+            places: darray[usize] = [older_count(releases, index) for index in 0..<releases.count]
+            for place in 0..<releases.count |listed: mutable NewestRelease::SignedVersions = NewestRelease::SignedVersions{versions: [], yanked_flags: []}| -> listed:
+                for index in 0..<releases.count |listed|:
+                    if places[index] == place:
+                        ByteText::append(&listed.versions, SemVer::text(releases[index].version))
+                        listed.versions.push(10)
+                        listed.yanked_flags.push(1.u8() if releases[index].yanked else 0.u8())
 
         def older_count(releases: darray[Solver::Candidate]&, wanted: usize) -> usize can[Memory.Allocate, Abort.Panic]:
             for index in 0..<releases.count |older: usize = 0.usize()| -> older:

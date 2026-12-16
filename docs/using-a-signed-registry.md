@@ -62,6 +62,8 @@ copy in the project has expired, builds say so. Run `elisapkg fetch` again.
 
 ## Limits
 
+- `search` leaves out packages whose release list is expired or changed, and says
+  how many.
 - All packages of a project come from one registry.
 - Once you trust a root for `primary`, every project uses the signed registry.
   Locks from the [older test registry](registry.md) are refused then.

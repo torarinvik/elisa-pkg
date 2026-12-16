@@ -9,6 +9,7 @@ include "../../resolution/solver.elisa"
 include "../../text/bytes.elisa"
 include "../../tuf.elisa"
 include "../../tuf/catalog.elisa"
+include "../../tuf/delegations.elisa"
 include "../../tuf/header.elisa"
 include "../../tuf/refresh.elisa"
 include "./store.elisa"
@@ -59,6 +60,13 @@ module TufClient:
             timestamp: mutable darray[u8]
             snapshot: mutable darray[u8]
 
+        # What a look at one package gave. The release list is empty unless the
+        # outcome is good. A package without releases is refused as unpublished.
+        struct Listing:
+            name: darray[u8]
+            metadata: darray[u8]
+            outcome: Outcome
+
         def empty_collection() -> Collection can[Memory.Allocate, Abort.Panic]:
             Collection{packages: [], candidates: [], targets: [], timestamp: [], snapshot: []}
 
@@ -86,6 +94,16 @@ module TufClient:
             # Packages of a refused refresh must not be used by mistake.
             collection <- empty_collection() if outcome.code != Code.Ok
             outcome
+
+        # Refresh `registry` from `folder`, and read the release lists of the
+        # packages in `names`, in that order, or of every package whose name
+        # contains `part` when there are no names. What they depend on is not
+        # read, and one bad list does not keep the others from being read.
+        def browse(registry: darray[u8]&, folder: darray[u8]&, names: darray[darray[u8]]&, part: darray[u8]&, listings: mutable darray[Listing]&) -> Outcome can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Console.Write]:
+            lock: i64 = TufStore::lock(registry)
+            return store_failure(TufStore::Code.Unavailable) if lock < 0
+            browsed: Outcome = browse_locked(registry, folder, names, part, listings)
+            browsed if Platform::close_file_descriptor(lock) == 0 else store_failure(TufStore::Code.Unavailable)
 
         # Read the registry's own files for whoever runs it. `now` becomes the
         # time to judge expiry by. Only the root must not have expired, since
@@ -152,6 +170,32 @@ module TufClient:
                 trusted.timestamp.resize(0)
                 trusted.snapshot.resize(0)
             store_failure(loaded) if loaded != TufStore::Code.Ok else finish(TufRefresh::begin(trusted, registry.clone(), now), folder, origin, roots, collection)
+
+        def browse_locked(registry: darray[u8]&, folder: darray[u8]&, names: darray[darray[u8]]&, part: darray[u8]&, listings: mutable darray[Listing]&) -> Outcome can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Console.Write]:
+            now: mutable u64 = 0.u64()
+            trusted: mutable TufRefresh::Files = TufRefresh::no_files()
+            loaded: TufStore::Code = TufStore::load(registry, &trusted, &now)
+            store_failure(loaded) if loaded != TufStore::Code.Ok else read_listings(TufRefresh::begin(trusted, registry.clone(), now), folder, names, part, listings)
+
+        def read_listings(refresh: mutable TufRefresh::Refresh, folder: darray[u8]&, names: darray[darray[u8]]&, part: darray[u8]&, listings: mutable darray[Listing]&) -> Outcome can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Console.Write]:
+            refreshed: Outcome = take_files(&refresh, folder)
+            if refreshed.code != Code.Ok:
+                refreshed
+            else:
+                listings <- |refresh|
+                    wanted: darray[darray[u8]] =
+                        every: darray[darray[u8]] = TufDelegations::packages(refresh.current.targets) if names.count == 0.usize() else []
+                        [every[index].clone() for index in 0..<every.count if ByteText::contains(every[index], part)] if names.count == 0.usize() else [names[index].clone() for index in 0..<names.count]
+                    for index in 0..<wanted.count |refresh, found: mutable darray[Listing] = []| -> found:
+                        found <- found.push(read_listing(&refresh, folder, wanted[index]))
+                refreshed if TufStore::save_finished(refresh.registry, refresh.current, refresh.now) else store_failure(TufStore::Code.Unavailable)
+
+        def read_listing(refresh: mutable TufRefresh::Refresh&, folder: darray[u8]&, name: darray[u8]&) -> Listing can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Console.Write]:
+            outcome: Outcome = |refresh|
+                found: Tuf::ValidationCode = TufRefresh::look_up(refresh, name)
+                judged(found, name.clone()) if found != Tuf::ValidationCode.WellFormed else take_files(refresh, folder)
+            TufRefresh::give_up_package(refresh)
+            Listing{name: name.clone(), metadata: refresh.current.package.clone() if outcome.code == Code.Ok else [], outcome: outcome}
 
         # Run a refresh to its end, and keep its files only when all are good.
         def finish(refresh: mutable TufRefresh::Refresh, folder: darray[u8]&, origin: Origin, roots: darray[Solver::Constraint]&, collection: mutable Collection&) -> Outcome can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Console.Write]:
