@@ -112,14 +112,18 @@ check "add it as a dependency" "$BIN" add --path '..\nested\shapes'
 check "the manifest has a portable path" grep -F '../nested/shapes' elisapkg.json
 cd ..
 
-# A new folder on the system drive, which every account can change. The project is
-# refused with a command that, pasted into PowerShell, makes it usable.
+# A new folder on the system drive, which every account can change. It is judged
+# by its owner, so a project there is usable until the folder is someone else's.
 SYSTEM_WORK="$(mktemp -d /c/elisapkg-smoke.XXXXXX)"
-(cd "$SYSTEM_WORK" && mkdir project && cd project && "$BIN" init --name project) > /dev/null 2>&1 || true
-cd "$SYSTEM_WORK/project"
-check "refuse a folder others can change" refused "icacls" "$BIN" build
-MSYS2_ARG_CONV_EXCL="*" check "run the suggested command" /c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe -NoProfile -Command "$(grep -F 'icacls' "$WORK/out.txt")"
-check "build there afterwards" "$BIN" build
+cd "$SYSTEM_WORK"
+check "create a project on the system drive" "$BIN" new project
+cd project
+check "build there" "$BIN" build
+cd src
+check "find the project from a folder in it" "$BIN" build
+cd ..
+MSYS2_ARG_CONV_EXCL="*" check "give the folder to another account" icacls.exe "$(cygpath -w "$SYSTEM_WORK")" /setowner "*S-1-5-20"
+check "refuse it then" refused "that belongs to you" "$BIN" build
 cd "$WORK"
 
 # A workspace, and one package of it by name.

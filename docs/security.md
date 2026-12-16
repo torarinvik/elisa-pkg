@@ -66,11 +66,13 @@ new entries, as a drive root grants, reads as a sticky directory. Symbolic
 links and junctions both read as links, so no-follow walks refuse them.
 A directory that must be private (mode `0700` on other systems) is created with
 an access list of its own, which allows only the user, SYSTEM and the
-Administrators group. Otherwise it would copy its parent's, and many folders
-outside the home folder let every account add files. A folder made directly on
-the system drive, such as `C:\projects`, even lets every account change what is in
-it; a project there is refused until that access is taken away, and the error
-shows the command.
+Administrators group. Otherwise it would copy its parent's, and most folders
+outside the home folder let every account add or change files.
+
+For that reason a project's folder on Windows is judged by its owner, as Git
+does: it must belong to the user or the system, but others may be able to change
+it ([D-033](decisions.md#d-033-a-project-folder-on-windows-is-judged-by-its-owner)).
+On a computer you share, keep projects in your home folder.
 
 Local installation checks the nearest existing prefix ancestor before creating
 directories. Existing path components must be real directories owned by root or

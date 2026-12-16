@@ -815,3 +815,25 @@ inside elisapkg would have to be updated with every security fix.
   `ELISAPKG_REGISTRY_DIR` is just a folder that does not exist.
 
 Fixture: `scripts/tuf/downloads/download_regression.py`.
+
+## D-033: a project folder on Windows is judged by its owner
+
+On macOS and Linux a project is refused when other users can change its folder or
+one above it. Windows gives every account that signs in write access to most
+folders outside the home folder: all of a data drive, and every new folder
+directly on `C:`. The same rule there would refuse nearly every project outside
+the home folder, and the cure would be to change the access to a whole drive.
+
+- **Project folders must belong to the user or the system.** Git applies the same
+  test before it trusts a repository.
+- **A project found in a folder above must be the user's own.** Another account
+  can add an `elisapkg.json` to `D:\`, so the file's owner is checked as well
+  before elisapkg uses a project nobody named.
+- **Everything else stays strict.** Installed programs, the compiler and other
+  tools, trusted keys and the elisapkg home still have to be out of reach of other
+  accounts, and so are the private folders a build works in.
+- **What this leaves open.** Another account on the same computer can change the
+  sources of such a project, as it can for every other tool there. Keep projects
+  in the home folder on a computer you share.
+
+Fixture: `scripts/windows_smoke.sh`.

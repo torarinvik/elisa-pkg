@@ -112,9 +112,8 @@ change behaviour.
 
 ### Fixed
 
-- On Windows, projects on another drive can be built. For a folder that other
-  accounts can change, as new folders directly on `C:` are, the error gives the
-  command that fixes it.
+- On Windows, projects outside your home folder, such as in `C:\projects`, can be
+  built. Their folders must belong to you, as Git requires too.
 - On Windows, `install` no longer warns that its folder is not on `PATH` when it is.
 - On Windows, messages and `metadata` show paths such as `C:\tools`, not `/C:/tools`.
 - On Windows, installed programs are named `NAME.exe`, so Windows can run them,
