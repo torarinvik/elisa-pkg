@@ -112,6 +112,8 @@ change behaviour.
 
 ### Fixed
 
+- When the project's lock file cannot be opened, the error says so instead of
+  blaming another elisapkg command.
 - On Windows, projects outside your home folder, such as in `C:\projects`, can be
   built. Their folders must belong to you, as Git requires too.
 - On Windows, `install` no longer warns that its folder is not on `PATH` when it is.

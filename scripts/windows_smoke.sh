@@ -122,6 +122,14 @@ check "build there" "$BIN" build
 cd src
 check "find the project from a folder in it" "$BIN" build
 cd ..
+check "run it there" "$BIN" run
+check "create a library there" "$BIN" new library --lib
+cd library
+check "test it" "$BIN" test
+cd ..
+check "depend on it" "$BIN" add --path library
+check "build with it" "$BIN" build
+check "package there" "$BIN" package
 MSYS2_ARG_CONV_EXCL="*" check "give the folder to another account" icacls.exe "$(cygpath -w "$SYSTEM_WORK")" /setowner "*S-1-5-20"
 check "refuse it then" refused "that belongs to you" "$BIN" build
 cd "$WORK"

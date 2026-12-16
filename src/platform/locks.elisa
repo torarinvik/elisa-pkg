@@ -12,9 +12,8 @@ module NativeLocks:
             # Use one persistent inode for every installer process. Never unlink
             # this file: doing so could split advisory locks across old and new
             # inodes while another process still holds the previous one.
-            expected_user_identifier: u64 = native_geteuid().u64()
-            directory: i64 = NativeTrustedPaths::open_trusted_directory(prefix, expected_user_identifier)
-            directory if directory < 0 else acquire_at(directory, ".elisapkg-install.lock", expected_user_identifier, lock_operation_exclusive, wait_limit_milliseconds)
+            directory: i64 = NativeTrustedPaths::open_trusted_directory(prefix, native_geteuid().u64())
+            directory if directory < 0 else acquire_at(directory, ".elisapkg-install.lock", true, lock_operation_exclusive, wait_limit_milliseconds)
 
         # Project recovery uses this lock to distinguish a live writer from a
         # stale transaction guard. The kernel releases the lock on process exit.
@@ -31,6 +30,10 @@ module NativeLocks:
         # Hold the builds' lock alone, or fail at once while a build runs.
         def try_exclusive_build_lock(path: cstr) -> i64 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             acquire_named_lock(path, false, lock_operation_exclusive, 0)
+
+        # Whether acquiring a lock failed because another process holds it.
+        def held_elsewhere(status: i64) -> bool:
+            status == -would_block_error
 
     private:
         # How long to wait for another elisapkg process to release a lock.
@@ -50,10 +53,11 @@ module NativeLocks:
                 directory: i64 =
                     parent_name: cstr = (&parent[0]).cast[cstr] can Unsafe.PointerCast
                     NativeTrustedPaths::open_trusted_directory(parent_name, expected_user_identifier) if require_trusted_parent else PlatformNative::open_package_directory_path(parent_name)
-                directory if directory < 0 else acquire_at(directory, ((&leaf[0]).cast[cstr] can Unsafe.PointerCast), expected_user_identifier, operation, wait_milliseconds)
+                directory if directory < 0 else acquire_at(directory, ((&leaf[0]).cast[cstr] can Unsafe.PointerCast), require_trusted_parent, operation, wait_milliseconds)
 
         # Consume the directory descriptor and return the held lock descriptor.
-        def acquire_at(directory: i64, leaf_name: cstr, expected_user_identifier: u64, operation: i64, wait_milliseconds: i64) -> i64 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+        # `strict` refuses a lock file that others may change on Windows too.
+        def acquire_at(directory: i64, leaf_name: cstr, strict: bool, operation: i64, wait_milliseconds: i64) -> i64 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             file_descriptor: i64 =
                 flags: i64 = flag_read_write + flag_create + flag_no_follow + flag_close_on_exec + flag_nonblock
                 # macOS can report a missing file when several processes
@@ -66,7 +70,9 @@ module NativeLocks:
                 _ = native_close(directory)
                 return NativeErrors::negative_value(open_errno)
             return PlatformNative::close_error(file_descriptor, -5) if native_close(directory) != 0
-            return PlatformNative::close_error(file_descriptor, -13) if not NativeTrustedPaths::trusted_regular_file_descriptor(file_descriptor, expected_user_identifier)
+            region trust_scope:
+                trusted: bool = NativeTrustedPaths::trusted_regular_file_descriptor(file_descriptor, native_geteuid().u64()) if strict else NativeTrustedPaths::writable_file(file_descriptor)
+                return PlatformNative::close_error(file_descriptor, -13) if not trusted
             status: i64 = lock_waiting(file_descriptor, operation, wait_milliseconds)
             file_descriptor if status == 0 else PlatformNative::close_error(file_descriptor, status)
 

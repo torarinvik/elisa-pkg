@@ -108,6 +108,22 @@ def check_shared_folder(work):
         assert elisapkg(app, 'tree').returncode == 0, folder
 
 
+def check_unusable_lock_file(work):
+    """A lock file nobody holds is not blamed on another command."""
+    assert elisapkg(work, 'new', 'locked').returncode == 0
+    app = work / 'locked'
+    assert elisapkg(app, 'resolve').returncode == 0
+    lock_file = app / '.elisapkg/transaction.flock'
+    lock_file.chmod(0o666)
+    try:
+        result = elisapkg(app, 'add', '--path', '../util')
+        assert result.returncode != 0 and "could not open the project's lock file" in result.stderr, result
+        assert 'another elisapkg command' not in result.stderr, result
+    finally:
+        lock_file.chmod(0o600)
+    assert elisapkg(app, 'add', '--path', '../util').returncode == 0
+
+
 def check_failed_test(library):
     """A failed test says what it returned."""
     (library / 'tests/main.elisa').write_text('def main() -> i64:\n    3\n')
@@ -126,6 +142,7 @@ with tempfile.TemporaryDirectory(prefix='unusable-', dir=ROOT / 'build') as dire
     if not WINDOWS and os.geteuid() != 0:
         check_unreadable_manifest(app)
         check_unwritable_project(app)
+        check_unusable_lock_file(work)
         check_shared_folder(work.resolve())
     check_failed_test(work / 'util')
 print('unusable project regression passed')
