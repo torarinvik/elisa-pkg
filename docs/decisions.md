@@ -750,3 +750,20 @@ new one, sign with it, then remove the old one.
   files above it are still checked as for any client.
 
 Fixture: `scripts/tuf/commands/keys_regression.py`.
+
+## D-030: a removed package keeps its name
+
+A removed name that anyone could register again would let a stranger send code
+to every project that still asks for the old package. Such takeovers have
+happened in other registries.
+
+- **The snapshot keeps naming a removed package.** The TUF rules demand it: a
+  list that was named once may not disappear. It also remembers the name.
+- **The package comes back only with a key that signed its last release list.**
+  `registry targets` refuses other keys, and so does `update`, whatever tool
+  made the files. The old list counts only as the snapshot describes it.
+- **A package without releases is not protected.** Nobody can depend on it yet.
+- **Whoever runs the registry can still hand a package over.** It takes the old
+  key to list it, and then `add-key` and `remove-key` in the open.
+
+Fixture: `scripts/tuf/commands/removal_regression.py`.

@@ -91,7 +91,26 @@ A publisher sends you the public half of their key. List the package with it:
 
 You can name several keys. Each of them may then publish the package alone.
 Sign and store this as above. The package has no releases until its publisher
-sends the first one. elisapkg cannot remove a package yet.
+sends the first one.
+
+## Remove a package
+
+Removing a package hides all its releases at once, also from projects that
+already use it: they can no longer download it. To withdraw single releases, ask
+the publisher to yank or revoke them instead.
+
+    elisapkg registry remove main registry targets-to-sign PACKAGE
+
+Sign and store this as above. The snapshot still names the package, because
+clients refuse a registry that takes back what it listed before. The files of
+the package stay in the folder, and elisapkg needs its last `N.package-NAME.json`
+to protect the name. You may delete the archives in `packages/PACKAGE`, unless
+the package might come back.
+
+A removed name cannot go to somebody else, who could then send their own code to
+everyone who still asks for it. To bring a package back, list it again with one
+of the keys that signed its last releases. If there were never any, any key will
+do.
 
 ## Accept releases
 

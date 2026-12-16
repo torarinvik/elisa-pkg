@@ -8,7 +8,10 @@ include "../../../tuf.elisa"
 include "../../../tuf/authority.elisa"
 include "../../../tuf/delegations.elisa"
 include "../../../tuf/header.elisa"
+include "../../../tuf/key_changes.elisa"
 include "../../../tuf/maintenance.elisa"
+include "../../../registry/tuf/client.elisa"
+include "../../../registry/tuf/update.elisa"
 include "../../../tuf/public_key.elisa"
 include "../../../tuf/refresh.elisa"
 include "../../../tuf/root.elisa"
@@ -81,23 +84,46 @@ module RegistryCreationCommand:
                 expires: mutable u64 = 0.u64()
                 signed: mutable darray[u8] = []
                 problem: Tuf::ValidationCode = |expires, signed|
-                    keys: mutable darray[darray[u8]] = []
-                    if read_keys(key_paths, 0.usize(), &keys) is refused:
-                        return refused
+                    current: mutable TufRefresh::Files = TufRefresh::no_files()
+                    made: Tuf::ValidationCode = |current, expires, signed|
+                        keys: mutable darray[darray[u8]] = []
+                        if read_keys(key_paths, 0.usize(), &keys) is refused:
+                            return refused
+                        expires <- |current|
+                            now: mutable u64 = 0.u64()
+                            if RegistryOperatorCommand::inspected(source, &current, &now) is refused:
+                                return refused
+                            now + lifetime_seconds
+                        return PublicationRefusal::known_package(package) if TufDelegations::has_package(current.targets, package)
+                        TufAuthority::next_targets(current.targets, package, keys, expires, &signed)
+                    made if made != Tuf::ValidationCode.WellFormed or TufUpdate::keeps_owner(current.snapshot, package, TufSigning::unsigned(signed), source.folder) else Tuf::ValidationCode.ThresholdInsufficient
+                if problem == Tuf::ValidationCode.WellFormed:
+                    RegistryOperatorCommand::write_prepared(source, "prepared targets ", signed, expires, output)
+                elif problem == Tuf::ValidationCode.ThresholdInsufficient:
+                    PublicationRefusal::removed_package(package)
+                elif problem == Tuf::ValidationCode.DuplicateKeyId:
+                    PublicationRefusal::repeated_key(package)
+                else:
+                    RegistryRefusal::file_problem(output, problem)
+
+        # `registry remove NAME FOLDER OUTPUT PACKAGE`: list every package but
+        # this one. Its releases are not read, so a damaged one can go too.
+        def remove(source: RegistryPublisherCommand::Source&, output: darray[u8]&, package: darray[u8]&) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global.Read:
+                return PublicationRefusal::occupied(output) if ProjectFiles::path_occupied(output)
+                return CliProblem::invalid_package_name(package) if not PackageIdentity::valid_name(package)
+                expires: mutable u64 = 0.u64()
+                signed: mutable darray[u8] = []
+                problem: Tuf::ValidationCode = |expires, signed|
                     current: mutable TufRefresh::Files = TufRefresh::no_files()
                     expires <- |current|
                         now: mutable u64 = 0.u64()
                         if RegistryOperatorCommand::inspected(source, &current, &now) is refused:
                             return refused
                         now + lifetime_seconds
-                    return PublicationRefusal::known_package(package) if TufDelegations::has_package(current.targets, package)
-                    TufAuthority::next_targets(current.targets, package, keys, expires, &signed)
-                if problem == Tuf::ValidationCode.WellFormed:
-                    RegistryOperatorCommand::write_prepared(source, "prepared targets ", signed, expires, output)
-                elif problem == Tuf::ValidationCode.DuplicateKeyId:
-                    PublicationRefusal::repeated_key(package)
-                else:
-                    RegistryRefusal::file_problem(output, problem)
+                    return RegistryRefusal::unknown_package(package) if current.targets.count == 0.usize() or not TufDelegations::has_package(current.targets, package)
+                    TufKeyChanges::without_package(current.targets, TufDelegations::role_of(current.targets, package), expires, &signed)
+                RegistryOperatorCommand::write_prepared(source, "prepared targets ", signed, expires, output) if problem == Tuf::ValidationCode.WellFormed else RegistryRefusal::file_problem(output, problem)
 
     private:
         def report_root(output: darray[u8]&, complete: bool) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
