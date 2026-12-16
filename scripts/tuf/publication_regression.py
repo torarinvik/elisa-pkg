@@ -111,6 +111,9 @@ def check_releases(publisher: Publisher) -> None:
     publisher.release("the same release again", "AlreadyPublished", second)
     publisher.release("other content for a version", "AlreadyPublished", release(manifest(package={**ELISA, "license": "MIT"})))
     assert publisher.release("an older version", "Ok", third)["version"] == 3
+    # Development dependencies stay in the manifest; the signed list omits them.
+    tested = package("1.11.0", **{"dev-dependencies": {"beta": {"registry": "primary", "version": "^1.0.0"}, "near": {"path": "../near"}}})
+    assert target(tested, "1.11.0")[0] in publisher.release("a release with development dependencies", "Ok", tested)["targets"]
 
 
 def check_refusals(publisher: Publisher) -> None:
@@ -119,7 +122,9 @@ def check_refusals(publisher: Publisher) -> None:
     publisher.release("an archive without a manifest", "MalformedArchive", ustar({"src/lib.elisa": b""}))
     publisher.release("no compiler requirement", "MissingCompilerRequirement", release(manifest()))
     publisher.release("a dependency that is a folder", "NotPublishable", package(dependencies={"near": {"path": "../near"}}))
-    publisher.release("development dependencies", "NotPublishable", package(**{"dev-dependencies": {"beta": {"registry": "primary", "version": "^1.0.0"}}}))
+    beta = {"beta": {"registry": "primary", "version": "^1.0.0"}}
+    publisher.release("a package that is both kinds of dependency", "NotPublishable", package(dependencies=beta, **{"dev-dependencies": beta}))
+    publisher.release("damaged development dependencies", "NotPublishable", package(**{"dev-dependencies": {"beta": "^1.0.0"}}))
     publisher.release("a prerelease", "Refused", package("1.0.0-rc.1"))
     publisher.release("a release", "Ok", package())
     publisher.release("another package", "OtherPackage", release(manifest(package={**ELISA, "name": "beta"})))

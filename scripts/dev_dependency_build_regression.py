@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import tarfile
 import tempfile
 
 
@@ -171,13 +172,14 @@ def check_bin_without_dependency_graph(root: Path) -> None:
     require(cli(root, "test", "--frozen"), 0, "test with only dev-dependencies")
 
 
-def check_publication_refused(root: Path) -> None:
-    """Release archives cannot carry dev-dependencies yet."""
-    refused = cli(root, "package")
-    if refused.returncode == 0:
-        raise SystemExit(f"package accepted a manifest with dev-dependencies:\n{refused.stdout}")
-    if "dev-dependencies" not in refused.stdout:
-        raise SystemExit(f"package refused dev-dependencies without naming them:\n{refused.stdout}")
+def check_packaging(root: Path) -> None:
+    """An archive keeps the manifest as it is, dev-dependencies included."""
+    require(cli(root, "resolve"), 0, "resolve before packaging")
+    require(cli(root, "package"), 0, "package a manifest with dev-dependencies")
+    with tarfile.open(root / ".elisapkg" / "package.tar") as archive:
+        manifest = archive.extractfile("elisapkg.json").read()
+    if manifest != (root / "elisapkg.json").read_bytes():
+        raise SystemExit("the archived manifest differs from the project's")
 
 
 def main() -> int:
@@ -220,7 +222,7 @@ def main() -> int:
         check_manifest_rules(root)
         check_dependency_edits(root)
         check_lock(root)
-        check_publication_refused(root)
+        check_packaging(root)
         built = check_builds(root)
         if built:
             check_bin_without_dependency_graph(root)
