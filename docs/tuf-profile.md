@@ -6,8 +6,8 @@ registry support is implemented or ready to enable.
 
 ## What is built so far
 
-Only `elisapkg registry` uses this, on a copy of a registry in a local folder.
-Remote operations stay disabled.
+elisapkg uses this only on a copy of a registry in a local folder. Remote
+operations stay disabled.
 
 | Part | State |
 | --- | --- |
@@ -35,7 +35,8 @@ Remote operations stay disabled.
 | Removing a package, and protecting its name | Built (`elisapkg registry remove`) |
 | Uploading a signed list | Missing |
 | Trusting a registry, and checking a copy of one in a folder | Built (`elisapkg registry`) |
-| Resolving, fetching and publishing with a signed registry, and dependencies in another one | Missing |
+| Resolving, fetching and building projects that use a signed registry | Built (`TufProject`, `SignedFetch`, see [the guide](using-a-signed-registry.md)) |
+| Dependencies in another registry | Missing |
 | Downloads over HTTPS | Missing |
 | Official conformance suite and independent security review | Missing |
 

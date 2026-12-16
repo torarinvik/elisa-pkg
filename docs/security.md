@@ -4,9 +4,11 @@ Network source acquisition is disabled in the current binary. `elisapkg fetch`
 verifies local path sources against the lockfile. When `ELISAPKG_REGISTRY_DIR`
 is configured, `fetch PACKAGE VERSION` also verifies detached Ed25519
 metadata, expiry, archive size, and archive digest for a local registry
-artifact. Remote fetches, real `publish`, and remote `install NAME` fail with
-security status 5 until the TUF verifier, provider, network transport, and
-publisher authorization are implemented and reviewed.
+artifact. A project can also use a [signed registry](using-a-signed-registry.md)
+in a local folder, whose whole chain of signatures is checked at every `fetch`
+and build (D-031). Remote fetches, real `publish`, and remote `install NAME` fail with
+security status 5 until network transport exists and the TUF verifier has passed
+the official conformance suite and an independent review.
 `publish --dry-run` is a local validation-only preflight and does not cross that
 trust boundary.
 `install --local` is a separate, offline path
@@ -463,9 +465,9 @@ unavailable toolchain identity disables reuse rather than silently trusting a
 stale artifact.
 
 These changes supply detached Ed25519 verification and persistent rollback
-state for the local registry fixture, but do not supply the selected TUF
-verifier, remote transport, or production publisher/delegation operations. The
-current Seatbelt profile applies only
+state for the local registry fixture. The TUF verifier and the publisher commands
+for signed registries are separate, work on local folders and await independent
+review; there is no remote transport. The current Seatbelt profile applies only
 to compiler children on macOS; output execution and project mutation are not
 sandboxed. Project mutation assumes a trusted, user-owned directory. Local
 installation enforces root/effective-user ownership and no-group/other-write

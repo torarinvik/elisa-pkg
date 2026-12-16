@@ -301,7 +301,8 @@ Run project commands from anywhere inside the project; elisapkg finds `elisapkg.
 | Remove that installation | `uninstall app` | Removes the binary only if it matches its installation receipt. |
 | Use the Elisa agent | `agent install`, then `agent ARGS` | Installs a released Elisa agent core, or with `agent link PATH` uses a local checkout, and runs its `elisa-agent` command. See [the elisapkg home](docs/elisapkg-home.md#the-elisa-agent). |
 | Manage compilers | `toolchain link NAME PATH`, `toolchain list`, `toolchain default NAME` | Registers Elisa compiler checkouts and picks the one builds use, like `rustup`. See [toolchains](docs/toolchains.md). |
-| Check a signed registry | `registry trust NAME ROOT`, `registry check NAME FOLDER [PACKAGE...]` | Verifies a copy of a signed registry in a folder, with its packages. Nothing is downloaded, and other commands do not use signed registries yet. See [the TUF profile](docs/tuf-profile.md). |
+| Check a signed registry | `registry trust NAME ROOT`, `registry check NAME FOLDER [PACKAGE...]` | Verifies a copy of a signed registry in a folder, with its packages. Nothing is downloaded. See [the TUF profile](docs/tuf-profile.md). |
+| Use packages from a signed registry | `registry trust primary ROOT`, then `add`, `fetch` and `build` | Reads the copy in the folder that `ELISAPKG_REGISTRY_DIR` names, and checks every signature, also in each later build. See [the guide](docs/using-a-signed-registry.md). |
 | Prepare a signed release | `registry release NAME FOLDER ARCHIVE OUTPUT`, then `registry sign` | Writes the exact bytes that a publisher signs, and adds the signature. `registry yank`, `unyank` and `revoke` change an earlier release. elisapkg never sees the private key and uploads nothing. See [the guide](docs/publishing-to-a-signed-registry.md). |
 | Create a signed registry | `registry create`, `registry targets NAME FOLDER OUTPUT PACKAGE KEY` | Prepares a root file from the public keys of its roles, and lists packages with the keys that may publish them. See [the guide](docs/running-a-signed-registry.md). |
 | Change the keys of a signed registry | `registry add-key`, `registry remove-key`, `registry root` | Replaces the key of a role or a package without a moment in which clients refuse the registry, and renews the root file. |
@@ -363,6 +364,7 @@ The local registry fixture verifies detached Ed25519 signatures, expiry, cached 
 | [Toolchains](docs/toolchains.md) | Linking compiler checkouts, how builds select a compiler, and planned toolchain installs |
 | [The elisapkg home](docs/elisapkg-home.md) | What elisapkg keeps in `~/.elisapkg`, its overrides, and moving from older releases |
 | [CI and regression checks](docs/ci.md) | Development checks and host requirements |
+| [Using a signed registry](docs/using-a-signed-registry.md) | Trusting one, and using its packages in a project |
 | [Publishing to a signed registry](docs/publishing-to-a-signed-registry.md) | Adding and withdrawing releases, step by step |
 | [Running a signed registry](docs/running-a-signed-registry.md) | Creating one, adding packages, accepting releases, and renewing its files |
 | [TUF profile](docs/tuf-profile.md) | Requirements for future production registry support |

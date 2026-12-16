@@ -1,5 +1,8 @@
 # Local-only authenticated registry fixture
 
+This registry exists for tests. To use packages from a registry in a project,
+read [using a signed registry](using-a-signed-registry.md) instead.
+
 This document specifies the file-backed fixture used by tests and local
 development. Its detached Ed25519 signatures and custom `index`/JSON formats
 are not the production registry protocol and must never be exposed as a

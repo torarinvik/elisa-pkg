@@ -2,6 +2,7 @@
 include "../package/manifest.elisa"
 include "./status.elisa"
 include "./messages/resolution_failure.elisa"
+include "./messages/signed_resolution_failure.elisa"
 include "../package/manifest_edits.elisa"
 include "../package/model.elisa"
 include "../package/package_identity.elisa"
@@ -13,8 +14,10 @@ include "../project/lock_resolution.elisa"
 include "../project/lock_validation.elisa"
 include "../project/lockfile.elisa"
 include "../project/manifest.elisa"
+include "../project/signed/tuf_project.elisa"
 include "./commands/tree_command.elisa"
 include "../project/transaction.elisa"
+include "../registry/configuration.elisa"
 include "../resolution/solver.elisa"
 include "../text/bytes.elisa"
 include "./fetch_offline.elisa"
@@ -217,6 +220,7 @@ module ResolutionCommand:
         # signed metadata is not cached to tell.
         def refreshed_lock(start: darray[u8]&, manifest: ManifestDocument&, lock: darray[u8]&) -> darray[u8] can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             can Global.Read:
+                return TufProject::with_current_local_packages(manifest.name, manifest.version, manifest.raw, start, lock) if Lockfile::is_signed(lock)
                 refreshed: darray[u8] = LockResolution::with_current_local_packages(manifest.name, manifest.version, manifest.raw, start, lock)
                 requirements: mutable darray[Solver::Constraint] = []
                 refreshed if refreshed.count > 0.usize() and LockValidation::matches_manifest(manifest.raw, refreshed, manifest.name, manifest.version, start) and LocalLock::registry_requirements(manifest.name, manifest.raw, start, &requirements) and FetchOffline::matches_signed_graph(requirements, refreshed) else []
@@ -241,6 +245,7 @@ module ResolutionCommand:
                 # Replacing a lock that cannot be read would silently drop the
                 # versions it selected.
                 return CliProblem::unusable_lock(preferred_lock) if preferred_lock.count > 0.usize() and not Lockfile::readable(preferred_lock)
+                return resolve_signed(start, run, manifest, reported, lock_state, preferred_lock) if uses_signed_registry(start, manifest, preferred_lock)
                 lock: darray[u8] = LockResolution::canonical_with_updates(manifest.name, manifest.version, manifest.raw, start, run.updates, preferred_lock)
                 if lock.count == 0.usize():
                     _ =
@@ -250,6 +255,21 @@ module ResolutionCommand:
                         CliOutput::write_error("could not resolve sources; check that the project and dependency paths are readable and in trusted directories\n" if problem.count == 0.usize() else "\n")
                     return CliStatus::resolution_failed
                 ResolutionFailure::report(lock) if lock[0] > 0 and lock[0] < 32 else publish_and_report(lock, manifest.raw, lock_state, preferred_lock, run, reported)
+
+        # Whether the project asks for registry packages, and those have to
+        # come from a signed registry.
+        def uses_signed_registry(start: darray[u8]&, manifest: ManifestDocument&, lock: darray[u8]&) -> bool can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            requirements: mutable darray[Solver::Constraint] = []
+            LocalLock::registry_requirements(manifest.name, manifest.raw, start, &requirements) and requirements.count > 0.usize() and TufProject::is_required(lock)
+
+        def resolve_signed(start: darray[u8]&, run: ResolveRun&, manifest: ManifestDocument&, reported: ManifestDocument&, lock_state: i64, preferred_lock: darray[u8]&) -> CliStatus::ExitStatus can[Global{Read,Write}, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global{Read,Write}:
+                source: TufProject::Source =
+                    folder: mutable darray[u8] = []
+                    return SignedResolutionFailure::no_folder() if not RegistryConfiguration::configured_root(&folder)
+                    TufProject::Source{registry: TufProject::registry_name(), folder: folder, origin: TufClient::Origin.Registry}
+                result: TufProject::Result = TufProject::resolve(manifest.name, manifest.version, manifest.raw, start, source, preferred_lock, run.updates)
+                publish_and_report(result.lock, manifest.raw, lock_state, preferred_lock, run, reported) if result.code == TufProject::Code.Ok else SignedResolutionFailure::report(source, result)
 
         def publish_and_report(lock: darray[u8]&, raw: darray[u8]&, lock_state: i64, preferred_lock: darray[u8]&, run: ResolveRun&, reported: ManifestDocument&) -> CliStatus::ExitStatus can[Global{Read,Write}, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             can Global{Read,Write}:

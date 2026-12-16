@@ -43,7 +43,7 @@ def main(argument_count: i64, argument_vector: mutable void&) -> i64 can[Global{
                 locked.push(Solver::Preference{{package: name.clone(), version: version}})
             roots.push(Solver::Constraint{{package: name, requirement: ByteText::with_text([], arguments[cursor + 1].cast[cstr])}})
             cursor <- cursor + 3
-        report: TufResolution::Report = TufResolution::resolve(registry, ByteText::with_text([], arguments[1].cast[cstr]), roots, locked)
+        report: TufResolution::Report = TufResolution::resolve(registry, ByteText::with_text([], arguments[1].cast[cstr]), TufClient::Origin.Registry, roots, locked)
         printed(joined(ByteText::with_decimal([], report.registry.refusal.u64()), report.registry.file))
         printed(joined(ByteText::with_decimal([], report.solution.u64()), report.conflict.package))
         for index in 0..<report.releases.count |report|:
@@ -68,9 +68,9 @@ class Projects:
         self.registry.extra = {role: {"expires": "2099-01-01T00:00:00Z"} for role in self.registry.signers}
         assert self.run("enroll", self.registry.trust("enrolled", root_only=True) / "root.json").returncode == 0, "could not enroll the root"
 
-    def run(self, *arguments: object) -> subprocess.CompletedProcess[str]:
+    def run(self, *arguments: object, folder: Path | None = None) -> subprocess.CompletedProcess[str]:
         environment = {**os.environ, "ELISAPKG_TRUST_STATE": str(self.trust / "state")}
-        return subprocess.run([str(self.probe), *map(str, arguments)], env=environment, text=True, capture_output=True, timeout=120, check=False)
+        return subprocess.run([str(self.probe), *map(str, arguments)], cwd=folder, env=environment, text=True, capture_output=True, timeout=120, check=False)
 
     def publish(self, packages: dict[str, dict[str, dict[str, object]]]) -> Path:
         """Publish these packages as the registry's next version."""

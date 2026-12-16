@@ -15,6 +15,7 @@ include "../../project/files.elisa"
 include "../../project/lock_validation.elisa"
 include "../../project/manifest.elisa"
 include "../../text/bytes.elisa"
+include "../../tuf/members.elisa"
 include "../output.elisa"
 include "../project_context.elisa"
 include "../status.elisa"
@@ -139,6 +140,7 @@ module TreeCommand:
             LockedPackage{name: package_name, version: package_version, source: source_text(lock, start, record_end), declarations: declarations_of(lock, start, record_end)} if found else null
 
         # A local package's manifest, or a registry release's cached metadata.
+        # A signed lock lists the dependencies itself.
         def declarations_of(lock: darray[u8]&, record_start: usize, record_end: usize) -> darray[u8] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             source_start: mutable usize = 0.usize()
             source_end: mutable usize = 0.usize()
@@ -148,12 +150,28 @@ module TreeCommand:
             signature: mutable darray[u8] = []
             if not Json::object_value_span(lock, record_start, record_end, "source", &source_start, &source_end):
                 []
+            elif Json::object_string_equals_text(lock, source_start, source_end, "type", "signed-registry"):
+                locked_dependencies(lock, record_start)
             elif Json::object_string_equals_text(lock, source_start, source_end, "type", "path") and Json::object_string_value(lock, source_start, source_end, "path", &path):
                 document if Platform::read_bounded_file(ProjectFiles::path_join(path, "elisapkg.json"), ProjectFiles::project_document_limit, &document) else []
             elif Lockfile::read_sha256_field(lock, record_start, record_end, "metadata-digest", &digest) and RegistryCache::read_metadata(digest, &document, &signature):
                 document
             else:
                 []
+
+        # The dependencies that a signed lock records, as a manifest has them.
+        def locked_dependencies(lock: darray[u8]&, record_start: usize) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            entries: darray[Json::Entry] =
+                list_start: usize = TufMembers::start_of(lock, record_start, "dependencies", 91)
+                return [] if list_start == TufMembers::missing
+                Json::entries(lock, list_start)
+            for index in 0..<entries.count |document: darray[u8] = ByteText::with_text([], "{\"dependencies\":{")| -> ByteText::with_text(document, "}}"):
+                document <-
+                    quoted: darray[u8] = |document|
+                        name: mutable darray[u8] = []
+                        _ = Json::object_string_value(lock, entries[index].value_start, Json::object_end(lock, entries[index].value_start), "name", &name)
+                        ByteText::with_bytes(ByteText::with_text(document, "\"" if index == 0 else ",\""), name)
+                    ByteText::with_text(quoted, "\":{}")
 
         # Where a record comes from, read from its `source` object.
         def source_text(lock: darray[u8]&, record_start: usize, record_end: usize) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
@@ -166,7 +184,7 @@ module TreeCommand:
             elif ByteText::equal_text(kind, "path") and Json::object_string_value(lock, source_start, source_end, "path", &path):
                 ByteText::with_bytes(ByteText::with_text([], "path "), path)
             else:
-                kind
+                ByteText::with_text([], "registry") if ByteText::equal_text(kind, "signed-registry") else kind
 
         # The root, then its children, each followed by its own.
         def write_tree(records: darray[LockedPackage]&, manifest: darray[u8]&) -> bool can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:

@@ -4,9 +4,10 @@ A signed registry is a set of files in which every release is listed by its
 publisher and protected by signatures. This guide shows how to add a release to
 one, and how to withdraw a release again.
 
-elisapkg works here only with a copy of the registry in a local folder. It does
-not download or upload anything, and no other command uses signed registries
-yet. [The TUF profile](tuf-profile.md) lists what is still missing.
+elisapkg works only with a copy of the registry in a local folder. It does not
+download or upload anything. [The TUF profile](tuf-profile.md) lists what is
+still missing. To use packages from a registry, read
+[using a signed registry](using-a-signed-registry.md).
 
 ## What you need
 
@@ -21,9 +22,9 @@ them with a tool of your own, and elisapkg checks the result.
 
 ## Publish a release
 
-Trust the registry once, under the name that its packages use for it:
+Trust the registry once. Projects always look for it under the name `primary`:
 
-    elisapkg registry trust main root.json
+    elisapkg registry trust primary root.json
 
 In the package, write the archive:
 
@@ -32,7 +33,7 @@ In the package, write the archive:
 Prepare the next release list. elisapkg checks the whole copy of the registry
 first, and takes everything about the release from the archive:
 
-    elisapkg registry release main ../registry .elisapkg/package.tar to-sign.json
+    elisapkg registry release primary ../registry .elisapkg/package.tar to-sign.json
 
 Sign exactly the bytes of that file. With OpenSSL 3:
 
@@ -41,7 +42,7 @@ Sign exactly the bytes of that file. With OpenSSL 3:
 Add the signature. elisapkg refuses one that does not belong to this list or to
 a key of the package:
 
-    elisapkg registry sign main ../registry PACKAGE to-sign.json signature signed.json
+    elisapkg registry sign primary ../registry PACKAGE to-sign.json signature signed.json
 
 If the package needs signatures by several keys, the command says so. Pass
 `signed.json` to the next person, who signs the same `to-sign.json` and runs
@@ -50,11 +51,11 @@ If the package needs signatures by several keys, the command says so. Pass
 Send the signed list and the archive to whoever runs the registry. They add both
 as [their own guide](running-a-signed-registry.md) describes. You can then check a fresh copy as a client would:
 
-    elisapkg registry check main ../registry PACKAGE
+    elisapkg registry check primary ../registry PACKAGE
 
 ## Withdraw a release
 
-    elisapkg registry yank main ../registry PACKAGE VERSION to-sign.json
+    elisapkg registry yank primary ../registry PACKAGE VERSION to-sign.json
 
 Then sign as above. There are three such actions:
 
@@ -69,7 +70,7 @@ published again, even after it was revoked.
 
 ## Renew a list or change your key
 
-    elisapkg registry renew main ../registry PACKAGE to-sign.json
+    elisapkg registry renew primary ../registry PACKAGE to-sign.json
 
 This keeps every release as it is. Sign the new list as above. Use it before a
 list expires, or when you have a new key: first send its public half to whoever

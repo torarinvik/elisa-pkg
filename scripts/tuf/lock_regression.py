@@ -15,7 +15,7 @@ from registry_fixture import digest_of
 
 PROBE = f'''include "{ROOT / "src/platform.elisa"}"
 include "{ROOT / "src/cli/output.elisa"}"
-include "{ROOT / "src/project/tuf_lock.elisa"}"
+include "{ROOT / "src/project/signed/tuf_lock.elisa"}"
 
 def content(path: cstr) -> darray[u8] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
     loaded: mutable darray[u8] = []

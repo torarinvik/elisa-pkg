@@ -38,7 +38,7 @@ def main(argument_count: i64, argument_vector: mutable void&) -> i64 can[Global{
         else:
             roots: darray[Solver::Constraint] = [Solver::Constraint{{package: ByteText::with_text([], arguments[3].cast[cstr]), requirement: ByteText::with_text([], ">=0.1.0")}}]
             collection: mutable TufClient::Collection = TufClient::empty_collection()
-            outcome: TufClient::Outcome = TufClient::collect(registry, ByteText::with_text([], arguments[4].cast[cstr]), roots, &collection)
+            outcome: TufClient::Outcome = TufClient::collect(registry, ByteText::with_text([], arguments[4].cast[cstr]), TufClient::Origin.Registry, roots, &collection)
             printed(outcome.code.u8())
             printed(outcome.store.u8())
             printed(outcome.refusal.u8())
