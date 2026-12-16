@@ -82,9 +82,13 @@ with a security error.
 
 ## Overrides
 
-- `ELISAPKG_INSTALL_PREFIX` installs into another prefix. Binaries then go to
-  `PREFIX/bin` and receipts to `PREFIX/share/elisapkg/receipts`, so a shared
-  prefix such as `/usr/local` keeps elisapkg's own files below `share/`.
+- `--root PATH`, given to `install`, `install --list` or `uninstall`, uses
+  another folder for that one command. Binaries then go to `PATH/bin` and
+  receipts to `PATH/share/elisapkg/receipts`, so a shared folder such as
+  `/usr/local` keeps elisapkg's own files below `share/`. The path may be
+  relative, and links in it are followed before the folder's trust is checked.
+- `ELISAPKG_INSTALL_PREFIX` does the same for every command, and takes a full
+  path. `--root` wins when both are given.
 - `ELISAPKG_TRUST_STATE` names one trust-state file to use in place of `trust/`.
 - `ELISAPKG_COMPILER` selects a compiler without using `lang/elisac`; see
   [toolchains](toolchains.md).
@@ -101,8 +105,8 @@ with empty rollback state. Once `$HOME/.elisapkg/trust` exists it is used and
 the old directory is left alone.
 
 Binaries installed into `$HOME/.local/bin` by older releases stay there. Remove
-them with their original prefix:
+them by naming that folder:
 
 ```sh
-ELISAPKG_INSTALL_PREFIX="$HOME/.local" elisapkg uninstall app
+elisapkg uninstall app --root "$HOME/.local"
 ```

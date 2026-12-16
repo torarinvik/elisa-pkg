@@ -34,6 +34,7 @@ elisapkg does not do yet.
 | Package a release | `cargo package [--list]` | `python -m build` | `elisapkg package [--list]` |
 | Check a release before publishing | `cargo publish --dry-run` | `twine check` | `elisapkg publish --dry-run` |
 | Install a program | `cargo install --path .` | `pip install .` | `elisapkg install --path .` |
+| Install into another folder | `cargo install --path . --root dir` | `pip install --prefix dir .` | `elisapkg install --path . --root dir` |
 | Uninstall a program | `cargo uninstall name` | `pip uninstall name` | `elisapkg uninstall name` |
 | List installed programs | `cargo install --list` | `pip list` | `elisapkg install --list` |
 | Manage compilers | `rustup` | — | `elisapkg toolchain` |

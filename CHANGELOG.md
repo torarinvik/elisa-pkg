@@ -20,6 +20,8 @@ change behaviour.
   new library.
 - `install --path PATH` installs the project at PATH, as in Cargo.
 - `install --list` shows the programs elisapkg installed.
+- `--root PATH` chooses the folder for `install`, `install --list` and
+  `uninstall`, as in Cargo.
 - Cargo options that elisapkg does not have, such as `-j` and `--features`, say
   what to do instead, and `install .` points to `install --path .`.
 - `cache gc` removes downloaded and packaged archives the project no longer uses;
