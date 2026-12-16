@@ -74,7 +74,9 @@ export PATH="$HOME/.elisapkg/bin:$PATH"
 elisapkg doctor
 ```
 
-The revision is a full Elisa-compiler commit hash. The Stage0 compiler that
+The revision is a full Elisa-compiler commit hash. Use the one that elisapkg is
+[tested with](docs/ci.md#pinned-toolchain), since others may not be able to
+build it. The Stage0 compiler that
 seeds it comes from a build record when one is available, else from the tip
 of Elisa-core; `--stage0-revision` names it explicitly. Sources come from
 GitHub unless `--compiler-source` and `--stage0-source` name other git

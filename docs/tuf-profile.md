@@ -37,7 +37,7 @@ operations stay disabled.
 | Trusting a registry, and checking a copy of one in a folder | Built (`elisapkg registry`) |
 | Resolving, fetching and building projects that use a signed registry | Built (`TufProject`, `SignedFetch`, see [the guide](using-a-signed-registry.md)) |
 | Dependencies in another registry | Missing |
-| Downloads over HTTPS | Missing |
+| Downloads over HTTPS | Built and tested, but no command uses them (`TufLocation`, D-032) |
 | Official conformance suite and independent security review | Missing |
 
 `scripts/tuf/roundtrip_regression.py` connects these pieces in one test: it

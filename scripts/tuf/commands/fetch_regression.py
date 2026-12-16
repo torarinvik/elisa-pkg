@@ -93,6 +93,10 @@ def check_questions(client: Fetching) -> None:
     client.run("add a package without releases", 3, "`empty` has no stable release", "add", "empty")
     client.run("fetch one package", 2, "elisapkg add", "fetch", "alpha", "1.0.0")
     client.away("no folder", 3, "set ELISAPKG_REGISTRY_DIR", "info", "alpha")
+    # Nothing is downloaded yet, so an address is a folder that does not exist.
+    folder, client.folder = client.folder, "https://localhost:1/registry"
+    client.run("an address instead of a folder", 5, "timestamp.json", "info", "alpha")
+    client.folder = folder
     # One bad release list hides its own package and no other.
     listed = max(client.folder.glob("*.package-beta.json"), key=lambda path: int(path.name.split(".")[0]))
     good = listed.read_bytes()

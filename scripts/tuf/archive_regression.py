@@ -33,7 +33,7 @@ def main(argument_count: i64, argument_vector: mutable void&) -> i64 can[Global{
         folder: darray[u8] = ByteText::with_bytes(ByteText::with_text(ByteText::with_text([], "packages/alpha/"), arguments[2].cast[cstr]), ByteText::with_text([], "/"))
         archive: TufCatalog::Archive = TufCatalog::Archive{{path: ByteText::with_text(ByteText::with_bytes(folder, digest), ".tar"), digest: digest, length: length}}
         content: mutable darray[u8] = ByteText::with_text([], "left over")
-        code: TufArchives::Code = TufArchives::read(ByteText::with_text([], arguments[1].cast[cstr]), ByteText::with_text([], "alpha"), version, dependencies, archive, &content)
+        code: TufArchives::Code = TufArchives::read(TufLocation::folder(ByteText::with_text([], arguments[1].cast[cstr])), ByteText::with_text([], "alpha"), version, dependencies, archive, &content)
         CliOutput::write_bytes(1, ByteText::with_decimal([], content.count.u64()))
         code.i64()
 '''

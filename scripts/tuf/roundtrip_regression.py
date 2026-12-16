@@ -59,13 +59,13 @@ def main(argument_count: i64, argument_vector: mutable void&) -> i64 can[Global{
         folder: darray[u8] = ByteText::with_text([], arguments[2].cast[cstr])
         roots: mutable darray[Solver::Constraint] = []
         roots.push(Solver::Constraint{{package: ByteText::with_text([], arguments[3].cast[cstr]), requirement: ByteText::with_text([], arguments[4].cast[cstr])}})
-        report: TufResolution::Report = TufResolution::resolve(registry, folder, TufClient::Origin.Registry, roots, [])
+        report: TufResolution::Report = TufResolution::resolve(registry, TufLocation::folder(folder), TufClient::Origin.Registry, roots, [])
         return 100 + report.registry.refusal.i64() if report.registry.code != TufClient::Code.Ok
         return 90 if report.solution != Solver::SolveCode.Solved
         for index in 0..<report.releases.count |report, folder|:
             chosen: TufResolution::Release = report.releases[index]
             archive: mutable darray[u8] = []
-            checked: TufArchives::Code = TufArchives::read(folder, chosen.package, chosen.version, chosen.dependencies, chosen.archive, &archive)
+            checked: TufArchives::Code = TufArchives::read(TufLocation::folder(folder), chosen.package, chosen.version, chosen.dependencies, chosen.archive, &archive)
             return 80 + checked.i64() if checked != TufArchives::Code.Ok
             digest: mutable darray[u8] = []
             return 70 if not Integrity::sha256_hex(archive, &digest)

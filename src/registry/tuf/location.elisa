@@ -1,0 +1,124 @@
+# Where the files of a signed registry are read from: a folder, or a server.
+#
+# A server is only a source of bytes. Whatever it sends is checked against the
+# signed files, as if it came from a folder. Commands create only folders, since
+# remote registries are switched off until the reviews in docs/tuf-profile.md
+# are done.
+#
+# Downloads use the host's curl, with HTTPS only, without redirects and without
+# the user's curl settings.
+include "../../platform.elisa"
+include "../../project/files.elisa"
+include "../../project/host_tools.elisa"
+include "../../text/bytes.elisa"
+
+module TufLocation:
+    public:
+        struct Place:
+            # The path of a folder, or an address without a slash at its end.
+            address: darray[u8]
+            remote: bool
+
+        const enum Code of u8:
+            Found
+            # It is certain that there is no such file.
+            Absent
+            # It is not known whether there is one, or it cannot be read.
+            Unreadable
+
+        const maximum_address_bytes: usize = 2048.usize()
+
+        def folder(path: darray[u8]&) -> Place can[Memory.Allocate, Abort.Panic]:
+            Place{address: path.clone(), remote: false}
+
+        # A server whose files are below `address`, or null unless that is a
+        # plain `https://` address without a user name, query or fragment.
+        def server(address: darray[u8]&) -> Place? can[Memory.Allocate, Abort.Panic]:
+            Place{address: address.clone(), remote: true} if valid_address(address) else null
+
+        # Read the file `name`, if it has at most `maximum_bytes`.
+        def read(place: Place&, name: darray[u8]&, maximum_bytes: usize, content: mutable darray[u8]&) -> Code can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            content.resize(0)
+            path: darray[u8] = ByteText::with_bytes(ByteText::with_text(place.address.clone(), "/"), name)
+            if place.remote:
+                download(path, maximum_bytes, content) if holds_only_plain_bytes(name) else Code.Unreadable
+            elif not ProjectFiles::path_occupied(path):
+                Code.Absent
+            else:
+                Code.Found if Platform::read_bounded_file(path, maximum_bytes, content) else Code.Unreadable
+
+    private:
+        # Enough for the largest archive on a slow connection.
+        const download_seconds: cstr = "900"
+        const download_timeout_milliseconds: i64 = 930000
+
+        # The headers of one answer are far smaller.
+        const maximum_header_bytes: usize = 262144.usize()
+
+        def valid_address(address: darray[u8]&) -> bool can[Memory.Allocate, Abort.Panic]:
+            scheme: usize = 8.usize()
+            address.count > scheme and address.count <= maximum_address_bytes and ByteText::starts_with_text(address, "https://") and address[scheme] != 47 and address[address.count - 1.usize()] != 47 and holds_only_plain_bytes(ByteText::with_range([], address, scheme, address.count))
+
+        # Only plain bytes and no `..`. Nothing here can end the path of an
+        # address, name a user or start a pattern.
+        def holds_only_plain_bytes(text: darray[u8]&) -> bool:
+            for index in 0..<text.count |plain: bool = text.count > 0.usize()| -> plain:
+                break false if not is_plain(text[index]) or (text[index] == 46 and index > 0.usize() and text[index - 1.usize()] == 46)
+
+        # Letters, digits and `-./:_~[]`.
+        def is_plain(byte: u8) -> bool:
+            (byte >= 97 and byte <= 122) or (byte >= 65 and byte <= 90) or (byte >= 45 and byte <= 58) or byte == 95 or byte == 126 or byte == 91 or byte == 93
+
+        # Curl writes into a folder that only this user can open. It is removed
+        # again whatever happened.
+        def download(address: darray[u8]&, maximum_bytes: usize, content: mutable darray[u8]&) -> Code can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            code: Code = |content|
+                directory: darray[u8] =
+                    staging: mutable darray[u8] = Platform::private_directory_template()
+                    return Code.Unreadable if staging.count == 0.usize() or Platform::make_temporary_directory(&staging) != 0
+                    ByteText::with_range([], staging, 0.usize(), staging.count - 1.usize())
+                answered: Code = ask(address, maximum_bytes, directory, content)
+                answered if removed(directory) else Code.Unreadable
+            content.resize(0) if code != Code.Found
+            code
+
+        def ask(address: darray[u8]&, maximum_bytes: usize, directory: darray[u8]&, content: mutable darray[u8]&) -> Code can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            body_path: darray[u8] = ProjectFiles::path_join(directory, "body")
+            answer: u64 =
+                header_path: darray[u8] = ProjectFiles::path_join(directory, "headers")
+                answer_status(header_path) if HostTools::run(curl_arguments(address, maximum_bytes, body_path, header_path), download_timeout_milliseconds) == 0 else 0.u64()
+            if answer == 404.u64():
+                Code.Absent
+            elif answer != 200.u64():
+                Code.Unreadable
+            else:
+                # Curl makes no file for an empty answer.
+                Code.Found if not ProjectFiles::path_occupied(body_path) or Platform::read_bounded_file(body_path, maximum_bytes, content) else Code.Unreadable
+
+        def removed(directory: darray[u8]&) -> bool can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            ProjectFiles::remove_known_file(ProjectFiles::path_join(directory, "body")) and ProjectFiles::remove_known_file(ProjectFiles::path_join(directory, "headers")) and ProjectFiles::remove_empty_directory(directory)
+
+        # `--disable` must come first. It keeps the user's settings file from
+        # adding redirects, headers or a weaker check of the server.
+        def curl_arguments(address: darray[u8]&, maximum_bytes: usize, body_path: darray[u8]&, header_path: darray[u8]&) -> darray[darray[u8]] can[Memory.Allocate, Abort.Panic]:
+            [HostTools::word("curl"), HostTools::word("--disable"), HostTools::word("--silent"), HostTools::word("--show-error"), HostTools::word("--globoff"), HostTools::word("--proto"), HostTools::word("=https"), HostTools::word("--tlsv1.2"), HostTools::word("--max-redirs"), HostTools::word("0"), HostTools::word("--suppress-connect-headers"), HostTools::word("--connect-timeout"), HostTools::word("30"), HostTools::word("--max-time"), HostTools::word(download_seconds), HostTools::word("--max-filesize"), ByteText::with_decimal([], maximum_bytes.u64()), HostTools::word("--dump-header"), header_path.clone(), HostTools::word("--output"), body_path.clone(), HostTools::word("--url"), address.clone()]
+
+        # The status of the last answer in the saved headers, or 0. An earlier
+        # one can be there, such as `103 Early Hints`.
+        def answer_status(header_path: darray[u8]&) -> u64 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            headers: darray[u8] =
+                read: mutable darray[u8] = []
+                return 0.u64() if not Platform::read_bounded_file(header_path, maximum_header_bytes, &read)
+                read
+            for start in 0..<headers.count |status: u64 = 0.u64()| -> status:
+                status <- status_at(headers, start) if (start == 0.usize() or headers[start - 1.usize()] == 10) and start + 5.usize() <= headers.count and ByteText::range_equals_text(headers, start, start + 5.usize(), "HTTP/")
+
+        # The three digits after the first space of the line at `start`, or 0.
+        def status_at(headers: darray[u8]&, start: usize) -> u64:
+            space: usize = while position < headers.count and headers[position] != 32 and headers[position] != 10 |position: usize = start| -> position:
+                position <- position + 1.usize()
+            return 0.u64() if space + 3.usize() >= headers.count or headers[space] != 32
+            for index in 1.usize()..<4.usize() |status: u64 = 0.u64()| -> status:
+                digit: u8 = headers[space + index]
+                break 0.u64() if digit < 48 or digit > 57
+                status <- status * 10.u64() + (digit - 48.u8()).u64()
