@@ -20,6 +20,8 @@ change behaviour.
   new library.
 - `install --path PATH` installs the project at PATH, as in Cargo.
 - `scripts/install-toolchain.py` packs and installs toolchain archives on Windows.
+- `scripts/install-toolchain.py install` upgrades an older installation, and
+  `uninstall` removes it. Before, you had to delete its files by hand.
 - `install --list` shows the programs elisapkg installed.
 - `--root PATH` chooses the folder for `install`, `install --list` and
   `uninstall`, as in Cargo.

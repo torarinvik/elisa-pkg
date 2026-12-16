@@ -57,7 +57,7 @@ Add both `export` lines to your shell's startup file. `doctor` shows whether
 everything is in place.
 
 [The installation guide](docs/installation.md) explains the first `export`, and
-covers Windows and building from source.
+covers Windows, upgrading, removing and building from source.
 
 ## Use
 

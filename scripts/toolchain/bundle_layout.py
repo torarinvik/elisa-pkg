@@ -98,6 +98,16 @@ def command_files(commands):
     return [commands / name for name in names]
 
 
+def starts_bundle(command, prefix):
+    """Whether the file `command` is one that `prepare_commands` made."""
+    if on_windows():
+        # The program itself, as the bundle holds it.
+        original = prefix / "bin/elisapkg.exe"
+        return (command.is_file() and original.is_file()
+                and command.read_bytes() == original.read_bytes())
+    return command.is_file() and f"root={quote(str(prefix))}\n".encode() in command.read_bytes()
+
+
 def compiler_command(prefix, commands):
     return (prefix / "compiler/bin/elisac-stage1.exe" if on_windows()
             else commands / "elisac-stage1")
