@@ -7,6 +7,7 @@ from pathlib import Path
 import tempfile
 
 from fetch_regression import Fetching, library
+from fixtures import ROOT
 from registry_fixture import needs
 
 
@@ -20,6 +21,14 @@ def keeps(client: Fetching, description: str, status: int, text: str, *arguments
     before = files(client)
     client.run(description, status, text, *arguments)
     assert files(client) == before, f"{description}: the cache changed"
+
+
+def check_unsafe_trust_folder(client: Fetching) -> None:
+    """The message blames the folder, not the registry's name."""
+    root = client.registry.trust("enrolled", root_only=True) / "root.json"
+    client.trust.chmod(0o777)
+    client.run("a trust folder others can change", 7, "registry `primary`: there is no safe folder for its trust files", "registry", "trust", "primary", root)
+    client.trust.chmod(0o700)
 
 
 def check_registry_files(client: Fetching) -> None:
@@ -98,8 +107,10 @@ def check_package_archive(client: Fetching) -> None:
 
 
 def main() -> None:
-    with tempfile.TemporaryDirectory(prefix="elisapkg-cache-") as temporary:
-        client = Fetching(Path(temporary))
+    # A trust folder below the shared /tmp is refused, so use the build folder.
+    with tempfile.TemporaryDirectory(prefix="elisapkg-cache-", dir=ROOT / "build") as temporary:
+        client = Fetching(Path(temporary).resolve())
+        check_unsafe_trust_folder(client)
         check_registry_files(client)
         check_other_files(client)
         check_refusals(client)
