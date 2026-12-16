@@ -157,3 +157,32 @@ executable and treats every strict never-leak finding as an error. Use
 `scripts/build.sh --strict` to produce `build/elisapkg-strict` with the same
 diagnostics reported as warnings. The source tree checks clean under
 `-Wnever-leak=strict`; keep new code warning-free.
+
+## Windows
+
+`.github/workflows/windows-ci.yml` runs elisapkg on Windows x86-64. The
+compiler compiles itself for Windows on another machine, and Windows links the
+result, as the compiler's `docs/development/windows.md` describes:
+
+1. An Ubuntu job builds Stage0 and seeds Stage1 from source, as the Linux
+   workflow does and at the same pinned revisions. It then compiles the
+   compiler, its runtime and elisapkg for `x86_64-w64-windows-gnu`, and uploads
+   the compiler and runtime objects.
+2. A `windows-latest` job installs MSYS2's CLANG64 clang, lld, LLVM and Z3 and
+   links the compiler in a checkout of the same compiler commit. It checks that
+   the compiler builds and runs a program, builds elisapkg, and runs
+   `scripts/windows_smoke.sh`.
+
+The full `scripts/test.sh` suite depends on POSIX permission bits and does not
+run on Windows. The smoke test covers creating and building projects, path
+dependencies, source snapshots, the low-integrity build sandbox, packaging, the
+cache, installing and uninstalling, and workspaces.
+
+MSYS2's packages are the current ones at run time, like Go. A compiler linked on
+Windows has no seed record, so the job sets `ELISA_ALLOW_STALE_STAGE1=1`.
+
+| Action | Pinned identity |
+| --- | --- |
+| `msys2/setup-msys2` | `3c51bf698df1e37b2261f53cb67797b97761185c` (v2.34.0) |
+| `actions/upload-artifact` | `cf430e030ddbb5b0abf93d22962f4752f3646cd9` (v7.0.2) |
+| `actions/download-artifact` | `9000827ccba6bdab643e8b6fd33ac0654aef8333` (v8.0.2) |
