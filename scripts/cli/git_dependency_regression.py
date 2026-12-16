@@ -190,6 +190,33 @@ def check_refusals(trial, app, util, base):
     manifest.write_text(good)
 
 
+def check_installing(trial, app, base):
+    """`install --git` needs no project, and leaves only the program."""
+    tool = trial.library('tool')
+    (tool / 'elisapkg.json').write_text((app / 'elisapkg.json').read_text().replace('"app"', '"tool"'))
+    (tool / 'src' / 'main.elisa').write_bytes(PROGRAM)
+    trial.commit(tool)
+    trial.git(tool, 'tag', 'v1')
+    home, prefix = trial.folder / 'home', trial.folder / 'prefix'
+    outside = trial.folder / 'elsewhere'
+    outside.mkdir()
+    home.mkdir(mode=0o700)
+
+    def install(*arguments, status=0):
+        return trial.run(outside, 'install', *arguments, status=status, ELISAPKG_HOME=str(home))
+
+    program = prefix / 'bin' / ('tool.exe' if WINDOWS else 'tool')
+    assert 'installed tool to' in install('--git', tool.as_uri(), '--tag', 'v1', '--root', str(prefix)).stdout
+    subprocess.run([str(program)], check=True, timeout=60)
+    kept = sorted(path.name for path in (home / 'git' / '.elisapkg' / 'git').iterdir())
+    assert kept == ['repository'] and not list(outside.iterdir()), kept
+    assert 'replaced tool' in install('--git', tool.as_uri(), '--root', str(prefix), '--release').stdout
+    assert 'a library is not run or installed' in install('--git', base.as_uri(), '--root', str(prefix), status=6).stderr
+    for arguments in (('--git',), ('--git', tool.as_uri(), '--local'), ('--git', tool.as_uri(), 'tool'), ('--tag', 'v1'), ('--git', tool.as_uri(), '--path', '.')):
+        assert 'give --git URL once' in install(*arguments, status=2).stderr, arguments
+    install('--git', tool.as_uri(), '--tag', 'none', status=4)
+
+
 def main():
     if shutil.which('git') is None:
         print('skipped: Git dependencies need git')
@@ -207,6 +234,7 @@ def main():
         check_changed_sources(trial, app, second)
         check_fresh_copy(trial, app, util)
         check_refusals(trial, app, util, base)
+        check_installing(trial, app, base)
         assert not marker.exists()
     print('Git dependency regressions passed')
 

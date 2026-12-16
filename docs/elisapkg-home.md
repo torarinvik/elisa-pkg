@@ -20,6 +20,7 @@ part of the home.
 | `agent/core/VERSION/` | The Python environment of one installed agent core release. |
 | `agent/source/VERSION/` | The files of that release at its recorded commit, which the core was installed from. |
 | `agent/` (the rest) | The Elisa agent's own files, managed by its `elisa-agent` command: `store/` holds shared content-addressed objects, `blobs/` holds large weight and data files by digest, `index/` is its copy of the package index, and `agents/NAME/` holds each agent's lock and its spawned instances. |
+| `git/` | Git's copies of what `install --git` downloaded, so that a newer version comes quicker. You can delete it at any time. |
 | `trust/` | Registry rollback state, one `<sha256-of-registry-root>.state` file per registry. |
 
 ```sh
