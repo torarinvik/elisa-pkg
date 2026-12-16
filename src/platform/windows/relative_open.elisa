@@ -5,6 +5,7 @@
 # cannot redirect the open. Absolute names go through the same call with the NT
 # `\??\` prefix, so every open in elisapkg has one implementation.
 include "./text_and_errors.elisa"
+include "./private_access.elisa"
 
 static if ELISA_TARGET_OS_WINDOWS:
     struct WindowsUnicodeString:
@@ -17,7 +18,7 @@ static if ELISA_TARGET_OS_WINDOWS:
         root_directory: usize
         object_name: void&?
         attributes: u32
-        security_descriptor: void&?
+        security_descriptor: mutable void&?
         quality_of_service: void&?
 
     # An object name and the attributes that point at it, kept in one value so
@@ -30,11 +31,18 @@ static if ELISA_TARGET_OS_WINDOWS:
         status: usize
         information: usize
 
+    # Who may use an object the open creates: whoever its directory says, or
+    # only the current user and the system accounts.
+    enum WindowsNewAccess:
+        Inherited
+        Private
+
     # What to open and how, in NtCreateFile's terms.
     struct WindowsOpenRequest:
         access: u32
         disposition: u32
         options: u32
+        new_access: WindowsNewAccess
 
     module WindowsOpen:
         public:
@@ -67,11 +75,15 @@ static if ELISA_TARGET_OS_WINDOWS:
                 return failed(WindowsErrors::NAME_TOO_LONG) if name.count - 1.usize() > 32767.usize()
                 handle: mutable usize = 0.usize()
                 status: i32 = |handle|
+                    descriptor: darray[u8] = WindowsPrivateAccess::descriptor() if request.new_access == WindowsNewAccess.Private else []
+                    return failed(WindowsErrors::ACCESS_DENIED) if request.new_access == WindowsNewAccess.Private and descriptor.count == 0.usize()
                     named: mutable WindowsNamedObject = zeroed
                     named.object_name <-
                         byte_length: u16 = ((name.count - 1.usize()) * 2.usize()).u16()
                         WindowsUnicodeString{byte_length: byte_length, maximum_byte_length: byte_length, buffer: (&name[0]).cast[void&]}
                     named.attributes <- WindowsObjectAttributes{length: 48, root_directory: root, object_name: (&named.object_name).cast[void&], attributes: CASE_INSENSITIVE, security_descriptor: null, quality_of_service: null}
+                    if descriptor.count > 0.usize():
+                        named.attributes.security_descriptor <- (&descriptor[0]).cast[void&]
                     status_block: mutable WindowsIoStatusBlock = zeroed
                     windows_nt_create_file(&handle, request.access, (&named.attributes).cast[void&], (&status_block).cast[mutable void&], null, NORMAL_ATTRIBUTES, SHARE_ALL, request.disposition, request.options + SYNCHRONOUS, null, 0)
                 handle if status >= 0 else failed_with_status(status)

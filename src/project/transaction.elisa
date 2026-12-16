@@ -1,6 +1,7 @@
 # Serialized manifest and lockfile edits with a durable recovery journal.
 include "./files.elisa"
 include "../json.elisa"
+include "../source/shared_folder.elisa"
 
 module ProjectTransaction:
     private:
@@ -16,6 +17,7 @@ module ProjectTransaction:
         const live_lock_path: cstr = "elisapkg.lock"
 
         const project_busy: cstr = "error: could not lock the project; another elisapkg command may still be changing it, so try again when that has finished\n"
+        const lock_unusable: cstr = "error: could not open the project's lock file, .elisapkg/transaction.flock; check that it and .elisapkg belong to you and can be written\n"
         const files_changed: cstr = "error: elisapkg.json or elisapkg.lock changed while this command ran; run it again\n"
         const unfinished_edit: cstr = "error: an earlier change to the project did not finish; run the command again to recover it\n"
 
@@ -31,15 +33,20 @@ module ProjectTransaction:
         # entire manifest/lock update and its recovery or cleanup.
         global mutable transaction_lock_file_descriptor: i64 = -1
 
-        def transaction_lock_acquire() -> bool can[Global{Read,Write}, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+        # Hold the project's lock. 0, or the negative errno of the failure.
+        def transaction_lock_acquire() -> i64 can[Global{Read,Write}, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             can Global{Read,Write}:
-                return false if transaction_lock_file_descriptor >= 0
+                return -1 if transaction_lock_file_descriptor >= 0
                 file_descriptor: i64 = Platform::acquire_project_transaction_lock(kernel_lock_path)
                 if file_descriptor < 0:
-                    false
+                    file_descriptor
                 else:
                     transaction_lock_file_descriptor <- file_descriptor
-                    true
+                    0
+
+        # Why `transaction_lock_acquire` failed with `status`.
+        def lock_refusal(status: i64) -> cstr:
+            project_busy if Platform::lock_held_elsewhere(status) else lock_unusable
 
         def transaction_lock_release() -> bool can[Global{Read,Write}]:
             can Global{Read,Write}:
@@ -69,7 +76,11 @@ module ProjectTransaction:
         # absence, which is reported.
         def unreadable_journal_file(size_result: i64) -> bool can[Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             return false if size_result >= 0 or size_result == -2
-            report_recovery_error("error: cannot read the project's state in .elisapkg; check that the directory belongs to you and that you can read it\n")
+            report_recovery_error("error: cannot read the project's state in .elisapkg")
+            _ =
+                explained: mutable darray[u8] = SharedFolder::reason(ByteText::with_text([], "."), "; check that the directory belongs to you and that you can read it")
+                explained <- explained.push(10)
+                ProjectFiles::write_file_descriptor_all(2, &explained)
             true
 
         def transaction_cleanup() -> bool can[Global{Read,Write}]:
@@ -162,7 +173,9 @@ module ProjectTransaction:
                 # change how recovery classifies them.
                 return claim_refused(unfinished_edit) if transaction_guard_state() != 0 and Platform::package_file_size(kernel_lock_path) == -2
                 return false if not state_directory_ready()
-                return claim_refused(project_busy) if not transaction_lock_acquire()
+                region lock_scope:
+                    lock_status: i64 = transaction_lock_acquire()
+                    return claim_refused(lock_refusal(lock_status)) if lock_status != 0
                 if transaction_guard_state() != 0:
                     _ = transaction_lock_release()
                     claim_refused(unfinished_edit)
@@ -476,8 +489,9 @@ module ProjectTransaction:
                             return false
                         return true if not any_present(journal_states)
                 return false if not state_directory_ready()
-                if not transaction_lock_acquire():
-                    return claim_refused(project_busy)
+                region lock_scope:
+                    lock_status: i64 = transaction_lock_acquire()
+                    return claim_refused(lock_refusal(lock_status)) if lock_status != 0
                 # Read the journal and guard again now that the lock is held.
                 transaction_state: i64 = Platform::package_file_size(phase_path)
                 guard_state: i64 = transaction_guard_state()

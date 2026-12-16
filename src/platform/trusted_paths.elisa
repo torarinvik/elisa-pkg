@@ -93,6 +93,35 @@ module NativeTrustedPaths:
                 file_descriptor: i64 = PlatformNative::open_package_file(path)
                 file_descriptor if file_descriptor < 0 else PlatformNative::close_error(file_descriptor, -21) if not PlatformNative::regular_file_descriptor(file_descriptor) else PlatformNative::close_result(file_descriptor, 0)
 
+        # Whether this user can run the program at `path` that a build put in
+        # the project: 0, or a negative errno. Its folders are judged as the
+        # project's are, not as those of a tool such as the compiler, which
+        # `access` judges.
+        def built_program_status(path: cstr) -> i64 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            leaf: mutable darray[u8] = []
+            directory: i64 =
+                parent: mutable darray[u8] = []
+                -22 if not PlatformNative::split_parent_leaf(path, &parent, &leaf) else PlatformNative::open_package_directory_path((&parent[0]).cast[cstr] can Unsafe.PointerCast)
+            directory if directory < 0 else executable_leaf_status(directory, leaf)
+
+        # Whether names may be linked and renamed in the open directory: nobody
+        # else may be able to change it or, on Windows, it must belong to this
+        # user or the system, as for reading a package. Installed programs,
+        # toolchains and trust files also check their own folders beforehand,
+        # by the strict rule on every system.
+        def writable_directory(directory: i64) -> bool can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            static if ELISA_TARGET_OS_WINDOWS:
+                return trusted_directory_file_descriptor(directory, native_geteuid().u64()) or PlatformNative::owned_file_descriptor(directory, NativeStat::directory_mode)
+            static else:
+                return trusted_directory_file_descriptor(directory, native_geteuid().u64())
+
+        # The same for a regular file to link, rename, replace or lock.
+        def writable_file(file_descriptor: i64) -> bool can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            static if ELISA_TARGET_OS_WINDOWS:
+                return trusted_regular_file_descriptor(file_descriptor, native_geteuid().u64()) or PlatformNative::owned_file_descriptor(file_descriptor, NativeStat::regular_mode)
+            static else:
+                return trusted_regular_file_descriptor(file_descriptor, native_geteuid().u64())
+
         def trusted_regular_file_descriptor(file_descriptor: i64, expected_user_identifier: u64) -> bool can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             trusted_file_descriptor(file_descriptor, expected_user_identifier, NativeStat::regular_mode) and NativeTrustedAcl::trusted_acl_file_descriptor(file_descriptor, false)
 
@@ -115,6 +144,14 @@ module NativeTrustedPaths:
             walk_trusted_directory(path, expected_user_identifier, false, false)
 
     private:
+        # Programs are installed for everyone to run, but for the user alone to
+        # change. A new directory on Windows would let others add files if its
+        # parent does, so there it is the user's alone.
+        static if ELISA_TARGET_OS_WINDOWS:
+            const created_directory_mode: i64 = 448
+        static else:
+            const created_directory_mode: i64 = 493
+
         # Read a trusted regular file through its open descriptor, close both
         # descriptors, and report the file identity only after a successful read.
         def read_identified_descriptor(directory: i64, file_descriptor: i64, output: mutable u8&, capacity: usize, out_device: mutable u64&, out_inode: mutable u64&) -> i64 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
@@ -226,7 +263,7 @@ module NativeTrustedPaths:
             return PlatformNative::close_error(directory, -22) if PlatformNative::c_string_equal(part, ".") or PlatformNative::c_string_equal(part, "..")
             first_open: i64 = native_openat(directory, part, PlatformNative::flags_directory() + flag_no_follow, 0)
             needs_parent_sync: bool = first_open < 0 and create_missing and NativeErrors::current_errno() == 2
-            if needs_parent_sync and native_mkdirat(directory, part, 493) != 0 and NativeErrors::current_errno() != 17:
+            if needs_parent_sync and native_mkdirat(directory, part, created_directory_mode) != 0 and NativeErrors::current_errno() != 17:
                 PlatformNative::close_error(directory, NativeErrors::negative_errno())
             else:
                 next: i64 = native_openat(directory, part, PlatformNative::flags_directory() + flag_no_follow, 0) if needs_parent_sync else first_open
@@ -291,7 +328,7 @@ module NativeTrustedPaths:
             crypto_trusted_directory_file_descriptor(file_descriptor, expected_user_identifier) if crypto_policy else trusted_directory_file_descriptor(file_descriptor, expected_user_identifier)
 
         def executable_source_directory_file_descriptor(file_descriptor: i64, expected_user_identifier: u64) -> bool can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
-            true if PlatformNative::package_source_directory_file_descriptor(file_descriptor) else crypto_trusted_directory_file_descriptor(file_descriptor, expected_user_identifier)
+            true if PlatformNative::protected_directory_file_descriptor(file_descriptor) else crypto_trusted_directory_file_descriptor(file_descriptor, expected_user_identifier)
 
         def open_executable_directory_component(directory: i64, component: cstr, expected_user_identifier: u64) -> i64 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             before: mutable darray[u8] = []

@@ -59,7 +59,7 @@ def check_refusals(user: User) -> None:
     shared = user.work / "shared"
     shared.mkdir()
     shared.chmod(0o777)
-    user.run("a folder others can write to", 7, "owned by root or the current user", "install", "--local", "--root", shared, folder=user.project)
+    user.run("a folder others can write to", 7, 'shared\n  belongs to another user or can be changed by one', "install", "--local", "--root", shared, folder=user.project)
     assert not list(shared.iterdir())
     assert sorted(path.name for path in user.project.iterdir() if not path.name.startswith(".")) == ["elisapkg.json", "elisapkg.lock", "src"], list(user.project.iterdir())
 

@@ -112,6 +112,21 @@ change behaviour.
 
 ### Fixed
 
+- When the project's lock file cannot be opened, the error says so instead of
+  blaming another elisapkg command.
+- On Windows, projects outside your home folder, such as in `C:\projects`, can be
+  built. Their folders must belong to you, as Git requires too.
+- On Windows, `install` no longer warns that its folder is not on `PATH` when it is.
+- On Windows, messages and `metadata` show paths such as `C:\tools`, not `/C:/tools`.
+- On Windows, installed programs are named `NAME.exe`, so Windows can run them,
+  and `install --root` accepts paths such as `C:\tools`.
+- On Windows, `new`, `init`, `add --path` and `--manifest-path` accept paths with
+  `\`, such as `..\library`.
+- When other users can change a project's folder, or one above it, the error names
+  the folder and how to fix it. It used to say that the entry file was missing.
+- `install` names the folder it does not trust, instead of only stating the rule.
+- On Windows, a program or compiler that crashes or lacks a DLL is reported as
+  such, instead of as stopped by signal 9.
 - `clean` works in a read-only project that was never built.
 - `--manifest-path` and `install --path` accept a path with `..` or a symbolic
   link in it, such as `../app`.
