@@ -54,6 +54,8 @@ change behaviour.
 
 ### Changed
 
+- Messages link to the documentation on the web, and `publish` says how to add a
+  release to a signed registry in a folder.
 - `run` starts programs in the foreground with your environment and terminal,
   and without a time limit.
 - `run` and `test` say when a signal stopped a program, and exit with 128 plus
