@@ -13,6 +13,7 @@ change behaviour.
   commit, and `cache gc` removes the ones no longer used.
 - `install --git URL` installs a program from a Git repository.
 - Both find a package by name in a repository that holds several.
+- The installer tries a download again when the connection fails.
 - `-p NAME` or `--package NAME` runs a command on one package of a workspace, from
   anywhere inside it.
 - In a workspace's own directory, `build`, `check`, `test`, `clean` and similar

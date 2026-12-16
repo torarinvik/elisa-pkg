@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import io
 import os
@@ -13,12 +14,14 @@ import sys
 import tarfile
 import tempfile
 import zipfile
+from unittest import mock
+from urllib.error import HTTPError
 from urllib.parse import urlsplit
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
 
-from toolchain import provision, source_build  # noqa: E402
+from toolchain import provision, source_build, verified_download  # noqa: E402
 from toolchain.verified_download import copy_verified  # noqa: E402
 
 def sha256(data: bytes) -> str:
@@ -28,7 +31,7 @@ def sha256(data: bytes) -> str:
 def expect_error(action, fragment: str) -> None:
     try:
         action()
-    except (ValueError, subprocess.CalledProcessError) as error:
+    except (OSError, ValueError, subprocess.CalledProcessError) as error:
         if fragment not in str(error):
             raise AssertionError(f"error {error!r} does not mention {fragment!r}") from error
         return
@@ -60,6 +63,49 @@ def check_verified_copy(work: Path) -> None:
     expect_error(lambda: copy_verified(str(source), work / "large", sha256(b"elisa"), 4), "size limit")
     expect_error(lambda: copy_verified("http://example.invalid/go.tar.gz", work / "plain",
                                        sha256(b"elisa"), 16), "HTTPS")
+
+
+class Answer(io.BytesIO):
+    """What a server sends: `content`, after announcing `length` bytes."""
+
+    def __init__(self, content: bytes, length: int):
+        super().__init__(content)
+        self.headers = {"Content-Length": str(length)}
+
+    def geturl(self) -> str:
+        return "https://example.invalid/file"
+
+
+def check_retried_downloads(work: Path) -> None:
+    """A failed or cut connection is tried again, a definite answer is not."""
+    url, tries = "https://example.invalid/file", []
+
+    def downloaded(*answers):
+        tries.clear()
+
+        def urlopen(address, timeout):
+            assert address == url and timeout > 0
+            answer = answers[len(tries)]
+            tries.append(answer)
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+
+        destination = work / "download"
+        destination.unlink(missing_ok=True)
+        with mock.patch.object(verified_download, "urlopen", urlopen), \
+                mock.patch.object(verified_download.time, "sleep"), contextlib.redirect_stderr(io.StringIO()):
+            copy_verified(url, destination, sha256(b"elisa"), 16)
+        assert destination.read_bytes() == b"elisa"
+
+    busy, missing = (HTTPError(url, code, "status", {}, None) for code in (503, 404))
+    downloaded(TimeoutError("timed out"), Answer(b"eli", 5), Answer(b"elisa", 5))
+    assert len(tries) == 3
+    downloaded(busy, Answer(b"elisa", 5))
+    for answers, message in (([missing], "404"), ([TimeoutError("timed out")] * 3, "timed out"),
+                             ([Answer(b"other", 5)], "does not match"), ([Answer(b"x" * 17, 17)], "size limit")):
+        expect_error(lambda: downloaded(*answers), message)
+        assert len(tries) == len(answers), (message, tries)
 
 
 def check_pinned_releases() -> None:
@@ -196,6 +242,7 @@ def main() -> int:
     with tempfile.TemporaryDirectory(prefix="elisa-bootstrap-regression-") as raw:
         work = Path(raw)
         check_verified_copy(work)
+        check_retried_downloads(work)
         check_pinned_releases()
         check_go_release(work)
         check_z3_release(work)

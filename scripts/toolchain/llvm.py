@@ -16,7 +16,8 @@ from pathlib import Path
 import re
 import subprocess
 import tempfile
-from urllib.request import urlopen
+
+from toolchain.verified_download import read_bytes
 
 KEY_URL = "https://apt.llvm.org/llvm-snapshot.gpg.key"
 KEY_FINGERPRINT = "6084F3CF814B57C1CF12EFD515CF4D18AF4F7421"
@@ -79,12 +80,10 @@ def provision_llvm(major: str | None) -> None:
 
 def newest_stable_major() -> int:
     """The major of LLVM's newest release that apt.llvm.org packages as a release branch."""
-    with urlopen(INSTALL_SCRIPT_URL, timeout=30) as stream:
-        script = stream.read(MAX_DOWNLOAD_BYTES).decode("utf-8", errors="replace")
+    script = read_bytes(INSTALL_SCRIPT_URL, MAX_DOWNLOAD_BYTES).decode("utf-8", errors="replace")
     try:
-        with urlopen(LATEST_RELEASE_URL, timeout=30) as stream:
-            released = version_numbers(json.loads(stream.read(MAX_DOWNLOAD_BYTES))["tag_name"]
-                                       .removeprefix("llvmorg-"))[:1]
+        released = version_numbers(json.loads(read_bytes(LATEST_RELEASE_URL, MAX_DOWNLOAD_BYTES))["tag_name"]
+                                   .removeprefix("llvmorg-"))[:1]
     except (OSError, ValueError, KeyError, TypeError):
         released = ()
     return stable_major(script, released[0] if released else None)
@@ -151,8 +150,7 @@ def add_apt_source(codename: str, suite: str) -> None:
     with tempfile.TemporaryDirectory(prefix="elisa-llvm-key-") as raw:
         work = Path(raw)
         key = work / "apt.llvm.org.asc"
-        with urlopen(KEY_URL, timeout=30) as stream:
-            key.write_bytes(stream.read(MAX_DOWNLOAD_BYTES + 1))
+        key.write_bytes(read_bytes(KEY_URL, MAX_DOWNLOAD_BYTES + 1))
         if key.stat().st_size > MAX_DOWNLOAD_BYTES:
             raise ValueError(f"{KEY_URL} is larger than an OpenPGP key")
         primary = primary_key_fingerprints(key, work / "gnupg")
