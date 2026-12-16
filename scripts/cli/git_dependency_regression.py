@@ -103,6 +103,9 @@ def check_adding(trial, app, util, first, marker):
 
 
 def check_moving(trial, app, util, first, second):
+    # Neither of these moves a commit, and both say what does.
+    for arguments in (('update',), ('update', 'util'), ('update', '--dry-run'), ('outdated',)):
+        assert f'    elisapkg add util --git {util.as_uri()}\n' in trial.run(app, *arguments).stderr, arguments
     assert f'moved util to commit {second}' in trial.run(app, 'add', '--git', util.as_uri(), '--branch', BRANCH).stdout
     assert json.loads((app / 'elisapkg.json').read_text())['dependencies']['util']['rev'] == second
     assert first in trial.run(app, 'cache', 'gc', '--dry-run').stdout and checkout(app, first).exists()
