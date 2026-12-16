@@ -40,12 +40,12 @@ def main(argument_count: i64, argument_vector: mutable void&) -> i64 can[Global{
             updates.everything <- true if ByteText::equal_text(word, "everything")
             ByteText::append(&updates.names, word)
             updates.names.push(0)
-        source: TufProject::Source = TufProject::Source{{registry: registry, folder: text_of(arguments[2].cast[cstr])}}
+        source: TufProject::Source = TufProject::Source{{registry: registry, folder: text_of(arguments[2].cast[cstr]), origin: TufClient::Origin.Registry}}
         result: TufProject::Result = TufProject::resolve(text_of(arguments[1].cast[cstr]), text_of("0.1.0"), content(text_of("elisapkg.json")), root, source, content(text_of(arguments[3].cast[cstr])), updates)
         CliOutput::write_bytes(1, ByteText::with_text(ByteText::with_decimal([], result.code.u64()), " "))
         CliOutput::write_bytes(1, result.package)
-        CliOutput::write_bytes(1, result.conflict.package)
-        CliOutput::write_bytes(1, ByteText::with_text(ByteText::with_decimal(text_of(" "), result.registry.refusal.u64()), "\\n"))
+        CliOutput::write_bytes(1, result.report.conflict.package)
+        CliOutput::write_bytes(1, ByteText::with_text(ByteText::with_decimal(text_of(" "), result.report.registry.refusal.u64()), "\\n"))
         CliOutput::write_bytes(1, result.lock)
         0
 '''

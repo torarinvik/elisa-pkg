@@ -11,7 +11,13 @@ import shutil
 from fixtures import Signer, described, root_for, signed
 
 
+# The archives of releases that a test really fetches, by package and version.
+ARCHIVES: dict[tuple[str, str], bytes] = {}
+
+
 def digest_of(package: str, version: str) -> str:
+    if (package, version) in ARCHIVES:
+        return hashlib.sha256(ARCHIVES[package, version]).hexdigest()
     return hashlib.sha256(f"{package} {version}".encode()).hexdigest()
 
 
@@ -21,7 +27,7 @@ def target_path(package: str, version: str) -> str:
 
 def target(package: str, version: str, changes: dict[str, object]) -> dict[str, object]:
     details = {"schema-version": 1, "registry": "main", "package": package, "version": version, "dependencies": [], "elisa": ">=0.1.0", "archive-format": "ustar-v1", "status": "published", **changes}
-    return {"length": 2048, "hashes": {"sha256": digest_of(package, version)}, "custom": {"elisapkg": details}}
+    return {"length": len(ARCHIVES.get((package, version), bytes(2048))), "hashes": {"sha256": digest_of(package, version)}, "custom": {"elisapkg": details}}
 
 
 def needs(package: str, requirement: str, registry: str = "main") -> dict[str, object]:

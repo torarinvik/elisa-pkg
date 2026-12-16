@@ -1,0 +1,122 @@
+# Fetch the packages of a lock from a signed registry, and check them again
+# later without the registry.
+#
+# The archives go into the project's cache. Beside them goes a copy of the
+# registry's signed files, so a build can check every signature, expiry date and
+# digest once more. A copy is never trusted because it is in the cache.
+include "../../archive.elisa"
+include "../../cache.elisa"
+include "../../cache/registry.elisa"
+include "../../package/model.elisa"
+include "../../project/files.elisa"
+include "../../project/signed/tuf_project.elisa"
+include "../../registry/configuration.elisa"
+include "../../registry/tuf/client.elisa"
+include "../../registry/tuf/resolution.elisa"
+include "../../text/bytes.elisa"
+include "../../tuf/archives.elisa"
+include "../fetch_release.elisa"
+include "../messages/registry_refusal.elisa"
+include "../messages/signed_resolution_failure.elisa"
+include "../output.elisa"
+include "../status.elisa"
+
+module SignedFetch:
+    public:
+        # The project to fetch for. `start` is its folder, and also the current one.
+        struct Project:
+            name: darray[u8]
+            version: darray[u8]
+            manifest: darray[u8]
+            start: darray[u8]
+
+        # Fetch every release in `lock` from the registry.
+        def fetch(project: Project&, lock: darray[u8]&) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global.Read:
+                source: TufProject::Source =
+                    folder: mutable darray[u8] = []
+                    return SignedResolutionFailure::no_folder() if not RegistryConfiguration::configured_root(&folder)
+                    TufProject::Source{registry: TufProject::registry_name(), folder: folder, origin: TufClient::Origin.Registry}
+                result: TufProject::Result = resolved(project, source, lock)
+                if result.code != TufProject::Code.Ok:
+                    SignedResolutionFailure::report(source, result)
+                elif not ByteText::equal(result.lock, lock):
+                    SignedResolutionFailure::outdated_lock()
+                else:
+                    stored: CliStatus::ExitStatus = store_archives(source.folder, result.report.releases)
+                    stored if stored != CliStatus::success or store_copy(result.report.files) else cache_problem()
+
+        # Check every release in `lock` from the cache alone, and name each one
+        # when `announce` is set.
+        def verify(project: Project&, lock: darray[u8]&, announce: bool) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global.Read:
+                source: TufProject::Source = TufProject::Source{registry: TufProject::registry_name(), folder: ByteText::with_text([], copy_folder), origin: TufClient::Origin.Copy}
+                return SignedResolutionFailure::not_fetched() if not ProjectFiles::path_occupied(copy_path(ByteText::with_text([], "timestamp.json")))
+                result: TufProject::Result = resolved(project, source, lock)
+                if result.code == TufProject::Code.RegistryRefused:
+                    SignedResolutionFailure::refused_copy(source, result)
+                elif result.code == TufProject::Code.NoSolution or result.code == TufProject::Code.Ok and not ByteText::equal(result.lock, lock):
+                    # The lock changed after the last fetch.
+                    SignedResolutionFailure::not_fetched()
+                elif result.code != TufProject::Code.Ok:
+                    SignedResolutionFailure::report(source, result)
+                else:
+                    verify_archives(result.report.releases, announce)
+
+    private:
+        const copy_folder: cstr = ".elisapkg/cache/signed-registry"
+
+        # What the project resolves to while it keeps the releases of `lock`.
+        def resolved(project: Project&, source: TufProject::Source&, lock: darray[u8]&) -> TufProject::Result can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Console.Write]:
+            TufProject::resolve(project.name, project.version, project.manifest, project.start, source, lock, Model::UpdateSelection{everything: false, names: []})
+
+        def store_archives(folder: darray[u8]&, releases: darray[TufResolution::Release]&) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global.Read:
+                for index in 0..<releases.count |status: CliStatus::ExitStatus = CliStatus::success| -> status:
+                    status <- store_archive(folder, releases[index])
+                    break status if status != CliStatus::success
+
+        def store_archive(folder: darray[u8]&, release: TufResolution::Release&) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global.Read:
+                content: mutable darray[u8] = []
+                code: TufArchives::Code = TufArchives::read(folder, release.package, release.version, release.dependencies, release.archive, &content)
+                if code != TufArchives::Code.Ok:
+                    RegistryRefusal::archive_problem(release.package, release.version, code)
+                elif not RegistryCache::store_archive(release.archive.digest, content):
+                    cache_problem()
+                else:
+                    FetchRelease::report_verified("verified locked registry artifact ", release.package, release.version, release.archive.digest, " (cached)\n")
+
+        # The files come in an order that keeps the old copy whole until the
+        # last one, the timestamp, is replaced.
+        def store_copy(files: darray[TufClient::File]&) -> bool can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Console.Write]:
+            return false if not ProjectFiles::make_directory(ByteText::with_text([], copy_folder))
+            for index in 0..<files.count |stored: bool = true| -> stored:
+                break false if not ProjectFiles::replace_file(copy_path(files[index].name), files[index].content)
+
+        def copy_path(name: darray[u8]&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            ByteText::with_bytes(ByteText::with_text(ByteText::with_text([], copy_folder), "/"), name)
+
+        def verify_archives(releases: darray[TufResolution::Release]&, announce: bool) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global.Read:
+                for index in 0..<releases.count |status: CliStatus::ExitStatus = CliStatus::success| -> status:
+                    status <- verify_archive(releases[index], announce)
+                    break status if status != CliStatus::success
+
+        def verify_archive(release: TufResolution::Release&, announce: bool) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global.Read:
+                code: TufArchives::Code =
+                    content: mutable darray[u8] = []
+                    return SignedResolutionFailure::not_fetched() if not Cache::read_verified_blob(release.archive.digest, Archive::maximum_archive_bytes, &content)
+                    TufArchives::problem(release.package, release.version, release.dependencies, release.archive, content)
+                if code != TufArchives::Code.Ok:
+                    RegistryRefusal::archive_problem(release.package, release.version, code)
+                elif announce:
+                    FetchRelease::report_verified("verified cached registry artifact ", release.package, release.version, release.archive.digest, " (offline)\n")
+                else:
+                    CliStatus::success
+
+        def cache_problem() -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global.Read:
+                CliOutput::write_error("error: cannot write the project's cache in .elisapkg/cache\n")
+                CliStatus::operation_failed

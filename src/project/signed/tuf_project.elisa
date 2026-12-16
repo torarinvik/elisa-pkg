@@ -25,9 +25,9 @@ module TufProject:
             SharedName
             # The lock says it is from a signed registry, but was edited.
             MalformedLock
-            # See `Result.registry`.
+            # See `Result.report.registry`.
             RegistryRefused
-            # No choice fits every requirement: see `Result.conflict`.
+            # No choice fits every requirement: see `Result.report.conflict`.
             NoSolution
             # A locked release is now another one: see `Result.package`.
             ChangedRelease
@@ -37,14 +37,15 @@ module TufProject:
             code: Code
             lock: darray[u8]
             package: darray[u8]
-            registry: TufClient::Outcome
-            conflict: Solver::Conflict
+            # What the registry said, and the releases it offers.
+            report: TufResolution::Report
 
         # Where packages come from: the registry's name, and the folder that
-        # holds its files.
+        # holds its files or a copy of them.
         struct Source:
             registry: darray[u8]
             folder: darray[u8]
+            origin: TufClient::Origin
 
         # The name that manifests use for the registry.
         def registry_name() -> darray[u8] can[Memory.Allocate, Abort.Panic]:
@@ -70,19 +71,30 @@ module TufProject:
                 # Refused before the registry is read.
                 failure(Code.SharedName, shared)
             elif locked_records(previous) is locked:
-                report: TufResolution::Report = TufResolution::resolve(source.registry, source.folder, graph.requirements, kept(TufLock::preferences(locked), updates))
+                report: TufResolution::Report = TufResolution::resolve(source.registry, source.folder, source.origin, graph.requirements, kept(TufLock::preferences(locked), updates))
                 if report.registry.code != TufClient::Code.Ok:
-                    Result{code: Code.RegistryRefused, lock: [], package: [], registry: report.registry, conflict: report.conflict}
+                    Result{code: Code.RegistryRefused, lock: [], package: [], report: report}
                 elif report.solution != Solver::SolveCode.Solved:
-                    Result{code: Code.NoSolution, lock: [], package: [], registry: report.registry, conflict: report.conflict}
+                    Result{code: Code.NoSolution, lock: [], package: [], report: report}
                 else:
-                    finished(name, version, raw, graph, locked, records_of(report, source.registry))
+                    finished(name, version, raw, graph, locked, records_of(report, source.registry), report)
             else:
                 failure(Code.MalformedLock, [])
 
+        # `lock` with its project, manifest and local packages brought up to
+        # date and its releases unchanged, without a registry. Empty when those
+        # releases are not exactly what the project needs now.
+        def with_current_local_packages(name: darray[u8]&, version: darray[u8]&, raw: darray[u8]&, root: darray[u8]&, lock: darray[u8]&) -> darray[u8] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            graph: mutable LocalLock::Graph = LocalLock::empty_graph()
+            return [] if not LocalLock::read_graph(name, raw, root, &graph)
+            if TufLock::records(lock) is records:
+                TufLock::document(name, version, raw, records, graph.records) if TufLock::all_from(records, registry_name()) and TufLock::satisfies(records, graph.requirements, graph.names) else []
+            else:
+                []
+
     private:
         def failure(code: Code, package: darray[u8]) -> Result:
-            Result{code: code, lock: [], package: package, registry: TufClient::Outcome{code: TufClient::Code.Ok, store: TufStore::Code.Ok, refusal: Tuf::ValidationCode.WellFormed, file: []}, conflict: Solver::Conflict{package: [], first_requirement: [], second_requirement: []}}
+            Result{code: code, lock: [], package: package, report: TufResolution::Report{registry: TufClient::Outcome{code: TufClient::Code.Ok, store: TufStore::Code.Ok, refusal: Tuf::ValidationCode.WellFormed, file: []}, solution: Solver::SolveCode.Unsatisfiable, conflict: Solver::Conflict{package: [], first_requirement: [], second_requirement: []}, releases: [], files: []}}
 
         # The releases of an earlier lock. A lock of another kind holds none,
         # and a signed one that elisapkg did not write is null.
@@ -107,7 +119,7 @@ module TufProject:
         def records_of(report: TufResolution::Report&, registry: darray[u8]&) -> darray[TufLock::Record] can[Memory.Allocate, Abort.Panic]:
             [TufLock::record(report.releases[index], registry) for index in 0..<report.releases.count]
 
-        def finished(name: darray[u8]&, version: darray[u8]&, raw: darray[u8]&, graph: LocalLock::Graph&, locked: darray[TufLock::Record]&, records: darray[TufLock::Record]) -> Result can[Memory.Allocate, Abort.Panic]:
+        def finished(name: darray[u8]&, version: darray[u8]&, raw: darray[u8]&, graph: LocalLock::Graph&, locked: darray[TufLock::Record]&, records: darray[TufLock::Record], report: TufResolution::Report) -> Result can[Memory.Allocate, Abort.Panic]:
             if TufLock::changed_release(locked, records) is changed:
                 failure(Code.ChangedRelease, changed)
             elif shared_record(records, graph.names) is shared:
@@ -115,5 +127,4 @@ module TufProject:
                 failure(Code.SharedName, shared)
             else:
                 lock: darray[u8] = TufLock::document(name, version, raw, records, graph.records)
-                found: Result = failure(Code.TooLarge if lock.count == 0.usize() else Code.Ok, [])
-                Result{code: found.code, lock: lock, package: found.package, registry: found.registry, conflict: found.conflict}
+                Result{code: Code.TooLarge if lock.count == 0.usize() else Code.Ok, lock: lock, package: [], report: report}

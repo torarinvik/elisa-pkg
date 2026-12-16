@@ -112,9 +112,8 @@ def check_refusals(client: Client) -> None:
     client.refuses("a changed release", 5, "is not the one that the registry has now")
     client.lock.write_text(good, encoding="utf-8")
 
-    # Until archives are checked too, nothing is fetched or built from them.
-    client.refuses("fetch", 4, "cannot fetch packages from a signed registry yet", "fetch")
-    client.refuses("build", 4, "cannot fetch packages from a signed registry yet", "build")
+    client.refuses("a build before a fetch", 4, "run `elisapkg fetch`", "build")
+    client.refuses("an archive that is not there", 4, "the archive of alpha 1.1.0 is missing", "fetch")
 
     for metadata in folder.glob("*.package-alpha.json"):
         metadata.write_bytes(metadata.read_bytes().replace(b"1.1.0", b"1.2.0"))

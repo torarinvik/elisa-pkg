@@ -43,7 +43,7 @@ def main(argument_count: i64, argument_vector: mutable void&) -> i64 can[Global{
                 locked.push(Solver::Preference{{package: name.clone(), version: version}})
             roots.push(Solver::Constraint{{package: name, requirement: ByteText::with_text([], arguments[cursor + 1].cast[cstr])}})
             cursor <- cursor + 3
-        report: TufResolution::Report = TufResolution::resolve(registry, ByteText::with_text([], arguments[1].cast[cstr]), roots, locked)
+        report: TufResolution::Report = TufResolution::resolve(registry, ByteText::with_text([], arguments[1].cast[cstr]), TufClient::Origin.Registry, roots, locked)
         printed(joined(ByteText::with_decimal([], report.registry.refusal.u64()), report.registry.file))
         printed(joined(ByteText::with_decimal([], report.solution.u64()), report.conflict.package))
         for index in 0..<report.releases.count |report|:
