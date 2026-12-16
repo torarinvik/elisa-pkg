@@ -13,11 +13,16 @@ include "../../platform.elisa"
 include "../../text/bytes.elisa"
 include "../../tuf.elisa"
 include "../../tuf/archives.elisa"
+include "../../tuf/canonical_json.elisa"
 include "../../tuf/catalog.elisa"
+include "../../tuf/delegations.elisa"
 include "../../tuf/header.elisa"
+include "../../tuf/key_changes.elisa"
 include "../../tuf/maintenance.elisa"
+include "../../tuf/members.elisa"
 include "../../tuf/references.elisa"
 include "../../tuf/refresh.elisa"
+include "../../tuf/root.elisa"
 
 module TufUpdate:
     public:
@@ -30,6 +35,8 @@ module TufUpdate:
             MissingArchive
             # Nothing in the registry would refer to the file `Outcome.file`.
             Unneeded
+            # A root comes by itself, because the other files depend on it.
+            RootNotAlone
             # `Outcome.file` could not be written.
             NotStored
 
@@ -53,13 +60,18 @@ module TufUpdate:
         # clients accept, and list what to store in `plan`, timestamp last.
         def prepare(current: TufRefresh::Files&, registry: darray[u8]&, folder: darray[u8]&, offers: darray[Offer]&, now: u64, plan: mutable darray[Stored]&) -> Outcome can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             plan.resize(0)
+            return prepare_root(current, offers, now, plan) if replaces_root(offers)
             check: mutable Check = begin(current, registry, now)
-            if takes_timestamp(&check, current, offers) and takes_snapshot(&check, current, offers) and takes_packages(&check, current, folder, offers) and needs_every_offer(&check, offers):
+            if takes_timestamp(&check, current, offers) and takes_snapshot(&check, current, offers) and takes_packages(&check, current, folder, offers) and keeps_signatures(&check, current, folder) and needs_every_offer(&check, offers):
                 for index in 0..<check.plan.count |plan|:
                     _ = plans(plan, check.plan[index].name, check.plan[index].offer)
                 # Last, because it makes everything else visible.
                 _ = plans(plan, ByteText::with_text([], "timestamp.json"), offer_of_type(offers, "timestamp"))
             check.outcome
+
+        # Whether the update brings a new root.
+        def replaces_root(offers: darray[Offer]&) -> bool can[Memory.Allocate, Abort.Panic]:
+            offer_of_type(offers, "root") != offers.count
 
         # Write the files of a checked plan below `folder`. A file that is
         # already there with the same content is kept, so an update that was
@@ -173,6 +185,53 @@ module TufUpdate:
                 continue if not ByteText::starts_with_text(names[index], "package-")
                 continue if TufReferences::listed_version_of(earlier, names[index]) == TufReferences::listed_version_of(later, names[index])
                 packages <- packages.push(ByteText::with_range([], names[index], 8.usize(), names[index].count - 5.usize()))
+
+        # A list that stays the same still needs enough signatures when the keys
+        # of its package change. It may have expired, which is no reason to keep
+        # its publisher from getting a new key.
+        def keeps_signatures(check: mutable Check&, current: TufRefresh::Files&, folder: darray[u8]&) -> bool can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            names: darray[darray[u8]] = TufReferences::listed_names(check.refresh.current.snapshot)
+            for index in 0..<names.count |check, complete: bool = true| -> complete:
+                continue if not ByteText::starts_with_text(names[index], "package-")
+                complete <- keeps_list(check, current, names[index], ByteText::with_range([], names[index], 8.usize(), names[index].count - 5.usize()), folder)
+                break false if not complete
+
+        def keeps_list(check: mutable Check&, current: TufRefresh::Files&, name: darray[u8]&, package: darray[u8], folder: darray[u8]&) -> bool can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            file: darray[u8] =
+                version: u64 = TufReferences::listed_version_of(check.refresh.current.snapshot, name)
+                return true if version != TufReferences::listed_version_of(current.snapshot, name) or same_keys(current.targets, check.refresh.current.targets, package)
+                ByteText::with_bytes(ByteText::with_text(ByteText::with_decimal([], version), "."), name)
+            list: mutable darray[u8] = []
+            _ = Platform::read_bounded_file(path_in(folder, file), Tuf::maximum_metadata_file_bytes, &list)
+            goes_on(check, Tuf::ValidationCode.WellFormed if TufKeyChanges::signs_package(list, package, check.refresh.current.targets) else Tuf::ValidationCode.ThresholdInsufficient, file)
+
+        def same_keys(earlier: darray[u8]&, later: darray[u8]&, package: darray[u8]&) -> bool can[Memory.Allocate, Abort.Panic]:
+            before: usize = TufDelegations::role_of(earlier, package)
+            after: usize = TufDelegations::role_of(later, package)
+            before != TufMembers::missing and after != TufMembers::missing and ByteText::equal(CanonicalJson::render(earlier, before), CanonicalJson::render(later, after))
+
+        # ---------- root -----------------------------------------------------------------
+
+        # A new root may not leave the files in use without enough signatures.
+        def prepare_root(current: TufRefresh::Files&, offers: darray[Offer]&, now: u64, plan: mutable darray[Stored]&) -> Outcome can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            requires offers.count > 0
+            return Outcome{code: Code.RootNotAlone, refusal: Tuf::ValidationCode.WellFormed, file: [], version: []} if offers.count != 1.usize()
+            _ = |plan|
+                name: darray[u8] = ByteText::with_text(ByteText::with_decimal([], TufHeader::version(current.root) + 1.u64()), ".root.json")
+                _ =
+                    refusal: Tuf::ValidationCode = root_refusal(current.root, offers[0].content, now)
+                    return Outcome{code: Code.Refused, refusal: refusal, file: name, version: []} if refusal != Tuf::ValidationCode.WellFormed
+                    refusal
+                plans(plan, name, 0.usize())
+            _ =
+                unsigned: darray[u8] = TufKeyChanges::file_without_signatures(current, offers[0].content)
+                return Outcome{code: Code.Refused, refusal: Tuf::ValidationCode.ThresholdInsufficient, file: unsigned, version: []} if unsigned.count > 0.usize()
+                unsigned
+            good()
+
+        def root_refusal(current: darray[u8]&, root: darray[u8]&, now: u64) -> Tuf::ValidationCode can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            problem: Tuf::ValidationCode = TufRoot::verify_successor(current, root)
+            Tuf::ValidationCode.ExpiredMetadata if problem == Tuf::ValidationCode.WellFormed and TufHeader::expired(root, now) else problem
 
         # ---------- archives -------------------------------------------------------------
 

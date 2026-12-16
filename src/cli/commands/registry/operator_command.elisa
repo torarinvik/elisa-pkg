@@ -81,7 +81,7 @@ module RegistryOperatorCommand:
                     RegistryRefusal::file_problem(ByteText::with_text([], "snapshot.json"), problem)
 
         # `registry sign NAME FOLDER FILE SIGNATURE OUTPUT`: add a signature to
-        # a snapshot or timestamp. The file itself says which of them it is.
+        # one of the registry's own files. The file itself says which of them it is.
         def sign(source: RegistryPublisherCommand::Source&, path: darray[u8]&, signature_path: darray[u8]&, output: darray[u8]&) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             can Global.Read:
                 return PublicationRefusal::occupied(output) if ProjectFiles::path_occupied(output)
@@ -98,12 +98,12 @@ module RegistryOperatorCommand:
                     current: mutable TufRefresh::Files = TufRefresh::no_files()
                     _ = |current|
                         now: mutable u64 = 0.u64()
-                        if inspected(source, &current, &now) is refused:
+                        if inspected_with(source, [], Platform::c_string_equal(role, "root"), &current, &now) is refused:
                             return refused
                         now
                     # An older one was prepared before someone else's update.
                     return RegistryRefusal::file_problem(path, Tuf::ValidationCode.UnexpectedVersion) if TufHeader::version(metadata) != version_after(current, role)
-                    TufSigning::with_registry_signature(metadata, role, current.root, signature, &result)
+                    TufSigning::with_root_signature(metadata, current.root, signature, &result) if Platform::c_string_equal(role, "root") else TufSigning::with_registry_signature(metadata, role, current.root, signature, &result)
                 return PublicationRefusal::signature_problem(signature_path, source.name, added) if added != TufSigning::Code.Complete and added != TufSigning::Code.MoreNeeded
                 if SigningSteps::written(output, result) is refused:
                     return refused
@@ -121,7 +121,7 @@ module RegistryOperatorCommand:
                     prepared: TufUpdate::Outcome = |plan|
                         now: mutable u64 = 0.u64()
                         current: mutable TufRefresh::Files = TufRefresh::no_files()
-                        if inspected(source, &current, &now) is refused:
+                        if inspected_with(source, [], TufUpdate::replaces_root(offers), &current, &now) is refused:
                             return refused
                         TufUpdate::prepare(current, source.name, source.folder, offers, now, &plan)
                     TufUpdate::store(source.folder, offers, plan) if prepared.code == TufUpdate::Code.Ok else prepared
@@ -130,8 +130,15 @@ module RegistryOperatorCommand:
         # Check the registry for whoever runs it, or report its problem.
         def inspected(source: RegistryPublisherCommand::Source&, current: mutable TufRefresh::Files&, now: mutable u64&) -> CliStatus::ExitStatus? can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             can Global.Read:
-                outcome: TufClient::Outcome = TufClient::inspect(source.name, source.folder, current, now)
-                null if outcome.code == TufClient::Code.Ok else RegistryRefusal::registry_problem(source.name, outcome)
+                inspected_with(source, [], false, current, now)
+
+        # The same with the release list of `package`, unless that is empty. An
+        # expired root is no problem when it is the file to be replaced.
+        def inspected_with(source: RegistryPublisherCommand::Source&, package: darray[u8]&, replaces_root: bool, current: mutable TufRefresh::Files&, now: mutable u64&) -> CliStatus::ExitStatus? can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global.Read:
+                outcome: TufClient::Outcome = TufClient::inspect(source.name, source.folder, package, current, now)
+                # `inspect` finds no other expired file than the root.
+                null if outcome.code == TufClient::Code.Ok or replaces_root and outcome.code == TufClient::Code.Refused and outcome.refusal == Tuf::ValidationCode.ExpiredMetadata else RegistryRefusal::registry_problem(source.name, outcome)
 
         # Write what the registry has to sign next, and explain how.
         def write_prepared(source: RegistryPublisherCommand::Source&, opening: cstr, signed: darray[u8]&, expires: u64, output: darray[u8]&) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
@@ -156,6 +163,8 @@ module RegistryOperatorCommand:
                 "snapshot"
             elif ByteText::equal_text(TufMaintenance::type_of(metadata), "timestamp"):
                 "timestamp"
+            elif ByteText::equal_text(TufMaintenance::type_of(metadata), "root"):
+                "root"
             else:
                 "targets" if TufMaintenance::lists_packages(metadata) else ""
 
@@ -164,6 +173,8 @@ module RegistryOperatorCommand:
                 TufAuthority::version_after(current.snapshot)
             elif Platform::c_string_equal(role, "timestamp"):
                 TufAuthority::version_after(current.timestamp)
+            elif Platform::c_string_equal(role, "root"):
+                TufAuthority::version_after(current.root)
             else:
                 TufAuthority::version_after(current.targets)
 
@@ -186,6 +197,8 @@ module RegistryOperatorCommand:
                     CliOutput::write_ok("  next, name it in a new timestamp with `elisapkg registry timestamp`\n")
                 elif ByteText::equal_text(TufMaintenance::type_of(metadata), "targets"):
                     CliOutput::write_ok("  next, name it in a new snapshot with `elisapkg registry snapshot`\n")
+                elif ByteText::equal_text(TufMaintenance::type_of(metadata), "root"):
+                    CliOutput::write_ok("  next, store it by itself with `elisapkg registry update`\n")
                 else:
                     CliOutput::write_ok("  next, store it and the other new files with `elisapkg registry update`\n")
                 CliStatus::success

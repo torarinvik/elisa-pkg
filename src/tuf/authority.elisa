@@ -11,6 +11,7 @@ include "./canonical_json.elisa"
 include "./delegations.elisa"
 include "./header.elisa"
 include "./members.elisa"
+include "./root.elisa"
 include "./signing.elisa"
 include "./timestamp.elisa"
 
@@ -47,36 +48,49 @@ module TufAuthority:
         def version_after(current: darray[u8]&) -> u64 can[Memory.Allocate, Abort.Panic]:
             1.u64() if current.count == 0.usize() else TufHeader::version(current) + 1.u64()
 
-    private:
+        # The start of a file of `role`, up to the specification version.
         def opened(role: cstr, expires: u64) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
             out: mutable darray[u8] = ByteText::with_text(ByteText::with_text([], "{\"_type\":\""), role)
             out <- ByteText::with_bytes(ByteText::with_text(out, "\",\"expires\":\""), TufTimestamp::text(expires))
             ByteText::with_text(ByteText::with_text(ByteText::with_text(out, "\",\"spec_version\":\""), TufHeader::written_specification_version), "\"")
 
-        # Check a list of packages that nobody has signed, and keep the bytes to
-        # sign when clients would accept it.
+        # Check a root or a list of packages that nobody has signed, and keep the
+        # bytes to sign when clients would accept it.
         def finished(unsigned: darray[u8]&, signed: mutable darray[u8]&) -> Tuf::ValidationCode can[Memory.Allocate, Abort.Panic]:
             problem: Tuf::ValidationCode =
                 syntax: Tuf::ValidationCode = Tuf::precheck_metadata_json(unsigned)
-                TufDelegations::problem(unsigned) if syntax == Tuf::ValidationCode.WellFormed else syntax
+                syntax if syntax != Tuf::ValidationCode.WellFormed else TufRoot::problem(unsigned) if is_root(unsigned) else TufDelegations::problem(unsigned)
             ByteText::replace(signed, signed_bytes(unsigned) if problem == Tuf::ValidationCode.WellFormed else [])
             problem
+
+        # A key in canonical form, whose SHA-256 is its ID.
+        def key_text(key: darray[u8]&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            ByteText::with_text(ByteText::with_bytes(ByteText::with_text([], "{\"keytype\":\"ed25519\",\"keyval\":{\"public\":\""), TufSigning::hexadecimal(key)), "\"},\"scheme\":\"ed25519\"}")
+
+        # Targets that are no packages. elisapkg makes none, but keeps them.
+        def other_targets(current: darray[u8]&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            return ByteText::with_text([], "{}") if current.count == 0.usize()
+            CanonicalJson::render(current, TufMembers::start_of(current, TufHeader::signed_start(current), "targets", 123))
+
+        # A key's ID, of 64 hexadecimal digits.
+        def identifier(key: darray[u8]&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            digest: mutable darray[u8] = []
+            # So short a text can always be hashed.
+            _ = Integrity::sha256_hex(key_text(key), &digest)
+            digest
+
+    private:
 
         def signed_bytes(unsigned: darray[u8]&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
             CanonicalJson::render(unsigned, TufHeader::signed_start(unsigned))
 
         # ---------- keys and roles -------------------------------------------------------
 
-        # A key in canonical form, whose SHA-256 is its ID.
-        def key_text(key: darray[u8]&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
-            ByteText::with_text(ByteText::with_bytes(ByteText::with_text([], "{\"keytype\":\"ed25519\",\"keyval\":{\"public\":\""), TufSigning::hexadecimal(key)), "\"},\"scheme\":\"ed25519\"}")
-
-        # The key's ID in quotes.
         def quoted_identifier(key: darray[u8]&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
-            digest: mutable darray[u8] = []
-            # So short a text can always be hashed.
-            _ = Integrity::sha256_hex(key_text(key), &digest)
-            ByteText::with_text(ByteText::with_bytes(ByteText::with_text([], "\""), digest), "\"")
+            ByteText::with_text(ByteText::with_bytes(ByteText::with_text([], "\""), identifier(key)), "\"")
+
+        def is_root(metadata: darray[u8]&) -> bool can[Memory.Allocate, Abort.Panic]:
+            ByteText::equal_text(TufMembers::text(metadata, TufHeader::signed_start(metadata), "_type"), "root")
 
         # `keys` with one more, unless it is there already. Roles may share a
         # key, but an object may not have the same member twice.
@@ -109,8 +123,3 @@ module TufAuthority:
                 return [] if start == TufMembers::missing
                 CanonicalJson::render(current, start)
             ByteText::with_range([], value, 1.usize(), value.count - 1.usize())
-
-        # Targets that are no packages. elisapkg makes none, but keeps them.
-        def other_targets(current: darray[u8]&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
-            return ByteText::with_text([], "{}") if current.count == 0.usize()
-            CanonicalJson::render(current, TufMembers::start_of(current, TufHeader::signed_start(current), "targets", 123))

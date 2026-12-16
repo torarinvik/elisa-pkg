@@ -14,7 +14,7 @@ yet. [The TUF profile](tuf-profile.md) lists what is still missing.
 - The registry's root file, `root.json`. It says whose signatures count, so get
   it from someone you trust rather than from the registry itself.
 - An Ed25519 key. Whoever runs the registry must have listed its public half
-  for your package, and must have given the package a first, empty release list.
+  for your package.
 
 elisapkg never asks for your private key. It writes the bytes to sign, you sign
 them with a tool of your own, and elisapkg checks the result.
@@ -67,10 +67,19 @@ Then sign as above. There are three such actions:
 A release itself never changes: a version that was published once cannot be
 published again, even after it was revoked.
 
+## Renew a list or change your key
+
+    elisapkg registry renew main ../registry PACKAGE to-sign.json
+
+This keeps every release as it is. Sign the new list as above. Use it before a
+list expires, or when you have a new key: first send its public half to whoever
+runs the registry, and renew the list with the new key once they have added it.
+
 ## Good to know
 
 - A list is valid for one year from when it was prepared. Any new list starts a
-  new year, so a package without changes needs a new list before the year ends.
+  new year. A package without changes needs `renew` before the year ends, and
+  can still be renewed later.
 - Every list has a number one higher than the last. If someone else publishes
   between preparing and signing, `registry sign` refuses yours; prepare it again
   from a new copy of the registry.

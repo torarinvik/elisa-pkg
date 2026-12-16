@@ -31,7 +31,7 @@ Remote operations stay disabled.
 | Preparing and signing release lists from the command line | Built (`elisapkg registry`, see [the guide](publishing-to-a-signed-registry.md)) |
 | Preparing, signing and storing the registry's snapshot and timestamp | Built (`elisapkg registry`, see [the guide](running-a-signed-registry.md)) |
 | Creating a registry and adding packages to it | Built (`elisapkg registry`) |
-| Changing the keys of a registry or package, and renewing a root | Missing |
+| Changing the keys of a registry or package, and renewing a root | Built (`elisapkg registry`) |
 | Uploading a signed list | Missing |
 | Trusting a registry, and checking a copy of one in a folder | Built (`elisapkg registry`) |
 | Resolving, fetching and publishing with a signed registry, and dependencies in another one | Missing |
@@ -43,7 +43,8 @@ publishes packages to a signed registry in a local folder, then finds, chooses
 and checks them as a client. `scripts/tuf/commands/publisher_regression.py` does the same
 with the commands that a publisher runs, and
 `scripts/tuf/commands/operator_regression.py` with those of whoever runs the
-registry. `scripts/tuf/commands/creation_regression.py` starts without any file.
+registry. `scripts/tuf/commands/creation_regression.py` starts without any file, and
+`scripts/tuf/commands/keys_regression.py` replaces every key of a registry in use.
 
 ## Specification and interoperability
 

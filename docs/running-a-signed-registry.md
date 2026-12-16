@@ -1,7 +1,8 @@
 # Running a signed registry
 
 This guide is for whoever keeps the files of a signed registry. It shows how to
-create one, accept releases from publishers and keep the registry from expiring.
+create one, accept releases from publishers, change its keys and keep the
+registry from expiring.
 Publishers have [a guide of their own](publishing-to-a-signed-registry.md).
 
 elisapkg works here only with a registry in a local folder. It does not download
@@ -31,8 +32,8 @@ Make a key for each of the four roles, and write its public half:
     openssl pkey -in root.pem -pubout -out root.public
 
 Do the same for `targets`, `snapshot` and `timestamp`. The root key is the one
-that everything else depends on. Keep it offline: elisapkg cannot replace any
-key of a registry yet.
+that everything else depends on. Keep it offline, and keep a copy: without it,
+nobody can replace any key of the registry.
 
 Prepare the root file and sign it:
 
@@ -90,7 +91,7 @@ A publisher sends you the public half of their key. List the package with it:
 
 You can name several keys. Each of them may then publish the package alone.
 Sign and store this as above. The package has no releases until its publisher
-sends the first one. elisapkg cannot remove a package or change its keys yet.
+sends the first one. elisapkg cannot remove a package yet.
 
 ## Accept releases
 
@@ -108,10 +109,9 @@ Sign it, then the timestamp, as above. Store the lists and the archives too:
 ## Renew a registry
 
 A timestamp is valid for 7 days, a snapshot for 90, and the root and the list of
-packages for one year. Clients refuse a registry
-whose files have expired, even if nothing changed, because someone could be
-hiding a newer version from them. You can renew all but the root, also
-after they have expired. elisapkg cannot renew a root yet.
+packages for one year. Clients refuse a registry whose files have expired, even
+if nothing changed, because someone could be hiding a newer version from them.
+You can renew every file, also after it has expired.
 
 To renew the timestamp, leave out the snapshot. Then sign it as above, and pass
 it alone to `update`:
@@ -126,3 +126,41 @@ To renew the list of packages, name no package. It needs a new snapshot and
 timestamp:
 
     elisapkg registry targets main registry targets-to-sign
+
+To renew the root, sign the next one with the root key, and store it by itself:
+
+    elisapkg registry root main registry root-to-sign
+    openssl pkeyutl -sign -rawin -inkey root.pem -in root-to-sign -out signature
+    elisapkg registry sign main registry root-to-sign signature root-2.json
+    elisapkg registry update main registry root-2.json
+
+A release list is valid for one year too. Its publisher renews it with
+`elisapkg registry renew`.
+
+## Change a key
+
+Replace a key in three steps. Clients accept the registry after each of them.
+
+1. Add the new key. This makes a new root file. Sign and store it as above:
+
+        elisapkg registry add-key main registry root-to-sign snapshot new-snapshot.public
+
+2. Renew the file of that role, here the snapshot, and sign it with the new key.
+   For the root key there is nothing to do in this step.
+3. Remove the old key, and sign and store the root again. You can name the key
+   by its file or by its ID:
+
+        elisapkg registry remove-key main registry root-to-sign snapshot snapshot.public
+
+elisapkg refuses to remove a key while a file in use still needs its signature.
+If a key was stolen, take all three steps at once. `elisapkg registry keys main
+registry` lists the IDs of all keys.
+
+The keys of a package work the same way. Name the package as `package-NAME`:
+
+    elisapkg registry add-key main registry targets-to-sign package-hello new-publisher.public
+
+This makes a new list of packages instead of a root. Sign it with the targets
+key, and store it with a new snapshot and timestamp. In the second step, the
+publisher runs `elisapkg registry renew` and signs with the new key. That also
+works when the publisher has lost the old one.

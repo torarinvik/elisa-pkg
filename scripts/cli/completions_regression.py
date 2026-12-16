@@ -28,7 +28,7 @@ BASH_CASES = [
     (['elisapkg', 'add'], '--l', []),
     (['elisapkg', 'add'], '--d', ['--dev']),
     (['elisapkg', 'toolchain'], 'l', ['link', 'list']),
-    (['elisapkg', 'registry'], '', ['check', 'create', 'release', 'revoke', 'sign', 'sign-root', 'snapshot', 'targets', 'timestamp', 'trust', 'unyank', 'update', 'yank']),
+    (['elisapkg', 'registry'], '', ['add-key', 'check', 'create', 'keys', 'release', 'remove-key', 'renew', 'revoke', 'root', 'sign', 'sign-root', 'snapshot', 'targets', 'timestamp', 'trust', 'unyank', 'update', 'yank']),
     (['elisapkg', 'help'], 'unin', ['uninstall']),
     (['elisapkg', 'update'], '--w', ['--workspace']),
     (['elisapkg', 'completions'], '', ['bash', 'fish', 'zsh']),
