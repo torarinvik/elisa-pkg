@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-import subprocess
 import tempfile
 
 from fixtures import CODES, ROOT, compile_probe
@@ -26,14 +25,15 @@ def content(path: darray[u8]) -> darray[u8] can[Memory.Allocate, Abort.Panic, Un
     loaded if read else []
 
 # `enroll ROOT` enrolls a root. `PROJECT FOLDER LOCK [everything | PACKAGE...]`
-# resolves and prints the outcome, what it names, and then the lock.
+# resolves the project in the current folder, whose name is PROJECT, and prints
+# the outcome, what it names, and then the lock.
 def main(argument_count: i64, argument_vector: mutable void&) -> i64 can[Global{{Read,Write}}, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
     can Global{{Read,Write}}:
         arguments: cstr&& = argument_vector.cast[cstr&&]
         registry: darray[u8] = text_of("main")
         if argument_count == 3:
             return TufStore::enroll(registry, content(text_of(arguments[2].cast[cstr]))).i64()
-        root: darray[u8] = text_of(arguments[1].cast[cstr])
+        root: darray[u8] = text_of(".")
         updates: mutable Model::UpdateSelection = Model::UpdateSelection{{everything: false, names: []}}
         for index in 4..<argument_count |updates, arguments|:
             word: darray[u8] = text_of(arguments[index].cast[cstr])
@@ -41,7 +41,7 @@ def main(argument_count: i64, argument_vector: mutable void&) -> i64 can[Global{
             ByteText::append(&updates.names, word)
             updates.names.push(0)
         source: TufProject::Source = TufProject::Source{{registry: registry, folder: text_of(arguments[2].cast[cstr])}}
-        result: TufProject::Result = TufProject::resolve(text_of("demo"), text_of("0.1.0"), content(ByteText::with_text(root.clone(), "/elisapkg.json")), root, source, content(text_of(arguments[3].cast[cstr])), updates)
+        result: TufProject::Result = TufProject::resolve(text_of(arguments[1].cast[cstr]), text_of("0.1.0"), content(text_of("elisapkg.json")), root, source, content(text_of(arguments[3].cast[cstr])), updates)
         CliOutput::write_bytes(1, ByteText::with_text(ByteText::with_decimal([], result.code.u64()), " "))
         CliOutput::write_bytes(1, result.package)
         CliOutput::write_bytes(1, result.conflict.package)
@@ -68,7 +68,7 @@ class SignedProjects(Projects):
         return root
 
     def attempt(self, project: Path, source: Path, *updates: str) -> tuple[str, dict[str, object] | None]:
-        result: subprocess.CompletedProcess[str] = self.run(project, source, self.lock, *updates)
+        result = self.run("demo", source, self.lock, *updates, folder=project)
         assert result.returncode == 0 and not result.stderr, (result.returncode, result.stderr)
         outcome, _, lock = result.stdout.partition("\n")
         if lock:
@@ -90,7 +90,7 @@ class SignedProjects(Projects):
 
 
 def asks(requirement: str) -> dict[str, str]:
-    return {"registry": "main", "version": requirement}
+    return {"registry": "primary", "version": requirement}
 
 
 def check_locking(projects: SignedProjects) -> None:
@@ -120,9 +120,7 @@ def check_local_packages(projects: SignedProjects) -> None:
     projects.lock.unlink()
     projects.fails("a release that needs a local package's name", "SharedName", "local-util", "WellFormed", project, projects.publish(hidden))
     itself = projects.manifest("itself", "demo", "bin", {"demo": asks("^1.0.0")})
-    source = projects.publish(hidden)
-    outcome, lock = projects.attempt(itself, source)
-    assert lock is None and not outcome.startswith(f"{OUTCOMES['Ok']} "), f"a project that asks for its own name: {outcome}"
+    projects.fails("a project that asks for its own name", "SharedName", "demo", "WellFormed", itself, projects.publish(hidden))
 
 
 def check_failures(projects: SignedProjects) -> None:
@@ -132,7 +130,8 @@ def check_failures(projects: SignedProjects) -> None:
     projects.fails("a project without a registry package", "NoRegistryPackages", "", "WellFormed", projects.manifest("plain", "demo", "bin", {}), source)
     projects.fails("no release that fits", "NoSolution", "alpha", "WellFormed", projects.manifest("newer", "demo", "bin", {"alpha": asks("^2.0.0")}), source)
     projects.fails("a package that does not exist", "RegistryRefused", "", "UnknownPackage", projects.manifest("gone", "demo", "bin", {"gone": asks("^1.0.0")}), source)
-    projects.fails("a project that cannot be read", "UnreadableProject", "", "WellFormed", projects.work / "nowhere", source)
+    missing = projects.manifest("missing", "demo", "bin", {"alpha": asks("^1.0.0"), "local-util": {"path": "../nowhere"}})
+    projects.fails("a local package that is not there", "UnreadableProject", "", "WellFormed", missing, source)
     projects.locks("a lock", ["alpha 1.0.0"], project, source)
     good = projects.lock.read_text(encoding="utf-8")
     projects.lock.write_text(good.replace(digest_of("alpha", "1.0.0"), "0" * 64), encoding="utf-8")
