@@ -101,6 +101,23 @@ DRIVE_ROOT="$(cygpath -w "$HOME_WORK")\\drive-tools"
 check "install below a drive path" says "$DRIVE_ROOT\\bin\\app.exe" "$BIN" install --local --root "$DRIVE_ROOT"
 check "run the program from there" "$HOME_WORK/drive-tools/bin/app.exe"
 check "uninstall from there" "$BIN" uninstall app --root "$DRIVE_ROOT"
+
+# What the installation guide tells a new user to do: nothing is set but the user
+# folder, where the elisapkg home belongs.
+NEW_USER="$HOME_WORK/user"
+mkdir "$NEW_USER"
+as_new_user() {
+  env -u ELISAPKG_COMPILER -u ELISA_STAGE1_BIN -u ELISA_RUNTIME_OBJ -u ELISAPKG_HOME \
+    "USERPROFILE=$(cygpath -w "$NEW_USER")" "$BIN" "$@"
+}
+COMPILER_CHECKOUT="$(dirname "$(dirname "$(cygpath -u "$ELISAPKG_COMPILER")")")"
+check "link a compiler" says "linked toolchain dev" as_new_user toolchain link dev "$COMPILER_CHECKOUT"
+check "use it" says "default toolchain dev" as_new_user doctor
+check "build with it" as_new_user build --release
+check "install in the home" says "installed app to" as_new_user install --local
+check "it is in the user folder" "$NEW_USER/.elisapkg/bin/app.exe"
+check "list what is in the home" says "app 0.1.0" as_new_user install --list
+check "uninstall from the home" as_new_user uninstall app
 cd ..
 
 # Paths with the separator that Windows' own shells complete.

@@ -1,7 +1,9 @@
 # The elisapkg home
 
 Everything elisapkg keeps for a user lives in one directory, the elisapkg
-home: `$ELISAPKG_HOME` when it is set, otherwise `$HOME/.elisapkg`.
+home: `$ELISAPKG_HOME` when it is set, otherwise `$HOME/.elisapkg`. On Windows
+the user folder, `%USERPROFILE%`, takes the place of `$HOME`, also in an MSYS2
+shell, whose own `$HOME` is elsewhere.
 `ELISAPKG_HOME` must be an absolute path without `.` or `..` components.
 Project files stay in each project's own `.elisapkg/` directory and are not
 part of the home.

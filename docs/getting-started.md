@@ -82,7 +82,7 @@ elisapkg install --local --bin hello --root "$HOME/.elisapkg-example"
 elisapkg uninstall hello --root "$HOME/.elisapkg-example"
 ```
 
-A program is installed under the name of its `bin` target, so a package with several programs can have them all installed. Without `--root`, the binary goes under `$HOME/.elisapkg/bin` in the [elisapkg home](elisapkg-home.md). On Windows, `HOME` falls back to `USERPROFILE`. Use the full path to run it if that directory is missing from your `PATH`. Give `uninstall` the same `--root` so it can find the receipt and check that the installed file still matches.
+A program is installed under the name of its `bin` target, so a package with several programs can have them all installed. Without `--root`, the binary goes under `$HOME/.elisapkg/bin` in the [elisapkg home](elisapkg-home.md). On Windows, that is in your user folder, `%USERPROFILE%`. Use the full path to run it if that directory is missing from your `PATH`. Give `uninstall` the same `--root` so it can find the receipt and check that the installed file still matches.
 
 ## Work on several packages at once
 
