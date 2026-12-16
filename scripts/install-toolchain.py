@@ -8,6 +8,7 @@ a Linux host, then packs and installs them.
 """
 
 import argparse
+from http.client import HTTPException
 import os
 import re
 import subprocess
@@ -120,7 +121,7 @@ def main():
                 parser.error("--sha256 requires 64 hexadecimal digits")
             install(args.bundle, args.sha256.lower(), args.home)
     except (OSError, ValueError, KeyError, TypeError, tarfile.TarError, zipfile.BadZipFile,
-            subprocess.CalledProcessError) as error:
+            HTTPException, subprocess.CalledProcessError) as error:
         parser.exit(1, f"error: {error}\n")
 
 
