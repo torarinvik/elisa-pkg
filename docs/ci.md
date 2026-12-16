@@ -160,19 +160,24 @@ diagnostics reported as warnings. The source tree checks clean under
 
 ## Windows
 
-`.github/workflows/windows-ci.yml` runs elisapkg on Windows x86-64. The
+`.github/workflows/windows-ci.yml` runs elisapkg on Windows, on x86-64 and arm64. The
 compiler compiles itself for Windows on another machine, and Windows links the
 result, as the compiler's `docs/development/windows.md` describes:
 
 1. An Ubuntu job builds Stage0 and seeds Stage1 from source, as the Linux
    workflow does and at the same pinned revisions. It then compiles the
-   compiler, its runtime and elisapkg for `x86_64-w64-windows-gnu`, and uploads
-   the compiler and runtime objects.
-2. A `windows-latest` job installs MSYS2's CLANG64 clang, lld, LLVM and Z3 and
-   links the compiler in a checkout of the same compiler commit. It checks that
-   the compiler builds and runs a program, builds elisapkg, and runs
+   compiler, its runtime and elisapkg for both processors, and uploads the
+   compiler and runtime objects.
+2. A `windows-latest` (x86-64) and a `windows-11-arm` job install MSYS2's
+   CLANG64 or CLANGARM64 clang, lld, LLVM and Z3, and
+   link the compiler in a checkout of the same compiler commit. Each job checks
+   that the compiler builds and runs a program, builds elisapkg, and runs
    `scripts/windows_smoke.sh`. Last, it packs a toolchain bundle, installs it in
    the user folder, and uses the installed elisapkg from PowerShell.
+
+On GitHub's arm64 machines a service account owns the drive that holds the
+checkout, and elisapkg refuses projects below another account's folder. The job
+gives that drive to the administrators first.
 
 The full `scripts/test.sh` suite depends on POSIX permission bits and does not
 run on Windows. The smoke test covers creating and building projects, path
