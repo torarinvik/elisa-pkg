@@ -112,6 +112,8 @@ change behaviour.
 
 ### Fixed
 
+- On Windows, installed programs are named `NAME.exe`, so Windows can run them,
+  and `install --root` accepts paths such as `C:\tools`.
 - `clean` works in a read-only project that was never built.
 - `--manifest-path` and `install --path` accept a path with `..` or a symbolic
   link in it, such as `../app`.

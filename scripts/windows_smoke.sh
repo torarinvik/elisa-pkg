@@ -76,6 +76,12 @@ check "install again" says "replaced app" "$BIN" install --local --root ../tools
 check "list installed programs" says "app 0.1.0" "$BIN" install --list --root ../tools
 check "uninstall" says "uninstalled app" "$BIN" uninstall app --root ../tools
 check "nothing is left" test ! -e ../tools/bin/app.exe
+
+# The same with a path as Windows writes it, such as C:\tools.
+DRIVE_ROOT="$(cygpath -w "$PWD/../drive-tools")"
+check "install below a drive path" "$BIN" install --local --root "$DRIVE_ROOT"
+check "run the program from there" ../drive-tools/bin/app.exe
+check "uninstall from there" "$BIN" uninstall app --root "$DRIVE_ROOT"
 cd ..
 
 # A workspace, and one package of it by name.
