@@ -89,6 +89,10 @@ compilers before Elisa-compiler 22d4ea2fe also require the exact clang,
 linker and LLVM files of the host that built them; set
 `ELISA_ALLOW_STALE_STAGE1=1` to use one of those on another host.
 
+On Windows, run the installer in an MSYS2 shell. `elisapkg.exe` itself goes to
+`bin`, and there is no `elisac-stage1` command; see
+[installation](installation.md#windows).
+
 Package builders can produce a native bundle and its SHA-256 from the
 compiler's installed Stage1 snapshot and a built `elisapkg` executable.
 

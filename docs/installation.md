@@ -104,8 +104,28 @@ pacman -S --needed git make python mingw-w64-clang-x86_64-clang \
   mingw-w64-clang-x86_64-lld mingw-w64-clang-x86_64-llvm mingw-w64-clang-x86_64-z3
 ```
 
-The bundle installer and `bootstrap` do not support Windows. Get a Windows
-Stage1 compiler as the Elisa compiler's `docs/development/windows.md`
+If you have a Windows toolchain archive and its SHA-256, install it from a
+checkout of this repository:
+
+```sh
+python3 scripts/install-toolchain.py install elisa-windows-x64.tar.gz --sha256 SHA256
+```
+
+This puts elisapkg and the Elisa compiler in `%USERPROFILE%\.elisapkg`. Add
+`%USERPROFILE%\.elisapkg\bin` to your `PATH` in the Windows settings, under
+"Edit environment variables for your account". `elisapkg` then works in
+PowerShell and `cmd.exe` too. Keep MSYS2 installed, because builds use its clang.
+
+No release has a Windows archive yet, so for now build both programs as below.
+You can then make an archive of them for other computers:
+
+```sh
+python3 scripts/install-toolchain.py pack "$ELISA_COMPILER_ROOT" build/elisapkg.exe elisa-windows-x64.tar.gz
+```
+
+### Build both programs for Windows
+
+`bootstrap` does not support Windows. Get a Windows Stage1 compiler as the Elisa compiler's `docs/development/windows.md`
 describes: compile the compiler and its runtime for Windows on a macOS or
 Linux host, then link them in a checkout of the same commit on Windows with
 `scripts/link_windows_stage1.sh`. That writes `bin/elisac-stage1.exe` and
