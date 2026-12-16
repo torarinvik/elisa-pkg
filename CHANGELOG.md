@@ -11,6 +11,7 @@ change behaviour.
 - A project can have local and registry dependencies together, and its local
   packages can use registry packages. Such projects get lockfile version 4,
   which older versions of elisapkg cannot read.
+- Packages with `dev-dependencies` can be packaged and published.
 - `add --path PATH` works without the package name, as in Cargo.
 - `new --lib` and `init --lib` write a first test, so `elisapkg test` works in a
   new library.

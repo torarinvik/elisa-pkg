@@ -20,6 +20,8 @@ from resolve_regression import Client
 def library(name: str, version: str, body: str, **dependencies: str) -> None:
     """Make the archive of a library with one public function."""
     manifest = {"schema-version": 1, "package": {"name": name, "version": version}, "targets": [{"name": name, "kind": "lib", "entry": "src/lib.elisa"}], "dependencies": {package: {"registry": "primary", "version": requirement} for package, requirement in dependencies.items()}}
+    # Whoever uses a release never looks at these: the packages do not exist.
+    manifest["dev-dependencies"] = {"nowhere": {"registry": "primary", "version": "^9.0.0"}, "elsewhere": {"path": "../elsewhere"}}
     source = f"module {name.capitalize()}:\n    public:\n        def answer() -> i64:\n            {body}\n"
     ARCHIVES[name, version] = ustar({"elisapkg.json": json.dumps(manifest).encode(), "src/lib.elisa": source.encode()})
 

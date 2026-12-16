@@ -522,12 +522,12 @@ reachable from the root's `dependencies`, so a test-only library can never be
 linked into a shipped binary, even when its module names clash with the
 root's own code.
 
-Release archives must keep `dev-dependencies` empty, because signed release
-metadata lists only normal dependencies and there is no rule yet for
-stripping test-only entries from the archived manifest. `package` and
-`publish --dry-run` refuse such a manifest with an explicit error rather than
-producing an archive the registry would reject. Fixture:
-`scripts/dev_dependency_build_regression.py`.
+A release archive keeps `dev-dependencies` as the author wrote them. Signed
+release metadata lists only normal dependencies, and whoever uses the release
+never resolves the test-only ones, so they may even name folders that others do
+not have. A registry and `fetch` check only that the section is well-formed and
+repeats no normal dependency. Fixtures: `scripts/dev_dependency_build_regression.py`,
+`scripts/tuf/publication_regression.py` and `scripts/tuf/commands/fetch_regression.py`.
 
 ## D-020: registry dependency builds
 
