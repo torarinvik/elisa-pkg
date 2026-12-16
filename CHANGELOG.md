@@ -22,6 +22,8 @@ change behaviour.
 - `install --list` shows the programs elisapkg installed.
 - Cargo options that elisapkg does not have, such as `-j` and `--features`, say
   what to do instead, and `install .` points to `install --path .`.
+- `cache gc` removes downloaded and packaged archives the project no longer uses;
+  before, only `cache gc --dry-run` worked, and it never listed anything.
 - `--help COMMAND` shows that command's help, `version --json` prints JSON, and
   `-vv` means `-v`.
 - `registry trust` and `registry check` verify a copy of a signed registry in a

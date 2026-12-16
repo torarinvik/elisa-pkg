@@ -132,8 +132,10 @@ backing blob; a missing or corrupted blob is a security failure. A subsequent
 package operation moves a corrupted active blob to the quarantine directory
 before publishing a replacement. The move uses exclusive hard-link publication
 and fails closed if the deterministic quarantine record already exists, preserving
-the first failure for forensic review. Shared leases, destructive garbage collection,
-and remote cache exchange remain disabled until their concurrency policy is
+the first failure for forensic review. `cache gc` removes the entries that
+neither the lockfile nor the current package archive names, while it holds the
+project's lock; it never touches the quarantine directory. Shared leases and
+remote cache exchange remain disabled until their concurrency policy is
 implemented. Fixture: package receipt and corrupted-blob cases in
 `scripts/test.sh`.
 

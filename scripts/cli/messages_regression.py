@@ -48,7 +48,7 @@ FAILURES = [
     (['test', '--test', 'missing'], 2),
     (['clean', 'extra'], 2), (['doctor', 'extra'], 2),
     (['fetch', 'a', 'b', 'c'], 2), (['fetch', 'foo'], 2), (['fetch', 'INVALID', '1.0.0'], 2),
-    (['cache'], 2), (['cache', 'bogus'], 2), (['cache', 'gc'], 7),
+    (['cache'], 2), (['cache', 'bogus'], 2), (['cache', 'gc', 'x'], 2),
     (['package', '--nope'], 2), (['package', 'extra'], 2),
     (['publish', 'extra'], 2),
     (['install'], 2), (['install', '--local', '--local'], 2), (['install', '--bin', 'app'], 2),

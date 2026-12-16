@@ -37,7 +37,8 @@ options of one. This page groups the commands by what you want to do.
 | Remove a package from a signed registry | `registry remove NAME FOLDER OUTPUT PACKAGE` | Hides every release of the package. The name stays protected: only a key that signed its releases can bring it back. |
 | Run a signed registry | `registry snapshot`, `registry timestamp`, then `registry update` | Accepts signed releases into a registry in a folder, and renews its files before they expire. An update is checked as a whole before anything is stored. See [the guide](running-a-signed-registry.md). |
 | Diagnose the setup | `doctor` | Shows the elisapkg home and whether its installed programs are on `PATH`, which compiler builds select, and which build sandbox this host provides. |
-| Check the verification cache | `cache verify`, or `cache gc --dry-run` | Checks the cached verification records, or lists the entries no lockfile uses anymore without removing them. |
+| Check the project's cache | `cache verify` | Checks the cached verification records. |
+| Remove unused files from the cache | `cache gc`, or `cache gc --dry-run` | Removes the downloaded and packaged archives in `.elisapkg/cache` that neither `elisapkg.lock` nor the current package uses. With `--dry-run`, only lists them. |
 | Remove generated build outputs | `clean` | Removes known local build and package outputs and extracted registry releases, or says there is nothing to clean; the verified download cache is kept. |
 | Complete commands in the shell | `completions bash` | Prints a completion script for bash, zsh or fish; `elisapkg help completions` says where each shell loads it from. |
 | Check release inputs | `publish --dry-run` | Validates release inputs and deterministic archive contents without uploading. |
