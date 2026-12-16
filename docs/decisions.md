@@ -502,6 +502,10 @@ with that member's exit status. The workspace file is looked for in the current
 directory and then in its parents, under the same trust rule as a manifest.
 Without `--workspace`, the search for a project ends at a workspace file, so an
 unrelated project further up is never used by mistake.
+There, outside every member, the commands that make sense for each package
+(`build`, `check`, `test`, `clean`, `check-manifest`, `resolve`, `update`,
+`fetch`, `tree`, `outdated` and `package`) act as if `--workspace` were given,
+as in Cargo, unless an argument names a package or target or asks for JSON.
 Commands that name one package (`run`,
 `install`, `uninstall`, `publish`) and the dependency edits (`add`, `remove`,
 `update`) do not accept it, and it cannot be combined with `--manifest-path`.

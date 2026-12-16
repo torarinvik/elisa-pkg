@@ -10,6 +10,8 @@ change behaviour.
 
 - `-p NAME` or `--package NAME` runs a command on one package of a workspace, from
   anywhere inside it.
+- In a workspace's own directory, `build`, `check`, `test`, `clean` and similar
+  commands run in every package, as in Cargo. Before, they found no project there.
 - `new` and `init` inside a workspace add the package to `elisapkg-workspace.json`.
 - A project can have local and registry dependencies together, and its local
   packages can use registry packages. Such projects get lockfile version 4,

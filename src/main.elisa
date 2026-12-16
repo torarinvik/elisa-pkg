@@ -62,6 +62,7 @@ include "./project/files.elisa"
 include "./project/manifest.elisa"
 include "./project/workspace/workspace_file.elisa"
 include "./cli/workspace/member_selection.elisa"
+include "./cli/workspace/whole_workspace.elisa"
 
 module Cli:
     private:
@@ -323,7 +324,7 @@ module Cli:
                 if run_project_free_command(argument_count, slots, command, &quiet) is project_free_status:
                     return project_free_status
                 return run_in_named_member(argument_count, slots, command, &quiet) if MemberSelection::requested(argument_count, slots)
-                run_in_workspace(argument_count, slots, command, &quiet) if workspace_requested(argument_count, slots) else run_in_project(argument_count, slots, command, &quiet)
+                run_in_workspace(argument_count, slots, command, &quiet) if WholeWorkspace::requested(argument_count, slots) or WholeWorkspace::implied(argument_count, slots, command) else run_in_project(argument_count, slots, command, &quiet)
 
         # Run `command` in the project that `--manifest-path` names, or the one
         # that holds the current directory.
@@ -344,24 +345,6 @@ module Cli:
                 arguments: darray[cstr] = MemberSelection::with_directory(argument_count, slots, (&directory[0]).cast[cstr] can Unsafe.PointerCast)
                 run_in_project(arguments.count.i64(), ((&arguments[0]).cast[cstr&&] can Unsafe.PointerCast), command, quiet)
 
-        # Whether `--workspace` comes before any `--`.
-        def workspace_requested(argument_count: i64, slots: cstr&&) -> bool can[Unsafe.PointerCast]:
-            for index in 2..<argument_count |found: bool = false, separated: bool = false| -> found:
-                separated <- true if Platform::c_string_equal(slots[index].cast[cstr], "--")
-                found <- true if not separated and Platform::c_string_equal(slots[index].cast[cstr], "--workspace")
-
-        # The project commands a workspace can run in each member. Running or
-        # installing a program and publishing name one package.
-        def workspace_supported(command: cstr) -> bool can[Global.Read]:
-            CliHelp::shared_options(command) == CliHelp::SharedOptions.Project and not (Platform::c_string_equal(command, "run") or Platform::c_string_equal(command, "install") or Platform::c_string_equal(command, "uninstall") or Platform::c_string_equal(command, "publish"))
-
-        # Whether this is `update` without package names. A named package need
-        # not be a dependency of every member.
-        def updates_everything(argument_count: i64, slots: cstr&&, command: cstr) -> bool can[Unsafe.PointerCast]:
-            for index in 2..<argument_count |plain: bool = Platform::c_string_equal(command, "update")| -> plain:
-                color_mode: bool = Platform::c_string_equal(slots[index - 1].cast[cstr], "--color")
-                break false if slots[index].cast[cstr][0].u8() != 45 and not color_mode
-
         # Run `command` in every member of the workspace that holds the current
         # directory, in the listed order, stopping at the first failure.
         def run_in_workspace(argument_count: i64, slots: cstr&&, command: cstr, quiet: mutable bool&) -> CliStatus::ExitStatus can[Global{Read,Write}, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
@@ -369,24 +352,14 @@ module Cli:
                 root: mutable darray[u8] = []
                 members: mutable darray[u8] = []
                 ProjectContext::enter_enclosing_workspace()
-                if not workspace_supported(command) and not updates_everything(argument_count, slots, command):
+                if not WholeWorkspace::supports(command) and not WholeWorkspace::updates_everything(argument_count, slots, command):
                     CliProblem::invalid_arguments(command, "`--workspace` runs only project commands that do not name one package")
-                elif has_manifest_path(argument_count, slots):
+                elif WholeWorkspace::has_manifest_path(argument_count, slots):
                     CliProblem::invalid_arguments(command, "--workspace and --manifest-path cannot be given together")
                 elif not ProjectFiles::canonical_existing_c_string_path(".", &root) or not ProjectWorkspace::read_members(&members):
                     MemberSelection::unusable_workspace()
                 else:
-                    run_members(without_workspace_flag(argument_count, slots), command, root, members, quiet)
-
-        def has_manifest_path(argument_count: i64, slots: cstr&&) -> bool can[Unsafe.PointerCast]:
-            for index in 2..<argument_count |found: bool = false| -> found:
-                found <- true if Platform::c_string_equal(slots[index].cast[cstr], "--manifest-path")
-
-        # The arguments without `--workspace` before any `--`.
-        def without_workspace_flag(argument_count: i64, slots: cstr&&) -> darray[cstr] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
-            for index in 0..<argument_count |kept: mutable darray[cstr] = [], separated: bool = false| -> kept:
-                separated <- true if index >= 2 and Platform::c_string_equal(slots[index].cast[cstr], "--")
-                kept <- kept.push(slots[index].cast[cstr]) if separated or index < 2 or not Platform::c_string_equal(slots[index].cast[cstr], "--workspace")
+                    run_members(WholeWorkspace::without_flag(argument_count, slots), command, root, members, quiet)
 
         def run_members(arguments: darray[cstr], command: cstr, root: darray[u8]&, members: darray[u8]&, quiet: mutable bool&) -> CliStatus::ExitStatus can[Global{Read,Write}, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             can Global{Read,Write}:

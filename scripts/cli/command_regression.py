@@ -544,11 +544,15 @@ with tempfile.TemporaryDirectory(prefix='cli-review-', dir=ROOT / 'build') as di
                             capture_output=True, text=True, timeout=120, check=True)
     assert (nested.stdout, nested.stderr) == (checked.stdout, checked.stderr), nested
     # Without it, the search for a project ends at the workspace, not at the
-    # project of this test's own repository, which lies further up.
+    # project of this test's own repository, which lies further up. There, a
+    # command covers every member unless it needs one package.
     (workspace / 'notes').mkdir()
     for folder in (workspace, workspace / 'notes'):
-        unspecified = subprocess.run([BIN, 'check-manifest'], cwd=folder, capture_output=True, text=True, timeout=120, check=False)
-        assert unspecified.returncode == 2 and 'there is a workspace here; add `-p NAME`' in unspecified.stderr, (folder, unspecified)
+        implied = subprocess.run([BIN, 'check-manifest', '--color', 'never'], cwd=folder, capture_output=True, text=True, timeout=120, check=True)
+        assert (implied.stdout, implied.stderr) == (checked.stdout, checked.stderr), (folder, implied)
+        for arguments in (['run'], ['build', '--bin', 'app'], ['tree', '--json'], ['add', 'x'], ['metadata']):
+            unspecified = subprocess.run([BIN, *arguments], cwd=folder, capture_output=True, text=True, timeout=120, check=False)
+            assert unspecified.returncode == 2 and 'this is a workspace, not a package' in unspecified.stderr, (folder, unspecified)
     run([BIN, 'resolve', '--workspace'], cwd=workspace, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     assert (workspace / 'app/elisapkg.lock').exists() and (workspace / 'util/elisapkg.lock').exists()
     for arguments in (['update', '--workspace'], ['update', '--dry-run', '--color', 'never', '--workspace']):
