@@ -216,6 +216,12 @@ def check_lock_and_clean(work):
     for command, status, label in ((['package'], 0, 'warning'), (['publish', '--dry-run'], 2, 'error')):
         result = subprocess.run([BIN, *command], cwd=work / 'sharing', capture_output=True, text=True, timeout=120, check=False)
         assert result.returncode == status and f'{label}: the dependency `neighbour` is a folder on this machine' in result.stderr, (command, result)
+    # Nothing is created, so a project that cannot be written to is clean too.
+    run([BIN, 'new', 'untouched'], cwd=work, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    (work / 'untouched').chmod(0o555)
+    cleaned = subprocess.run([BIN, 'clean'], cwd=work / 'untouched', capture_output=True, text=True, timeout=120, check=False)
+    (work / 'untouched').chmod(0o755)
+    assert cleaned.returncode == 0 and cleaned.stdout == 'nothing to clean\n' and not (work / 'untouched/.elisapkg').exists(), cleaned
     # clean says whether there was anything to remove.
     cleaned = subprocess.run([BIN, 'clean'], cwd=unlocked, capture_output=True, text=True, timeout=120, check=True)
     assert cleaned.stdout == 'nothing to clean\n', cleaned

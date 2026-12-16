@@ -112,6 +112,7 @@ change behaviour.
 
 ### Fixed
 
+- `clean` works in a read-only project that was never built.
 - `--manifest-path` and `install --path` accept a path with `..` or a symbolic
   link in it, such as `../app`.
 - A command run in a workspace folder no longer picks up an unrelated project
