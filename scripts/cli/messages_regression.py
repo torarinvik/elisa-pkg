@@ -140,14 +140,16 @@ def check_help(work, home):
     for familiar, advice in (('list', 'elisapkg install --list'), ('freeze', 'elisapkg resolve'),
                              ('rm', 'elisapkg remove NAME'), ('lint', 'elisapkg check'),
                              ('yank', 'elisapkg registry yank'), ('vendor', '`--offline` builds from there'),
-                             ('fix', 'elisapkg check'), ('wheel', 'elisapkg package'), ('venv', 'elisapkg new PATH'), ('login', 'needs a network registry')):
+                             ('fix', 'elisapkg check'), ('wheel', 'elisapkg package'), ('venv', 'elisapkg new PATH'),
+                             ('self', 'install-toolchain.py'), ('audit', 'elisapkg outdated'), ('verify', 'elisapkg cache verify'),
+                             ('config', 'elisapkg doctor'), ('exec', 'elisapkg run -- ARGS'), ('login', 'needs a network registry')):
         result = elisapkg([familiar], work, home)
         assert result.returncode == 2 and f'unknown command `{familiar}`' in result.stderr, result
         assert advice in result.stderr and 'did you mean' not in result.stderr, result
     # Options known from Cargo say what to do instead; a misspelled one is
     # still corrected.
     for option, advice in (('-j4', 'parallel jobs'), ('--jobs', 'parallel jobs'), ('--features=x', 'no optional features'),
-                           ('--target', 'only for the computer it runs on'), ('--all', '--all-targets')):
+                           ('--target', 'only for the computer it runs on'), ('--message-format=json', 'as text only'), ('-e', 'elisapkg add --path'), ('--all', '--all-targets')):
         result = elisapkg(['build', option], work / 'app', home)
         assert result.returncode == 2 and f'unexpected argument `{option}`' in result.stderr, result
         assert advice in result.stderr and 'did you mean' not in result.stderr, result

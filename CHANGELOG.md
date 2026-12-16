@@ -22,6 +22,7 @@ change behaviour.
 - `scripts/install-toolchain.py` packs and installs toolchain archives on Windows.
 - `scripts/install-toolchain.py install` upgrades an older installation, and
   `uninstall` removes it. Before, you had to delete its files by hand.
+- `tree --json` gives each package's source and the names of its dependencies.
 - `install --list` shows the programs elisapkg installed.
 - `--root PATH` chooses the folder for `install`, `install --list` and
   `uninstall`, as in Cargo.
