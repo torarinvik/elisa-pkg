@@ -84,6 +84,15 @@ check "run the program from there" ../drive-tools/bin/app.exe
 check "uninstall from there" "$BIN" uninstall app --root "$DRIVE_ROOT"
 cd ..
 
+# Paths with the separator that Windows' own shells complete.
+check "create a package" "$BIN" new --lib 'nested\shapes'
+check "it is in that folder" test -f nested/shapes/elisapkg.json
+check "check it by its manifest" "$BIN" check --manifest-path 'nested\shapes\elisapkg.json'
+cd app
+check "add it as a dependency" "$BIN" add --path '..\nested\shapes'
+check "the manifest has a portable path" grep -F '../nested/shapes' elisapkg.json
+cd ..
+
 # A workspace, and one package of it by name.
 mkdir group
 echo '{"schema-version": 1, "members": []}' > group/elisapkg-workspace.json
