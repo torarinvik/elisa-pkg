@@ -78,8 +78,9 @@ The bundle installs into the [elisapkg home](elisapkg-home.md),
 `$ELISAPKG_HOME` or `~/.elisapkg`, unless `--home` names another one. The
 compiler and `elisapkg` go to `lang/bundled`, and their `elisapkg` and
 `elisac-stage1` launchers to `bin`, the directory where `install --local`
-puts programs, so one `PATH` entry serves both. An existing installation is
-preserved. The installer compiles and runs a small Elisa program, then links
+puts programs, so one `PATH` entry serves both. An older bundle there is
+[upgraded](installation.md#upgrade-or-remove-elisapkg), and other files are never
+replaced. The installer compiles and runs a small Elisa program, then links
 the compiler as the `bundled` toolchain, which becomes the default when no
 other toolchain is registered. The snapshot needs an LLVM of the release
 series it was compiled with, such as 23.1, and keeps working when the host

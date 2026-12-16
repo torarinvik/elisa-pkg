@@ -162,6 +162,32 @@ still read your files and use the network. See
 [compatibility](compatibility.md#windows) and
 [security](security.md) for what differs from macOS and Linux.
 
+## Upgrade or remove elisapkg
+
+To upgrade an installation that came from a toolchain archive, install the newer
+archive the same way:
+
+```sh
+python3 scripts/install-toolchain.py install NEWER_ARCHIVE --sha256 SHA256
+```
+
+The new version takes over only after it has compiled and run a small program. If
+it cannot, or the upgrade is interrupted, you keep the version you had. Programs
+you installed, your keys and your projects are not touched.
+
+To remove elisapkg and its compiler:
+
+```sh
+python3 scripts/install-toolchain.py uninstall
+```
+
+Installed programs, trusted keys and the package cache stay in
+[the elisapkg home](elisapkg-home.md). Delete that folder too if you want
+nothing left, and take its `bin` folder off your `PATH`.
+
+If you built elisapkg yourself, upgrade by updating your checkout and building
+again.
+
 ## Build elisapkg from a compiler checkout
 
 On macOS or Linux, start in the root of this repository with a separate Elisa
