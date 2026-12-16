@@ -54,6 +54,8 @@ change behaviour.
 
 ### Changed
 
+- `toolchain use`, `toolchain install`, `cache clean` and `add` with a web address
+  or an unfinished version say what to do instead.
 - Messages link to the documentation on the web, and `publish` says how to add a
   release to a signed registry in a folder.
 - `run` starts programs in the foreground with your environment and terminal,

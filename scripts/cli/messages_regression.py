@@ -112,6 +112,21 @@ def check_help(work, home):
         result = elisapkg(['check-manifest', '--manifest-path', path], work / 'app', home)
         assert result.returncode == 2, (path, result)
     (work / 'linked-app').unlink()
+    # Habits from other tools lead to what elisapkg does instead.
+    for arguments, advice in (
+            (['toolchain', 'use', 'dev'], '`elisapkg toolchain default NAME`'),
+            (['toolchain', 'install', '1.0'], 'cannot download compilers yet'),
+            (['toolchain', 'nonsense'], '`elisapkg toolchain` has no action `nonsense`'),
+            (['toolchain', 'link', 'dev'], '`toolchain` takes `link`'),
+            (['toolchain', 'link', 'dev', '/no/such/folder'], 'checkout `/no/such/folder` does not exist'),
+            (['cache', 'clean'], '`elisapkg clean` removes'),
+            (['add', 'https://example.invalid/x.git'], 'clone it, then run'),
+            (['add', 'git@example.invalid:x/y'], 'clone it, then run'),
+            (['add', 'git@1.x'], '`1.x` is not a stable version range'),
+            (['add', 'json@'], '`json@^1.2.0`'),
+            (['add', '../app'], 'elisapkg add --path ../app')):
+        result = elisapkg(arguments, work / 'app', home)
+        assert result.returncode == 2 and advice in result.stderr, (arguments, result)
     red = elisapkg(['--color', 'always', 'nothing'], work, home)
     assert '\x1b[1;31merror\x1b[0m: unknown command `nothing`' in red.stderr, red
     assert '-q, --quiet' in elisapkg(['help', 'build'], work, home).stdout

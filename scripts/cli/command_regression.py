@@ -200,7 +200,7 @@ with tempfile.TemporaryDirectory(prefix='cli-review-', dir=ROOT / 'build') as di
         [BIN, 'uninstall', '--local', 'app'], cwd=library,
         env=install_environment, capture_output=True, text=True, timeout=120,
         check=False)
-    assert never_installed.returncode == 7 and 'no program by that name is installed' in never_installed.stderr, never_installed
+    assert never_installed.returncode == 7 and 'no installed program is named `app`' in never_installed.stderr, never_installed
     # An option's value may follow `=`, and Cargo's one-letter commands work.
     run([BIN, 'new', 'spelled', '--name=equal'], cwd=work, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     for arguments, status, output in (
