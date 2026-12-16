@@ -66,7 +66,39 @@ Include/exclude evaluation shares a fixed budget of 16,777,216 work units and
 65,536 dynamic-programming rows across one package walk. Exceeding either bound
 fails packaging with an explicit error instead of silently omitting files.
 
-Dependency objects select exactly one source. A local dependency uses `{"path":"../sibling"}` and is checked as a bounded relative path resolved from the declaring manifest. Reachable local packages are traversed transitively; lexical `.`/`..` segments are normalized for the lockfile, and the canonical real path is checked before a target is accepted. The configured `primary` registry source uses `{"registry":"primary","version":"^1.2.0"}` and is accepted only when the signed local registry provider can authenticate the complete graph. A project, and each of its local packages, may use both sources; see [the lockfile](lockfile.md) for how each combination is recorded. A registry release may depend only on other registry releases. Git sources remain rejected until their source identity rules are implemented. The `SemVer` module accepts stable exact, caret, tilde, single-comparator, and paired lower/upper ranges up to 128 bytes and rejects malformed, overflowed, or leading-zero numeric identifiers. Duplicate aliases, mixed local/remote source fields, non-string values, and unsupported Git fields are rejected before resolution. `dev-dependencies` uses the same entry format and holds packages that only the root's test targets need. An alias may not appear in both `dependencies` and `dev-dependencies`. The root's dev-dependencies are resolved and locked together with its dependencies, so `build --frozen` and `test --frozen` check one lock; a dependency's own `dev-dependencies` are ignored. A `test` target compiles every locked package, while `bin` and `lib` targets compile only the packages reachable from the root's `dependencies`. `package` and `publish --dry-run` refuse a manifest with non-empty `dev-dependencies` until release archives can describe them (D-019). Network transport remains disabled; configuring a URL never bypasses signature checks. Others do not have that folder, so `package` warns about a local dependency and `publish --dry-run` refuses it.
+Dependency objects select exactly one source. A local dependency uses `{"path":"../sibling"}` and is checked as a bounded relative path resolved from the declaring manifest. Reachable local packages are traversed transitively; lexical `.`/`..` segments are normalized for the lockfile, and the canonical real path is checked before a target is accepted. The configured `primary` registry source uses `{"registry":"primary","version":"^1.2.0"}` and is accepted only when the signed local registry provider can authenticate the complete graph. A project, and each of its local packages, may use both sources; see [the lockfile](lockfile.md) for how each combination is recorded. A registry release may depend only on other registry releases. A dependency in a Git repository uses `{"git":"https://example.com/me/util.git","rev":"COMMIT"}`; see [below](#git-dependencies). The `SemVer` module accepts stable exact, caret, tilde, single-comparator, and paired lower/upper ranges up to 128 bytes and rejects malformed, overflowed, or leading-zero numeric identifiers. Duplicate aliases, mixed local/remote source fields, non-string values, and unknown fields are rejected before resolution. `dev-dependencies` uses the same entry format and holds packages that only the root's test targets need. An alias may not appear in both `dependencies` and `dev-dependencies`. The root's dev-dependencies are resolved and locked together with its dependencies, so `build --frozen` and `test --frozen` check one lock; a dependency's own `dev-dependencies` are ignored. A `test` target compiles every locked package, while `bin` and `lib` targets compile only the packages reachable from the root's `dependencies`. `package` and `publish --dry-run` refuse a manifest with non-empty `dev-dependencies` until release archives can describe them (D-019). Network transport remains disabled; configuring a URL never bypasses signature checks. Others do not have that folder, so `package` warns about a local dependency and `publish --dry-run` refuses it.
+
+### Git dependencies
+
+```json
+"dependencies": {
+  "util": {"git": "https://example.com/me/util.git", "rev": "00e10f199a6927422a5f83af5e320710ac7a3f96"}
+}
+```
+
+`elisapkg add --git URL` writes such an entry for you. `--tag v1.0.0` or
+`--branch main` chooses the commit; without either, it is the newest one.
+
+- **`rev` is a full commit hash**, with 40 digits. A tag or branch can be moved to
+  other code, so the manifest never names one. To move to a newer commit, run the
+  same `add` command again.
+- **`git` is an `https://`, `ssh://` or `file://` address** without a user name or
+  password (for `ssh://`, a user name is allowed). A `file://` address names a
+  folder on this computer, as in `file:///home/me/util`, not on a server. Private repositories work when
+  `git clone` can reach them without asking you for a password.
+- **The package is in the repository's top folder.** It may use packages in other
+  folders of the same repository by `path`, but nothing outside it.
+- **`fetch`, `resolve`, `add` and `update` download** what is missing into
+  `.elisapkg/git/COMMIT`. Builds never download. If a file there is changed, the
+  build stops, and `fetch` restores it.
+- **Submodules are left out, and a link becomes a plain file** that holds the name
+  it pointed to.
+- **A registry does not accept a package that has one.** `package` warns about it,
+  and `publish --dry-run` refuses it.
+
+Versions of elisapkg before Git dependencies were added refuse such a manifest.
+
+### How dependencies are built
 
 Builds compile fully validated local packages and registry releases that
 `fetch` verified and cached (D-020), in one graph when a project has both

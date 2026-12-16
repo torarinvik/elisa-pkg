@@ -65,6 +65,7 @@ check "report the Windows sandbox" bash -c "'$BIN' doctor | grep -F 'low integri
 check "build" "$BIN" build
 check "run the program" "$BIN" run
 check "remove the dependency" "$BIN" remove lib
+check "use Git dependencies" env ELISAPKG_BIN="$BIN" python3 "$ROOT/scripts/cli/git_dependency_regression.py"
 
 # The program without its dependency, packaged, checked and cleaned.
 printf 'def main() -> i64:\n    return 0\n' > src/main.elisa

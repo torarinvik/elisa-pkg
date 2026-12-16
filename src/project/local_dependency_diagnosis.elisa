@@ -2,6 +2,8 @@
 # answers whether the local packages of a project can be used; this walks them
 # again after a failure, in the same order and with the same readers, to name
 # the first problem. It never decides whether a package may be used.
+include "../git/record.elisa"
+include "../git/source.elisa"
 include "../json.elisa"
 include "../package/dependency_entry.elisa"
 include "../package/targets.elisa"
@@ -74,9 +76,21 @@ module LocalDependencyDiagnosis:
                 cursor <- DependencyEntry::next_start(raw, entry.object_end, finish)
                 walk <-
                     child_root: mutable darray[u8] = []
-                    # A registry dependency has no `path`.
-                    local: bool = Json::object_has_key(raw, entry.object_start, entry.object_end, "path") and LocalLock::dependency_root(raw, entry, walk.packages[parent].root, &child_root)
-                    with_package(walk, ByteText::with_range([], raw, entry.name_start, entry.name_end), child_root, parent) if local else walk
+                    name: darray[u8] = ByteText::with_range([], raw, entry.name_start, entry.name_end)
+                    if not LocalLock::has_folder(raw, entry):
+                        walk
+                    elif LocalLock::dependency_root(raw, entry, walk.packages[parent].root, &child_root):
+                        with_package(walk, name, child_root, parent)
+                    else:
+                        with_problem(walk, unreachable_package(name, walk.packages[parent]))
+
+        # A package from Git may use no folders but its own repository's.
+        def unreachable_package(name: darray[u8]&, parent: LocalPackage&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            return [] if GitSource::commit_of(parent.root).count == 0.usize()
+            quoted_twice("the package `", parent.name, "` from Git depends on `", name, ByteText::with_text([], "`, a folder outside its repository, which only its author has\n\n  ask the author to depend on the Git repository or release of that package"))
+
+        def with_problem(walk: mutable Walk, problem: darray[u8]) -> Walk:
+            Walk{packages: walk.packages, parents: walk.parents, children: walk.children, problem: problem}
 
         # `walk` with the dependency of package `parent` on `name` at `root`,
         # or with what is wrong with it.
@@ -112,6 +126,8 @@ module LocalDependencyDiagnosis:
                 quoted_twice("the folder of `", name, "`, ", root, ByteText::with_text([], ", has no elisapkg.json"))
             elif not Platform::read_bounded_file(manifest_path, Json::maximum_document_bytes, &raw):
                 quoted("", manifest_path, unusable_reason)
+            elif GitSource::commit_of(root).count > 0.usize() and ByteText::equal(root, GitSource::checkout(GitSource::commit_of(root))) and not GitRecord::is_intact(GitSource::commit_of(root)):
+                quoted_twice("the sources of `", name, "` from Git were changed in ", root, ByteText::with_text([], "\n\n  run `elisapkg fetch` to restore them; to change the package yourself, clone its\n  repository and use `elisapkg add --path`"))
             else:
                 manifest_problem(name, root, manifest_path, raw)
 

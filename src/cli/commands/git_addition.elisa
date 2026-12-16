@@ -1,0 +1,133 @@
+# `elisapkg add --git URL`: find the commit that a branch or tag names now,
+# get its sources, and read which package they are.
+include "../../git/checkout.elisa"
+include "../../git/source.elisa"
+include "../../package/package_identity.elisa"
+include "../../project/manifest.elisa"
+include "../../text/bytes.elisa"
+include "../messages/git_problem.elisa"
+include "../messages/problems.elisa"
+include "../output.elisa"
+include "../project_context.elisa"
+include "../status.elisa"
+include "./dependency_addition.elisa"
+
+module GitAddition:
+    public:
+        # Which commit to take: what the option `flag` gave as `name`. Without
+        # an option, the newest commit of the repository's default branch.
+        struct Selection:
+            flag: cstr
+            name: cstr
+
+        # Fill `edit` with the package in the repository at `address`. With a
+        # `name`, the package must have it.
+        def read(name: cstr, address: cstr, selection: Selection, edit: mutable DependencyAddition::DependencyEdit&) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global.Read:
+                location: darray[u8] = with_scheme(ByteText::with_bounded_text([], address))
+                reference: darray[u8] = reference_of(selection)
+                if GitSource::holds_credentials(location):
+                    CliOutput::write_error("error: the address holds a user name or password, which elisapkg.json would show to everyone\n\n  remove it, and let Git's credential helper or an SSH key sign you in\n")
+                    CliStatus::usage
+                elif not GitSource::valid_address(location):
+                    invalid_address(location)
+                elif not GitCheckout::valid_reference(reference) or (Platform::c_string_equal(selection.flag, "--rev") and not GitSource::valid_commit(reference)):
+                    invalid_selection(selection)
+                elif not ProjectContext::manifest_exists():
+                    CliProblem::missing_manifest()
+                else:
+                    read_package(ByteText::with_bounded_text([], name), location, selection, reference, edit)
+
+        # Whether `text` looks like an address of a Git repository, as Cargo
+        # and pip accept. `git@^1.2.0` does not: it is a package named `git`.
+        def is_address(text: darray[u8]&) -> bool can[Memory.Allocate, Abort.Panic]:
+            ByteText::count_text(text, "://") > 0.usize() or (ByteText::starts_with_text(text, "git@") and ByteText::count_text(text, ":") > 0.usize())
+
+    private:
+        def read_package(name: darray[u8]&, address: darray[u8]&, selection: Selection, reference: darray[u8]&, edit: mutable DependencyAddition::DependencyEdit&) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global.Read:
+                edit.address <- address.clone()
+                code: GitCheckout::Code = GitCheckout::obtain_reference(address, reference, &edit.commit)
+                if code != GitCheckout::Code.Ok:
+                    GitProblem::failed(code, subject(selection), address)
+                elif Platform::c_string_equal(selection.flag, "--rev") and not ByteText::equal(reference, edit.commit):
+                    # Git has hashes for other objects too.
+                    not_a_commit(reference)
+                else:
+                    read_checkout(name, edit)
+
+        # Read which package the sources in `edit` are.
+        def read_checkout(name: darray[u8]&, edit: mutable DependencyAddition::DependencyEdit&) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global.Read:
+                edit.dependency_path <- GitSource::checkout(edit.commit)
+                version: mutable darray[u8] = []
+                if not ProjectManifest::load_at(edit.dependency_path, &edit.alias, &version):
+                    no_package(edit.address, edit.dependency_path)
+                else:
+                    CliStatus::success if name.count == 0.usize() or ByteText::equal(name, edit.alias) else other_package(edit.address, edit.alias)
+
+        # `git@example.com:me/util.git`, the short form that hosts show, is
+        # `ssh://git@example.com/me/util.git`.
+        def with_scheme(address: darray[u8]) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            return address if not ByteText::starts_with_text(address, "git@") or ByteText::count_text(address, "://") > 0.usize()
+            separator: usize = for index in 0..<address.count |found: usize = address.count| -> found:
+                break index if address[index] == 58
+            return address if separator == address.count
+            host: darray[u8] = ByteText::with_range(ByteText::with_text([], "ssh://"), address, 0.usize(), separator)
+            rooted: bool = separator + 1.usize() < address.count and address[separator + 1.usize()] == 47
+            ByteText::with_range(host if rooted else ByteText::with_text(host, "/"), address, separator + 1.usize(), address.count)
+
+        # What the selection is called in the repository.
+        def reference_of(selection: Selection) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            if Platform::c_string_length(selection.flag) == 0.usize():
+                ByteText::with_text([], "HEAD")
+            else:
+                prefix: cstr = "refs/tags/" if Platform::c_string_equal(selection.flag, "--tag") else "refs/heads/" if Platform::c_string_equal(selection.flag, "--branch") else ""
+                ByteText::with_bounded_text(ByteText::with_text([], prefix), selection.name)
+
+        # The selection in words, such as "the tag `v1.0.0`".
+        def subject(selection: Selection) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            if Platform::c_string_length(selection.flag) == 0.usize():
+                ByteText::with_text([], "the newest commit")
+            else:
+                kind: cstr = "the tag `" if Platform::c_string_equal(selection.flag, "--tag") else "the branch `" if Platform::c_string_equal(selection.flag, "--branch") else "the commit `"
+                ByteText::with_text(ByteText::with_bounded_text(ByteText::with_text([], kind), selection.name), "`")
+
+        def invalid_address(address: darray[u8]&) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global.Read:
+                CliOutput::write_error("error: `")
+                CliOutput::write_bytes(2, address)
+                CliOutput::write_error("` is not the address of a Git repository that elisapkg can use\n\n  give one that starts with https://, ssh:// or file://, such as https://example.com/me/util.git\n")
+                CliStatus::usage
+
+        def invalid_selection(selection: Selection) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global.Read:
+                CliOutput::write_error("error: `")
+                CliOutput::write_error(selection.name)
+                CliOutput::write_error("` is not a full commit hash, which has 40 digits from 0 to 9 and a to f\n\n  `git rev-parse COMMIT` shows it; --tag and --branch take names\n" if Platform::c_string_equal(selection.flag, "--rev") else "` is not a name that a Git branch or tag can have\n")
+                CliStatus::usage
+
+        def not_a_commit(object: darray[u8]&) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global.Read:
+                CliOutput::write_error("error: `")
+                CliOutput::write_bytes(2, object)
+                CliOutput::write_error("` is an annotated tag, not a commit; give its name with --tag\n")
+                CliStatus::usage
+
+        def no_package(address: darray[u8]&, checkout: darray[u8]&) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global.Read:
+                CliOutput::write_error("error: ")
+                CliOutput::write_bytes(2, address)
+                CliOutput::write_error(" holds no usable package: it needs a valid elisapkg.json in its top folder\n\n  what was downloaded is in ")
+                CliOutput::write_bytes(2, checkout)
+                CliOutput::write_error("\n")
+                CliStatus::source_failed
+
+        def other_package(address: darray[u8]&, name: darray[u8]&) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global.Read:
+                CliOutput::write_error("error: ")
+                CliOutput::write_bytes(2, address)
+                CliOutput::write_error(" holds the package `")
+                CliOutput::write_bytes(2, name)
+                CliOutput::write_error("`; a dependency is added under the package's own name, which can be left out\n")
+                CliStatus::resolution_failed

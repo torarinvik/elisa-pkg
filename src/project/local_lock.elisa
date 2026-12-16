@@ -1,4 +1,6 @@
 # Read a project's local dependency graph and render it for the lockfile.
+include "../git/record.elisa"
+include "../git/source.elisa"
 include "../integrity.elisa"
 include "../json.elisa"
 include "../package/manifest.elisa"
@@ -71,11 +73,22 @@ module LocalLock:
             else:
                 ByteText::with_text(ByteText::with_bytes(header, graph.records), "\n  ]\n}\n")
 
-        # Resolve the `path` of one dependency entry against `package_root`
-        # into a normalized relative package root.
+        # The package root of one dependency entry of the package at
+        # `package_root`, normalized and relative to the project: the folder
+        # its `path` names, or where the sources of its Git commit are kept.
         def dependency_root(raw: darray[u8]&, entry: DependencyEntry::Span&, package_root: darray[u8]&, out: mutable darray[u8]&) -> bool can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
-            dependency_path: mutable darray[u8] = []
-            Json::object_string_value(raw, entry.object_start, entry.object_end, "path", &dependency_path) and Manifest::valid_dependency_path(dependency_path) and ProjectFiles::normalize_relative_path(joined_dependency_root(package_root, dependency_path), out)
+            if GitSource::is_declared(raw, entry.object_start, entry.object_end):
+                address: mutable darray[u8] = []
+                commit: mutable darray[u8] = []
+                GitSource::read(raw, entry.object_start, entry.object_end, &address, &commit) and ProjectFiles::normalize_relative_path(GitSource::checkout(commit), out)
+            else:
+                dependency_path: mutable darray[u8] = []
+                Json::object_string_value(raw, entry.object_start, entry.object_end, "path", &dependency_path) and Manifest::valid_dependency_path(dependency_path) and ProjectFiles::normalize_relative_path(joined_dependency_root(package_root, dependency_path), out) and GitSource::may_reach(package_root, out)
+
+        # Whether the dependency is a folder in this project's reach, rather
+        # than a registry release: a local package or one from Git.
+        def has_folder(raw: darray[u8]&, entry: DependencyEntry::Span&) -> bool:
+            Json::object_has_key(raw, entry.object_start, entry.object_end, "path") or GitSource::is_declared(raw, entry.object_start, entry.object_end)
 
     private:
         def empty_queue() -> DependencyQueue:
@@ -217,7 +230,7 @@ module LocalLock:
         def manifest_verified_record(package: QueuedPackage&, selected: usize, traversed_manifest_digests: darray[u8]&, source_digest: darray[u8]&) -> darray[u8] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             manifest: mutable darray[u8] = []
             manifest_digest: mutable darray[u8] = []
-            [] if not Platform::read_bounded_file(ProjectFiles::path_join(package.path, "elisapkg.json"), Json::maximum_document_bytes, &manifest) or not verified_manifest_digest(manifest, traversed_manifest_digests, selected, &manifest_digest) else rendered_record(package, manifest_digest, source_digest)
+            [] if not Platform::read_bounded_file(ProjectFiles::path_join(package.path, "elisapkg.json"), Json::maximum_document_bytes, &manifest) or not verified_manifest_digest(manifest, traversed_manifest_digests, selected, &manifest_digest) or not GitRecord::allows(package.path, manifest_digest, source_digest) else rendered_record(package, manifest_digest, source_digest)
 
         def rendered_record(package: QueuedPackage&, manifest_digest: darray[u8]&, source_digest: darray[u8]&) -> darray[u8] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             record: dstr = dependency_record(package.name, package.version, package.path, manifest_digest, source_digest)
@@ -323,7 +336,7 @@ module LocalLock:
                 return false if graph.edge_count >= LocalBuildPlan::maximum_edges or not DependencyEntry::read(raw, cursor, finish, &entry)
                 graph.edge_count <- graph.edge_count + 1.usize()
                 cursor <- DependencyEntry::next_start(raw, entry.object_end, finish)
-                return false if cursor > finish or (Json::object_has_key(raw, entry.object_start, entry.object_end, "path") and not add_dependency_entry(raw, entry, package_root, graph, parent))
+                return false if cursor > finish or (has_folder(raw, entry) and not add_dependency_entry(raw, entry, package_root, graph, parent))
 
         # Load the package one entry names, require it to declare the entry's
         # name, and queue it or link the record already queued.

@@ -3,7 +3,8 @@
 # not yanked is added with a caret range, such as `^2.1.0`. `--dev` adds a
 # dev-dependency, which only test targets compile. `NAME@RANGE` is short for
 # `NAME --version RANGE`, as in Cargo. A local package may be
-# added by its path alone, since its own manifest names it. Several names, or
+# added by its path alone, since its own manifest names it, and so may one in a
+# Git repository, by its address. Several names, or
 # several paths, are added in one edit.
 include "../../package/package_identity.elisa"
 include "../../platform.elisa"
@@ -13,20 +14,24 @@ include "../output.elisa"
 include "../project_context.elisa"
 include "../status.elisa"
 include "./dependency_addition.elisa"
+include "./git_addition.elisa"
 include "../messages/problems.elisa"
 include "./package_lookup.elisa"
 
 module AddCommand:
     public:
         # Run `add NAME[@RANGE]... [--version RANGE] [--registry primary] [--dev]`
-        # or `add [NAME] --path PATH... [--dev]`.
+        # or `add [NAME] --path PATH... [--dev]`
+        # or `add [NAME] --git URL [--tag TAG | --branch BRANCH | --rev COMMIT] [--dev]`.
         def run(argument_count: i64, slots: cstr&&) -> CliStatus::ExitStatus can[Global{Read,Write}, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             can Global{Read,Write}:
                 request: Request = read_request(argument_count, slots)
                 if not request.valid:
-                    CliProblem::invalid_arguments("add", "give package names, or --path PATH for a local package; --version RANGE chooses the releases\n  of a single package, and --dev makes them test-only dependencies")
+                    CliProblem::invalid_arguments("add", "give package names, --path PATH for a local package, or --git URL for a Git repository;\n  --version RANGE chooses the releases of a single package, --tag, --branch or --rev the commit\n  of a repository, and --dev makes them test-only dependencies")
                 elif request.paths.count > 0.usize():
                     add_local(request)
+                elif Platform::c_string_length(request.repository) > 0.usize():
+                    add_git(request)
                 else:
                     add_releases(request)
 
@@ -37,13 +42,16 @@ module AddCommand:
             paths: mutable darray[cstr]
             version: mutable cstr
             registry: mutable cstr
+            # The address of a Git repository, and which commit of it.
+            repository: mutable cstr
+            selection: mutable GitAddition::Selection
             development: mutable bool
             valid: mutable bool
 
         # Read the names and options in any order. Only `--path` can be
         # repeated. An option without its value makes the request invalid.
         def read_request(argument_count: i64, slots: cstr&&) -> Request can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
-            while index < argument_count and request.valid |request: mutable Request = Request{names: [], paths: [], version: "", registry: "", development: false, valid: argument_count > 2}, index: i64 = 2| -> with_combination_checked(request):
+            while index < argument_count and request.valid |request: mutable Request = Request{names: [], paths: [], version: "", registry: "", repository: "", selection: GitAddition::Selection{flag: "", name: ""}, development: false, valid: argument_count > 2}, index: i64 = 2| -> with_combination_checked(request):
                 argument: cstr = slots[index].cast[cstr]
                 if Platform::c_string_equal(argument, "--dev"):
                     request.valid <- not request.development
@@ -66,6 +74,10 @@ module AddCommand:
                 request.version <- value
             elif Platform::c_string_equal(flag, "--registry") and Platform::c_string_length(request.registry) == 0.usize():
                 request.registry <- value
+            elif Platform::c_string_equal(flag, "--git") and Platform::c_string_length(request.repository) == 0.usize():
+                request.repository <- value
+            elif (Platform::c_string_equal(flag, "--tag") or Platform::c_string_equal(flag, "--branch") or Platform::c_string_equal(flag, "--rev")) and Platform::c_string_length(request.selection.flag) == 0.usize():
+                request.selection <- GitAddition::Selection{flag: flag, name: value}
             else:
                 request.valid <- false
             request
@@ -75,13 +87,18 @@ module AddCommand:
             request.valid <- request.valid and combination_valid(request)
             request
 
-        # Local paths exclude the registry options, and a name given with one
-        # is checked against that package. `--version` belongs to one name.
+        # Local paths and Git repositories exclude the registry options, and a
+        # name given with one is checked against that package. `--version` belongs to one name.
         # `primary` is the only registry.
         def combination_valid(request: Request&) -> bool:
             no_version: bool = Platform::c_string_length(request.version) == 0.usize()
             no_registry: bool = Platform::c_string_length(request.registry) == 0.usize()
-            if request.paths.count > 0.usize():
+            no_selection: bool = Platform::c_string_length(request.selection.flag) == 0.usize()
+            if Platform::c_string_length(request.repository) > 0.usize():
+                no_version and no_registry and request.paths.count == 0.usize() and request.names.count <= 1.usize()
+            elif not no_selection:
+                false
+            elif request.paths.count > 0.usize():
                 no_version and no_registry and (request.names.count == 0.usize() or (request.names.count == 1.usize() and request.paths.count == 1.usize()))
             else:
                 request.names.count > 0.usize() and (no_version or request.names.count == 1.usize()) and (no_registry or Platform::c_string_equal(request.registry, "primary"))
@@ -90,17 +107,25 @@ module AddCommand:
             can Global{Read,Write}:
                 edits: mutable darray[DependencyAddition::DependencyEdit] = []
                 for index in 0..<request.paths.count |edits|:
-                    edit: mutable DependencyAddition::DependencyEdit = DependencyAddition::empty_edit(true, request.development)
+                    edit: mutable DependencyAddition::DependencyEdit = DependencyAddition::empty_edit(DependencyAddition::Kind.Local, request.development)
                     if CliStatus::failure(DependencyAddition::read_local(request.names[0] if request.names.count > 0.usize() else "", request.paths[index], &edit)) is failed:
                         return failed
                     edits <- edits.push(edit)
+                DependencyAddition::add(edits)
+
+        def add_git(request: Request&) -> CliStatus::ExitStatus can[Global{Read,Write}, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global{Read,Write}:
+                edit: mutable DependencyAddition::DependencyEdit = DependencyAddition::empty_edit(DependencyAddition::Kind.Git, request.development)
+                if CliStatus::failure(GitAddition::read(request.names[0] if request.names.count > 0.usize() else "", request.repository, request.selection, &edit)) is failed:
+                    return failed
+                edits: darray[DependencyAddition::DependencyEdit] = [edit]
                 DependencyAddition::add(edits)
 
         def add_releases(request: Request&) -> CliStatus::ExitStatus can[Global{Read,Write}, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             can Global{Read,Write}:
                 edits: mutable darray[DependencyAddition::DependencyEdit] = []
                 for index in 0..<request.names.count |edits|:
-                    edit: mutable DependencyAddition::DependencyEdit = DependencyAddition::empty_edit(false, request.development)
+                    edit: mutable DependencyAddition::DependencyEdit = DependencyAddition::empty_edit(DependencyAddition::Kind.Registry, request.development)
                     if CliStatus::failure(read_named(ByteText::with_bounded_text([], request.names[index]), ByteText::with_bounded_text([], request.version), &edit)) is failed:
                         return failed
                     edits <- edits.push(edit)
@@ -112,8 +137,8 @@ module AddCommand:
             can Global.Read:
                 if version.count > 0.usize():
                     DependencyAddition::read_release(package, version, edit)
-                elif is_address(package):
-                    address_unsupported(package)
+                elif GitAddition::is_address(package):
+                    address_needs_option(package)
                 elif name_before_range(package) is named:
                     DependencyAddition::read_release(named, ByteText::with_range([], package, named.count + 1.usize(), package.count), edit)
                 elif ends_without_range(package):
@@ -137,16 +162,14 @@ module AddCommand:
             return null if not PackageIdentity::valid_name(name)
             name
 
-        # Whether `text` is a web address or a Git one, as Cargo and pip accept.
-        # `git@^1.2.0` is neither, but a package named `git`.
-        def is_address(text: darray[u8]&) -> bool can[Memory.Allocate, Abort.Panic]:
-            ByteText::count_text(text, "://") > 0.usize() or (ByteText::starts_with_text(text, "git@") and ByteText::count_text(text, ":") > 0.usize())
-
-        def address_unsupported(address: darray[u8]&) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+        def address_needs_option(address: darray[u8]&) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             can Global.Read:
-                CliOutput::write_error("error: elisapkg cannot add `")
+                CliOutput::write_error("error: `")
                 CliOutput::write_bytes(2, address)
-                CliOutput::write_error("`: a dependency comes from a registry or a folder\n\n  to use a Git repository, clone it, then run\n    elisapkg add --path PATH\n")
+                CliOutput::write_error("` is not a package name; to add the package in a Git repository, run\n    elisapkg add --git ")
+                # pip marks a Git address with `git+`.
+                CliOutput::write_bytes(2, ByteText::with_range([], address, 4.usize() if ByteText::starts_with_text(address, "git+") else 0.usize(), address.count))
+                CliOutput::write_error("\n")
                 CliStatus::usage
 
         # Whether `text` is a package name with an `@` and nothing after it.

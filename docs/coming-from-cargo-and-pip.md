@@ -13,6 +13,7 @@ elisapkg does not do yet.
 | Create a project here | `cargo init` | — | `elisapkg init` |
 | Add a dependency | `cargo add name` | `pip install name` | `elisapkg add name` (newest release) or `add name@^1.2.0` |
 | Add a local dependency | `cargo add --path ../lib` | `pip install -e ../lib` | `elisapkg add --path ../lib` |
+| Add a dependency from Git | `cargo add --git URL --tag v1` | `pip install git+URL@v1` | `elisapkg add --git URL --tag v1` |
 | Add a test-only dependency | `cargo add --dev name` | — | `elisapkg add name --dev` |
 | Remove a dependency | `cargo remove name` | `pip uninstall name` | `elisapkg remove name` |
 | Update the lockfile | `cargo update [-p name]` | — | `elisapkg update [name...] [--dry-run]` |
@@ -70,9 +71,10 @@ directory inside a project.
   public functions as `MyLib::add(1, 2)`, with no `use` or `import` line. The
   standard library comes in with `include "std:elisacore_runtime.elisa"`,
   which provides `print`.
-- **Workspaces.** `elisapkg-workspace.json` lists member packages; `--workspace`
-  runs a command in each, and `-p NAME` in one. In the workspace's own directory,
-  `build`, `test` and similar commands cover every member, as in Cargo. `new` and `init` add to the list.
+- **Workspaces.** `elisapkg-workspace.json` lists member packages, and `new` and
+  `init` add to the list. `--workspace` runs a command in each member, and
+  `-p NAME` in one. In the workspace's own directory, `build`, `test` and similar
+  commands cover every member, as in Cargo.
 - **Version requirements.** SemVer ranges: `^1.2.0` allows compatible
   updates, `~1.2.0` allows patch updates, and comparators such as
   `>=1.0.0, <2.0.0` give explicit bounds. Unlike Cargo, a bare `1.2.0` means
@@ -93,8 +95,12 @@ directory inside a project.
   `cargo build --offline` would.
 - **Package names are unique in a project.** A local package and a registry
   package may not share a name, not even deep in the graph.
-- **`install` installs from the current project only.** Installing a program
-  by name from the registry (`cargo install name`) needs a network registry.
+- **A Git dependency is one commit.** `add --git` looks up the branch or tag once
+  and writes the commit to `elisapkg.json`, so `update` does not move it. Run
+  the same `add` command again to do that. See
+  [Git dependencies](manifest.md#git-dependencies).
+- **`install` builds from a folder**, the current project or `--path PATH`.
+  Installing a program by name (`cargo install name`) needs a network registry.
 
 ## Not available yet
 
@@ -102,10 +108,8 @@ directory inside a project.
 | --- | --- |
 | Network registry (crates.io, PyPI) | elisapkg reads a signed, file-backed registry. A network registry follows the [TUF profile](tuf-profile.md), whose release requirements (independent test vectors, fuzzing and review) come first. |
 | Publishing (`cargo publish`, `twine upload`) | `publish --dry-run` checks a release; uploading needs the network registry. |
-| Git dependencies | Rejected until source identity rules for Git are defined. |
 | Optional features (`[features]`) | Needs the compiler to accept package-defined `static if` names. |
 | Formatter (`cargo fmt`) | The compiler's format mode drops comments, so it cannot rewrite sources yet. |
 | Documentation (`cargo doc`) | The compiler's documentation mode drops comments and lists private functions. |
 | Unit tests inside source files (`#[test]`) | `test` runs `test` targets. Running `@test` functions needs the compiler to place its work directory inside the build sandbox. |
 | Benchmarks (`cargo bench`) | Not planned yet. |
-| Windows CI | Windows builds are supported; CI for them waits on a compiler that compiles its own source for Windows. |

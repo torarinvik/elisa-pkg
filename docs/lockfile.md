@@ -108,6 +108,11 @@ that `fetch` stored (D-031).
 
 Absolute paths, credentials, host-specific temporary locations, and mutable branch names do not belong in a lockfile.
 
+A [Git dependency](manifest.md#git-dependencies) is recorded like a local package
+whose path is `.elisapkg/git/COMMIT`, the folder its sources are unpacked to. The
+commit is in the path, and the address is in the manifest that names it, whose
+digest is locked.
+
 Local path resolution walks reachable local dependencies transitively, starting from the root's `dependencies` and `dev-dependencies`; queued packages contribute only their own `dependencies`. Paths are normalized relative to the project root (`a/../b` is recorded as `b`), duplicate package names must resolve to the same path and version, and package records are sorted by canonical package name before serialization.
 The active parent chain is tracked separately from the queue, so a cycle is a
 resolution error while a shared diamond dependency remains valid.

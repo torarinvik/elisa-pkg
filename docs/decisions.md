@@ -842,3 +842,35 @@ the home folder, and the cure would be to change the access to a whole drive.
   in the home folder on a computer you share.
 
 Fixture: `scripts/windows_smoke.sh`.
+
+## D-034: a Git dependency is one commit, unpacked into the project
+
+Without a public registry, Git is how most people share a package. A dependency
+on a repository must not weaken what the lockfile promises: that everybody
+builds the same bytes.
+
+- **The manifest names the commit.** Cargo writes the branch or tag there and the
+  commit in the lockfile. Go writes the commit, as here. A reader then sees what
+  is used, nothing moves without an edit, and a dependency's own Git dependencies
+  are fixed too. The price is that `update` does not move it; `add --git` does.
+- **The lock keeps its format.** The sources are unpacked to
+  `.elisapkg/git/COMMIT` and are from there on a local package, with the same
+  digests, checks and sandbox. The SHA-256 digests in the lock also mean that
+  nothing rests on Git's older SHA-1.
+- **The host's `git` does the downloading.** It knows the user's keys, proxies and
+  credential helpers, as curl does in D-032.
+- **The repository decides nothing.** Hooks and filters could run programs, and
+  `.gitattributes` could give each system other line endings. The first are
+  switched off and the second is overruled, so every computer gets the same
+  bytes. Links and submodules are not followed. Only `https`, `ssh` and
+  `file` addresses are used; plain `http` and `git://` protect nothing. A `file`
+  address cannot name a server, because Windows would sign in to it.
+- **An unpacked commit is recorded.** People edit a dependency to try something
+  and forget it. Without the record, the next `resolve` would lock that edit
+  under the commit's name.
+- **No passwords in addresses.** `elisapkg.json` is committed, so an address with
+  one is refused.
+- **Not supported yet.** A package below the top folder of a repository, and
+  `install` straight from one.
+
+Fixture: `scripts/cli/git_dependency_regression.py`.

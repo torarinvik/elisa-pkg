@@ -9,6 +9,7 @@ options of one. This page groups the commands by what you want to do.
 | --- | --- | --- |
 | Add a registry package | `add json-lite` | Adds the newest stable release that is not yanked as `^VERSION`. Give `--version RANGE` to choose the range yourself. `add json-lite text-tools@^2.0.0` adds several at once, or none if one fails. |
 | Add a sibling library | `add --path ../my-lib` | Adds a local dependency under the name in its manifest; `add my-lib --path ../my-lib` also checks that name. The path starts where you run the command; `elisapkg.json` stores it relative to the project. Local dependency builds require exactly one library target per dependency. |
+| Add a package from a Git repository | `add --git https://example.com/me/util.git --tag v1.0.0` | Downloads the repository with your `git` and adds the package in it, at the exact commit the tag names now. Use `--branch` or `--rev COMMIT` instead, or none of them for the newest commit. Run it again to move to a newer commit. See [Git dependencies](manifest.md#git-dependencies). |
 | Use a library only in tests | `add --path ../my-probe --dev` | Adds it to `dev-dependencies`, locks it with the other dependencies, compiles it into `test` targets, and leaves it out of `bin` and `lib` builds. Those who use your package never need them. |
 | Remove a dependency | `remove my-lib` | Removes it from `dependencies` or `dev-dependencies` and resolves the lockfile again. |
 | Update the lockfile | `update`, or `update json-lite` for one package | Resolves every locked dependency again, or only the named one and what it needs, then lists each package it updated, added or removed. `update --dry-run` only shows what would change. |
@@ -17,7 +18,7 @@ options of one. This page groups the commands by what you want to do.
 | See a package's releases | `info json-lite` | Lists the versions in its signed index, newest first, and marks yanked releases and prereleases. It needs no project. |
 | Find newer releases | `outdated` | Lists locked registry packages whose signed index has a newer stable release that is not yanked. It changes nothing. `update NAME` moves to the newest release your version requirement allows; for a newer one, change the requirement in `elisapkg.json` first. |
 | Check a committed lockfile | `resolve --frozen` | Verifies the lockfile without rewriting it. |
-| Verify locked dependencies | `fetch --locked` | Checks local sources and verifies signed releases from the configured file-backed registry. Use `fetch --offline` to check cached registry releases. Builds use only fetched releases and never contact the registry. |
+| Verify locked dependencies | `fetch --locked` | Checks local sources, downloads missing Git dependencies, and verifies signed releases from the configured file-backed registry. Use `fetch --offline` to check cached registry releases. Builds use only fetched releases and never contact the registry. |
 | Describe the project to a tool | `metadata` | Prints the project's folder, package fields, targets and dependencies as one line of JSON. |
 | Build everything | `build`, or `build --all-targets` to include tests | Builds every `bin` and `lib` target in manifest order, stopping at the first failure. Name one target with `--bin`, `--lib` or `--test`. |
 | Check without building | `check`, or `check --all-targets` to include tests | Type-checks and verifies the same targets `build` would compile, in the build sandbox. It writes no artifact. |
@@ -38,7 +39,7 @@ options of one. This page groups the commands by what you want to do.
 | Run a signed registry | `registry snapshot`, `registry timestamp`, then `registry update` | Accepts signed releases into a registry in a folder, and renews its files before they expire. An update is checked as a whole before anything is stored. See [the guide](running-a-signed-registry.md). |
 | Diagnose the setup | `doctor` | Shows the elisapkg home and whether its installed programs are on `PATH`, which compiler builds select, and which build sandbox this host provides. |
 | Check the project's cache | `cache verify` | Checks the cached verification records. |
-| Remove unused files from the cache | `cache gc`, or `cache gc --dry-run` | Removes the downloaded and packaged archives in `.elisapkg/cache` that neither `elisapkg.lock` nor the current package uses. With `--dry-run`, only lists them. |
+| Remove unused files from the cache | `cache gc`, or `cache gc --dry-run` | Removes the downloaded and packaged archives in `.elisapkg/cache` that neither `elisapkg.lock` nor the current package uses, and the sources of Git commits that the lockfile does not name. With `--dry-run`, only lists them. |
 | Remove generated build outputs | `clean` | Removes known local build and package outputs and extracted registry releases, or says there is nothing to clean; the verified download cache is kept. |
 | Complete commands in the shell | `completions bash` | Prints a completion script for bash, zsh or fish; `elisapkg help completions` says where each shell loads it from. |
 | Check release inputs | `publish --dry-run` | Validates release inputs and deterministic archive contents without uploading. |
