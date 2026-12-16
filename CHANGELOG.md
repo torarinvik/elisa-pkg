@@ -55,6 +55,8 @@ change behaviour.
 
 ### Changed
 
+- A public key file with anything after the key, such as a second key, is refused
+  instead of read up to the first one.
 - `toolchain use`, `toolchain install`, `cache clean` and `add` with a web address
   or an unfinished version say what to do instead.
 - The README is a short introduction; installation, a tutorial, the command

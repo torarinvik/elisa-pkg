@@ -38,6 +38,7 @@ operations stay disabled.
 | Resolving, fetching and building projects that use a signed registry | Built (`TufProject`, `SignedFetch`, see [the guide](using-a-signed-registry.md)) |
 | Dependencies in another registry | Missing |
 | Downloads over HTTPS | Built and tested, but no command uses them (`TufLocation`, D-032) |
+| Thousands of damaged files in every test run | Built (`scripts/tuf/fuzzing/registry_files_regression.py`) |
 | Official conformance suite and independent security review | Missing |
 
 `scripts/tuf/roundtrip_regression.py` connects these pieces in one test: it

@@ -64,7 +64,7 @@ def create_root(creator: Creator) -> None:
     prepared, root = creator.new_file(), creator.work / "root.json"
     creator.run("create", 0, "prepared root 1, valid until", "registry", "create", prepared, *publics)
     creator.run("a private key", 2, "is not an Ed25519 public key in PEM form", "registry", "create", root, creator.keys["root"].private, *publics[1:])
-    for name, content in (("text", b"text"), ("a short key", publics[0].read_bytes().replace(b"=", b"")), ("another kind of key", publics[0].read_bytes().replace(b"MCowBQYDK2Vw", b"MCowBQYDK2Vu")), ("a changed character", publics[0].read_bytes().replace(b"MCow", b"MC!w"))):
+    for name, content in (("text", b"text"), ("a short key", publics[0].read_bytes().replace(b"=", b"")), ("another kind of key", publics[0].read_bytes().replace(b"MCowBQYDK2Vw", b"MCowBQYDK2Vu")), ("a changed character", publics[0].read_bytes().replace(b"MCow", b"MC!w")), ("two keys", publics[0].read_bytes() + publics[1].read_bytes())):
         bad = creator.new_file()
         bad.write_bytes(content)
         creator.run(name, 2, "is not an Ed25519 public key in PEM form", "registry", "create", root, bad, *publics[1:])
