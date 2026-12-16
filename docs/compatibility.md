@@ -51,8 +51,8 @@ an older Stage1 executable is not supported.
 | SHA-256 | in-language implementation | FIPS known-answer fixture | Digest is not publisher authentication |
 | JSON grammar | bounded iterative validator | manifest and regression fixtures | No decoded value tree or source locations |
 | deterministic graph solver | bounded in-memory backtracking module | solver fixture in `scripts/regression_test.py` | CLI still resolves local paths through its existing graph walker |
-| TLS, registry transport | disabled | fail-closed command tests | Requires reviewed transport adapter |
-| signed metadata | local-only `primary` test fixture; bounded Elisa prechecks for the selected TUF v1.0.36 spec-version, SHA-256-only hash maps, and key-ID rules | TUF policy probe covers version bounds, hash algorithm/digest shape, key-ID syntax and uniqueness, threshold preconditions, and selected resource limits; Ed25519 fixtures cover the existing local trust path | Full TUF parsing, canonical signatures, metadata workflow, audited provider, namespace delegation, key operations, and release security review are not implemented; network use stays disabled |
+| TLS, registry transport | built on the host's curl, but no command uses it | `scripts/tuf/downloads/download_regression.py` | Waits for the conformance suite and an independent review (D-013) |
+| signed metadata | The elisapkg profile of TUF v1.0.36 for a registry in a folder, and an older test registry with detached signatures | `scripts/tuf/*_regression.py` and `scripts/registry/*_regression.py` | See [the TUF profile](tuf-profile.md) for what is verified and what is missing |
 | archive extraction | bounded staged primitive | descriptor-relative no-follow ustar extraction with exclusive regular-file creation and directory fsync | Callers must provide a private empty staging directory |
 | local publish preflight | `publish --dry-run` validates and hashes deterministic archive bytes in memory | human/JSON output and repeated-archive regression fixtures | Authenticated upload and publisher signatures remain disabled |
 

@@ -56,6 +56,9 @@ change behaviour.
 
 - `toolchain use`, `toolchain install`, `cache clean` and `add` with a web address
   or an unfinished version say what to do instead.
+- The README is a short introduction; installation, a tutorial, the command
+  reference and troubleshooting have pages of their own.
+- `elisapkg.json` names the license in LICENSE, Zero-Clause BSD.
 - Messages link to the documentation on the web, and `publish` says how to add a
   release to a signed registry in a folder.
 - `run` starts programs in the foreground with your environment and terminal,
