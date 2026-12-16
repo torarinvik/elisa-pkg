@@ -20,12 +20,15 @@ WORK="$(mktemp -d "$ROOT/build/windows-smoke.XXXXXX")"
 trap 'rm -rf -- "$WORK"' EXIT
 cd "$WORK"
 
+# Run a check and report it. A failure does not stop the script, so that one run
+# shows everything that is wrong.
+failures=0
 check() {
   local description="$1"; shift
   if "$@" > "$WORK/out.txt" 2>&1; then
     echo "ok   $description"
   else
-    echo "FAIL $description"; cat "$WORK/out.txt"; exit 1
+    echo "FAIL $description"; cat "$WORK/out.txt"; failures=$((failures + 1))
   fi
 }
 
@@ -102,4 +105,5 @@ check "add another" "$BIN" new second
 check "list the members" grep -F second elisapkg-workspace.json
 check "build one member" "$BIN" build -p second
 check "build every member" "$BIN" build --workspace
+(( failures == 0 )) || { echo "windows smoke test: $failures checks failed" >&2; exit 1; }
 echo "windows smoke test passed"

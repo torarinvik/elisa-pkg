@@ -112,6 +112,8 @@ change behaviour.
 
 ### Fixed
 
+- On Windows, projects outside your home folder, such as in `C:\projects`, can be
+  built.
 - On Windows, installed programs are named `NAME.exe`, so Windows can run them,
   and `install --root` accepts paths such as `C:\tools`.
 - On Windows, `new`, `init`, `add --path` and `--manifest-path` accept paths with

@@ -64,6 +64,10 @@ otherwise. Group and other write bits stand for any write or delete right an
 allow entry grants to some other account. An entry that only lets others add
 new entries, as a drive root grants, reads as a sticky directory. Symbolic
 links and junctions both read as links, so no-follow walks refuse them.
+A directory that must be private (mode `0700` on other systems) is created with
+an access list of its own, which allows only the user, SYSTEM and the
+Administrators group. Otherwise it would copy its parent's, and a folder directly
+on a drive lets every account add files.
 
 Local installation checks the nearest existing prefix ancestor before creating
 directories. Existing path components must be real directories owned by root or
