@@ -59,6 +59,11 @@ def refusal(action, *arguments):
     raise AssertionError("nothing was refused")
 
 
+def check_displayed_paths():
+    assert bundle_layout.displayed(Path("/c/Users/me/.elisapkg")) == "C:\\Users\\me\\.elisapkg"
+    assert bundle_layout.displayed(Path("/home/me")) == "/home/me"
+
+
 def check_windows_bundle(installer, work):
     checkout = work / "checkout"
     program(checkout / "bin/elisac-stage1.exe", COMPILER)
@@ -110,6 +115,7 @@ def main():
                 mock.patch("platform.system", return_value="MINGW64_NT-10.0-26100"), \
                 contextlib.redirect_stdout(io.StringIO()):
             os.environ.pop("ELISAPKG_HOME", None)
+            check_displayed_paths()
             check_windows_bundle(installer, work)
             check_broken_compiler(installer, work)
     print("Windows toolchain bundle checks passed")

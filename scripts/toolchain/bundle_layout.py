@@ -86,6 +86,12 @@ def shell_path(path):
     return f"/{drive[1].lower()}/{drive[2]}".replace("\\", "/") if drive else path
 
 
+def displayed(path):
+    """`path` as the user's settings take it: `C:\\Users\\me` on Windows."""
+    drive = re.fullmatch(r"/([A-Za-z])/(.*)", str(path)) if on_windows() else None
+    return f"{drive[1].upper()}:/{drive[2]}".replace("/", "\\") if drive else str(path)
+
+
 def command_files(commands):
     """The files an installation adds to the directory `commands`."""
     names = ["elisapkg.exe"] if on_windows() else ["elisapkg", "elisac-stage1"]

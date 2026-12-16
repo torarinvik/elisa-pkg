@@ -19,7 +19,7 @@ from pathlib import Path
 
 from toolchain import provision, source_build, stage0_revision
 from toolchain.bundle_layout import (command_files, compiler_command, compiler_parts, default_home,
-                                     host_tag, manager_name, on_windows, prepare_commands,
+                                     displayed, host_tag, manager_name, on_windows, prepare_commands,
                                      required_files)
 from toolchain.verified_download import copy_verified
 
@@ -128,15 +128,15 @@ def install(source, expected, home):
                 launcher.unlink(missing_ok=True)
             shutil.rmtree(prefix)
             raise
-    print(f"Installed Elisa in {prefix}")
+    print(f"Installed Elisa in {displayed(prefix)}")
     searched = [Path(entry).expanduser() for entry in os.environ.get("PATH", "").split(os.pathsep) if entry]
     if commands not in searched:
         names = ", ".join(launcher.stem for launcher in launchers)
-        print(f"Add {commands} to PATH to use {names} and the programs "
+        print(f"Add {displayed(commands)} to PATH to use {names} and the programs "
               "`elisapkg install --local` installs.")
     # The launchers of the other systems name the home themselves.
     if on_windows() and home != default_home().absolute():
-        print(f"Set ELISAPKG_HOME to {home}: elisapkg looks for its home elsewhere.")
+        print(f"Set ELISAPKG_HOME to {displayed(home)}: elisapkg looks for its home elsewhere.")
 
 
 def pack(snapshot, manager, output):

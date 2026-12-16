@@ -142,10 +142,9 @@ export ELISAPKG="$(pwd)/build/elisapkg.exe"
 ```
 
 On Windows the build writes `build/elisapkg.exe`, and `toolchain link` needs
-only `bin/elisac-stage1.exe` and the runtime object. To run elisapkg from
-`cmd.exe` or PowerShell instead, put the toolchain's `bin` directory, such as
-`C:\msys64\clang64\bin`, on `PATH` first, since builds link with its
-clang.
+only `bin/elisac-stage1.exe` and the runtime object. elisapkg also runs from
+`cmd.exe` and PowerShell. It finds MSYS2's clang itself, so MSYS2 does not have
+to be on `PATH`.
 
 Two features need software outside MSYS2:
 
