@@ -8,7 +8,8 @@ from pathlib import Path
 import subprocess
 import tempfile
 
-PROGRAM = Path(__file__).resolve().parents[2] / "build/elisapkg"
+ROOT = Path(__file__).resolve().parents[2]
+PROGRAM = ROOT / "build/elisapkg"
 
 
 class User:
@@ -64,7 +65,8 @@ def check_refusals(user: User) -> None:
 
 
 def main() -> None:
-    with tempfile.TemporaryDirectory(prefix="elisapkg-root-") as temporary:
+    # A folder below the shared /tmp is refused, so use the build folder.
+    with tempfile.TemporaryDirectory(prefix="elisapkg-root-", dir=ROOT / "build") as temporary:
         user = User(Path(temporary).resolve())
         check_round_trip(user)
         check_refusals(user)
