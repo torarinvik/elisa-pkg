@@ -283,6 +283,35 @@ def check_colors(work, home):
     assert '\x1b' not in on_terminal({'TERM': 'dumb'})
 
 
+def check_progress(work):
+    """On a terminal, a build shows what it compiles until the compiler ends."""
+    project = work / 'app'
+    (project / 'src' / 'main.elisa').write_text('def main() -> i64:\n    0\n# progress\n')
+
+    def build_on_terminal(*arguments):
+        process_identifier, descriptor = pty.fork()
+        if process_identifier == 0:
+            os.chdir(project)
+            os.execve(str(BIN), [str(BIN), 'build', *arguments], {**os.environ, 'TERM': 'xterm'})
+        output = b''
+        while True:
+            try:
+                chunk = os.read(descriptor, 4096)
+            except OSError:
+                break
+            if not chunk:
+                break
+            output += chunk
+        os.waitpid(process_identifier, 0)
+        return output.decode()
+
+    shown = build_on_terminal()
+    assert 'compiling app (bin)...\r\x1b[Kbuilt .elisapkg/build/app in ' in shown, shown
+    assert 'compiling' not in build_on_terminal('--quiet')
+    piped = subprocess.run([str(BIN), 'build', '--release'], cwd=project, capture_output=True, text=True, timeout=300, check=False)
+    assert piped.returncode == 0 and 'compiling' not in piped.stderr, piped
+
+
 def main():
     with tempfile.TemporaryDirectory(prefix='cli-messages-', dir=ROOT / 'build') as directory:
         work = Path(directory).resolve()
@@ -293,6 +322,7 @@ def main():
         check_help(work, home)
         check_failures(work, home)
         check_colors(work, home)
+        check_progress(work)
     print('CLI messages regression passed')
     return 0
 

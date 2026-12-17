@@ -79,6 +79,9 @@ change behaviour.
 
 ### Changed
 
+- On a terminal, `build`, `run`, `check`, `test` and `install` show
+  `compiling NAME (KIND)...` while the compiler runs, and replace it with the
+  result. Pipes and logs get the same lines as before.
 - `check` skips a target that passed a check or a build with the same sources,
   dependencies, toolchain and profile, and says `checked NAME (KIND) (cached)`,
   as `build` does for an unchanged artifact. `clean` removes what it notes.
