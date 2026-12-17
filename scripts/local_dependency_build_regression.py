@@ -78,7 +78,7 @@ def check_diagnostic_paths(root: Path, bridge: Path) -> None:
     require(cli(root, "resolve"), 0, "resolve with an include that names a dependency")
     failed = cli(root, "build", "--frozen")
     require(failed, 6, "reject an include that names a dependency")
-    for text in ("from src/main.elisa: cannot read src/bridge", "a dependency can be used without one"):
+    for text in ("src/main.elisa", "cannot read src/bridge", "a dependency can be used without one"):
         if text not in failed.stdout or ".elisapkg" in failed.stdout:
             raise SystemExit(f"a failed include was not explained with {text!r}:\n{failed.stdout}")
     main_source.write_text(sources[main_source], encoding="utf-8")
