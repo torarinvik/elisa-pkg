@@ -35,7 +35,8 @@ first, and takes everything about the release from the archive:
 
     elisapkg registry release primary ../registry .elisapkg/package.tar to-sign.json
 
-Sign exactly the bytes of that file. With OpenSSL 3:
+Sign exactly the bytes of that file. With OpenSSL 3 (on macOS, not the
+system's LibreSSL; see [the operator guide](running-a-signed-registry.md#the-files)):
 
     openssl pkeyutl -sign -rawin -inkey key.pem -in to-sign.json -out signature
 
