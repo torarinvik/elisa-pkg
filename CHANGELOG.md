@@ -79,6 +79,8 @@ change behaviour.
 
 ### Changed
 
+- `add --path ../a ../b` suggests `add --path ../a --path ../b`, as each folder
+  needs its own `--path`, instead of calling `../b` an invalid package name.
 - `add --git` and `install --git` take the folder of a repository on this
   computer, such as `../util`, as `git clone` does, and record it as a `file://`
   address. A relative folder starts where `elisapkg` was started.

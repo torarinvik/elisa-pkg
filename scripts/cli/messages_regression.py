@@ -130,7 +130,8 @@ def check_help(work, home):
             (['install', '--path', '.', '--force'], 'replaces an installed version without it'),
             (['install', '--path', '.', '--debug'], '`--profile debug` makes a debug build'),
             (['add', 'json@'], '`json@^1.2.0`'),
-            (['add', '../app'], 'elisapkg add --path ../app')):
+            (['add', '../app'], 'elisapkg add --path ../app'),
+            (['add', '--path', '../a', '../b', '--dev'], 'elisapkg add --path ../a --path ../b --dev\n')):
         result = elisapkg(arguments, work / 'app', home)
         assert result.returncode == 2 and advice in result.stderr, (arguments, result)
     red = elisapkg(['--color', 'always', 'nothing'], work, home)
