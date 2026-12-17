@@ -4,7 +4,8 @@
 # unknown, such as one whose registry metadata is not cached yet, is shown
 # under the root and marked `indirect`; a dev-dependency of the root is
 # marked `dev`. A package already shown with its children is marked `(*)`
-# instead of being expanded again.
+# instead of being expanded again. `--depth N` draws only N levels below the
+# root.
 include "../../cache/registry.elisa"
 include "../../git/source.elisa"
 include "../../json.elisa"
@@ -17,6 +18,7 @@ include "../../project/lock_validation.elisa"
 include "../../project/manifest.elisa"
 include "../../text/bytes.elisa"
 include "../../tuf/members.elisa"
+include "../arguments.elisa"
 include "../output.elisa"
 include "../project_context.elisa"
 include "../status.elisa"
@@ -25,7 +27,7 @@ include "../messages/problems.elisa"
 module TreeCommand:
     public:
         # Run `tree` in the project at `start`.
-        def run(start: darray[u8]&, options: Model::CommandOptions) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+        def run(argument_count: i64, slots: cstr&&, start: darray[u8]&, options: Model::CommandOptions) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             can Global.Read:
                 return CliProblem::missing_manifest() if not ProjectContext::manifest_exists()
                 raw: mutable darray[u8] = []
@@ -40,7 +42,7 @@ module TreeCommand:
                 elif options.json:
                     CliStatus::success if write_json(locked_packages(lock), raw) else CliStatus::resolution_failed
                 else:
-                    CliStatus::success if write_tree(locked_packages(lock), raw) else CliStatus::resolution_failed
+                    CliStatus::success if write_tree(locked_packages(lock), raw, depth_limit(argument_count, slots)) else CliStatus::resolution_failed
 
         # The names on the shortest chain of declared dependencies from the
         # root package to the locked package `wanted`, root first. Empty when
@@ -80,6 +82,13 @@ module TreeCommand:
                 lines <- lines.push(change_line("removed ", old_records[index].name, [], old_records[index].version)) if index > 0.usize() and record_named(new_records, old_records[index].name) == new_records.count
 
     private:
+        # The levels `--depth N` asks for, or every level when it is not given.
+        def depth_limit(argument_count: i64, slots: cstr&&) -> i64 can[Unsafe.PointerCast]:
+            while index + 1 < argument_count |index: i64 = 2, levels: i64 = 1000000| -> levels:
+                break levels if Platform::c_string_equal(slots[index].cast[cstr], "--")
+                levels <- CliArguments::depth_value(slots[index + 1].cast[cstr]) if Platform::c_string_equal(slots[index].cast[cstr], "--depth") else levels
+                index <- index + 1
+
         # The index of the record called `name`, or `records.count`.
         def record_named(records: darray[LockedPackage]&, name: darray[u8]&) -> usize:
             for index in 0..<records.count |found: usize = records.count| -> found:
@@ -189,7 +198,7 @@ module TreeCommand:
                 ByteText::with_text([], "registry") if ByteText::equal_text(kind, "signed-registry") else kind
 
         # The root, then its children, each followed by its own.
-        def write_tree(records: darray[LockedPackage]&, manifest: darray[u8]&) -> bool can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+        def write_tree(records: darray[LockedPackage]&, manifest: darray[u8]&, levels: i64) -> bool can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             can Global.Read:
                 if records.count == 0.usize():
                     false
@@ -198,7 +207,7 @@ module TreeCommand:
                     CliOutput::write_ok(" ")
                     CliOutput::write_bytes(1, records[0].version)
                     CliOutput::write_ok("\n")
-                    _ = write_children(Graph{records: records, manifest: manifest, reached: reachable(records, manifest)}, 0.usize(), [], unexpanded(records.count))
+                    _ = write_children(Graph{records: records, manifest: manifest, reached: reachable(records, manifest)}, Level{package_index: 0.usize(), remaining: levels}, [], unexpanded(records.count))
                     true
 
         # The lock's packages with what is needed to find each one's children.
@@ -261,13 +270,20 @@ module TreeCommand:
             for index in 0..<count |expanded: mutable darray[bool] = []| -> expanded:
                 expanded <- expanded.push(index == 0.usize())
 
-        # Draw the children of `parent` below `prefix`. Returns which packages
-        # have now been expanded.
-        def write_children(graph: Graph&, parent: usize, prefix: darray[u8], expanded: mutable darray[bool]) -> darray[bool] can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+        # A package whose children are drawn, and how many more levels may be.
+        struct Level:
+            package_index: usize
+            remaining: i64
+
+        # Draw the children of `level.package_index` below `prefix`, if another level
+        # may be drawn. Returns which packages have now been expanded.
+        def write_children(graph: Graph&, level: Level, prefix: darray[u8], expanded: mutable darray[bool]) -> darray[bool] can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             can Global.Read:
+                return expanded if level.remaining <= 0
+                parent: usize = level.package_index
                 for child in 1..<graph.records.count |expanded, last: usize = last_child(graph, parent)| -> expanded:
                     continue if not is_child(graph, parent, child)
-                    expanded <- write_node(graph, child, Branch{prefix: prefix, last: child == last, indirect: parent == 0.usize() and not declares_child(graph.records, graph.manifest, 0.usize(), child), development: parent == 0.usize() and development_only(graph, child)}, expanded)
+                    expanded <- write_node(graph, Level{package_index: child, remaining: level.remaining - 1}, Branch{prefix: prefix, last: child == last, indirect: parent == 0.usize() and not declares_child(graph.records, graph.manifest, 0.usize(), child), development: parent == 0.usize() and development_only(graph, child)}, expanded)
 
         # Where a node is drawn: the text before its branch, whether it is its
         # parent's last child, whether it hangs under the root only because no
@@ -278,20 +294,21 @@ module TreeCommand:
             indirect: bool
             development: bool
 
-        def write_node(graph: Graph&, index: usize, branch: Branch, expanded: mutable darray[bool]) -> darray[bool] can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+        # Draw the package at `node.package_index`, then its own children.
+        def write_node(graph: Graph&, node: Level, branch: Branch, expanded: mutable darray[bool]) -> darray[bool] can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             can Global.Read:
-                repeated: bool = expanded[index] and last_child(graph, index) > 0.usize()
+                repeated: bool = expanded[node.package_index] and node.remaining > 0 and last_child(graph, node.package_index) > 0.usize()
                 CliOutput::write_bytes(1, branch.prefix)
                 CliOutput::write_ok("`-- " if branch.last else "|-- ")
-                CliOutput::write_bytes(1, graph.records[index].name)
+                CliOutput::write_bytes(1, graph.records[node.package_index].name)
                 CliOutput::write_ok(" ")
-                CliOutput::write_bytes(1, graph.records[index].version)
+                CliOutput::write_bytes(1, graph.records[node.package_index].version)
                 CliOutput::write_ok(" (")
-                CliOutput::write_bytes(1, graph.records[index].source)
+                CliOutput::write_bytes(1, graph.records[node.package_index].source)
                 CliOutput::write_ok(", indirect)" if branch.indirect else ", dev)" if branch.development else ")")
                 CliOutput::write_ok(" (*)\n" if repeated else "\n")
-                expanded[index] <- true
-                expanded if repeated else write_children(graph, index, ByteText::with_text(ByteText::with_bytes([], branch.prefix), "    " if branch.last else "|   "), expanded)
+                expanded[node.package_index] <- true if node.remaining > 0
+                expanded if repeated else write_children(graph, node, ByteText::with_text(ByteText::with_bytes([], branch.prefix), "    " if branch.last else "|   "), expanded)
 
         # Every locked package, the root first, as an object with its name,
         # version, source and the names of the packages it depends on.

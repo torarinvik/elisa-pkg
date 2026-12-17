@@ -490,6 +490,15 @@ with tempfile.TemporaryDirectory(prefix='cli-review-', dir=ROOT / 'build') as di
                            '|   `-- c 0.1.0 (path ../c)\n'
                            '`-- b 0.1.0 (path ../b)\n'
                            '    `-- a 0.1.0 (path ../a) (*)\n'), tree.stdout
+    # `--depth N` draws N levels below the root, as `cargo tree --depth` does.
+    for depth, expected in (('0', 'app 0.1.0\n'),
+                            ('1', 'app 0.1.0\n|-- a 0.1.0 (path ../a)\n`-- b 0.1.0 (path ../b)\n')):
+        shallow = subprocess.run([BIN, 'tree', '--depth', depth], cwd=graph / 'app', capture_output=True,
+                                 text=True, timeout=120, check=True)
+        assert shallow.stdout == expected, (depth, shallow.stdout)
+    refused = subprocess.run([BIN, 'tree', '--depth', 'all'], cwd=graph / 'app', capture_output=True,
+                             text=True, timeout=120, check=False)
+    assert refused.returncode == 2 and '`--depth` takes a whole number such as 1, not `all`' in refused.stderr, refused
     # `tree --json` gives scripts the same edges, and where each package is.
     packages = {package['name']: package for package in json.loads(subprocess.run(
         [BIN, 'tree', '--json'], cwd=graph / 'app', capture_output=True, text=True, timeout=120, check=True).stdout)['packages']}
