@@ -250,6 +250,7 @@ PY
     exit 1
   fi
   grep -F "$PREFIX/bin is not on your PATH" "$TEST_TMP/install.err" >/dev/null
+  grep -Fx "    export PATH=\"$PREFIX/bin:\$PATH\"" "$TEST_TMP/install.err" >/dev/null
   # install --list names the program, its version and its binary.
   ELISAPKG_INSTALL_PREFIX="$PREFIX" "$BIN" install --list | grep -E "^app [0-9]+\.[0-9]+\.[0-9]+  $PREFIX/bin/app\$" >/dev/null
   test -x "$PREFIX/bin/app"

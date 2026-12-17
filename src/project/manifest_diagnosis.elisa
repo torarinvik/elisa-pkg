@@ -10,6 +10,7 @@ include "../platform.elisa"
 include "../source/ignored_paths.elisa"
 include "../source/shared_folder.elisa"
 include "../text/bytes.elisa"
+include "../text/edit_distance.elisa"
 include "./files.elisa"
 
 module ManifestDiagnosis:
@@ -69,13 +70,41 @@ module ManifestDiagnosis:
 
         # The key at `offset` up to its closing quote, and where it is. Keys
         # have no escapes, which `Json::valid_document` refuses.
-        def unknown_key(raw: darray[u8]&, offset: usize) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+        def unknown_key(raw: darray[u8]&, offset: usize) -> darray[u8] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             requires offset < raw.count
-            key: darray[u8] =
-                finish: usize = while cursor < raw.count and raw[cursor] != 34 |cursor: usize = offset| -> cursor:
-                    cursor <- cursor + 1.usize()
-                ByteText::with_range([], raw, offset, finish)
-            located(quoted("elisapkg does not know the key `", key, "`"), raw, offset)
+            intended, place =
+                key: darray[u8] =
+                    finish: usize = while cursor < raw.count and raw[cursor] != 34 |cursor: usize = offset| -> cursor:
+                        cursor <- cursor + 1.usize()
+                    ByteText::with_range([], raw, offset, finish)
+                (intended_key(raw, offset, key), located(quoted("elisapkg does not know the key `", key, "`"), raw, offset))
+            place if intended.count == 0.usize() else ByteText::with_bytes(place, quoted("; did you mean `", intended, "`?"))
+
+        # The known key that `key` at `offset` most likely stands for: at most
+        # two edits away and allowed in that place. Empty when there is none.
+        def intended_key(raw: darray[u8]&, offset: usize, key: darray[u8]&) -> darray[u8] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            written: mutable darray[u8] = ByteText::with_bytes([], key)
+            written <- written.push(0)
+            known: darray[cstr] = ["schema-version", "package", "targets", "dependencies", "dev-dependencies", "include", "exclude", "ignore",
+                                   "name", "version", "description", "license", "elisa", "kind", "entry", "path", "registry", "git", "rev"]
+            for index in 0..<known.count |best: darray[u8] = [], best_distance: i64 = 3| -> best:
+                distance: i64 =
+                    written_text: cstr = (&written[0]).cast[cstr] can Unsafe.PointerCast
+                    EditDistance::between(written_text, known[index])
+                # Two edits turn a short word into almost any other.
+                if distance < best_distance and distance * 2 < key.count.i64() and allowed_at(raw, offset, key.count, known[index]):
+                    best <- ByteText::with_text([], known[index])
+                    best_distance <- distance
+
+        # Whether the manifest could have `name` as the key at `offset`,
+        # which is `length` bytes long now.
+        def allowed_at(raw: darray[u8]&, offset: usize, length: usize, name: cstr) -> bool can[Memory.Allocate, Abort.Panic]:
+            requires offset + length <= raw.count
+            corrected: darray[u8] = ByteText::with_range(ByteText::with_text(ByteText::with_range([], raw, 0.usize(), offset), name), raw, offset + length, raw.count)
+            if Manifest::unknown_key_offset(corrected) is next:
+                next > offset
+            else:
+                Json::unique_object_keys(corrected)
 
         def contains_null_byte(raw: darray[u8]&) -> bool:
             for index in 0..<raw.count |found: bool = false| -> found:
