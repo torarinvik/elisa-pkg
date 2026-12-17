@@ -36,6 +36,17 @@ def check_manifest_problems(work):
         result = subprocess.run([BIN, 'check'], cwd=broken, capture_output=True, text=True, timeout=120, check=False)
         assert result.returncode == 2, result
         assert 'error: elisapkg.json is not a valid manifest: ' + expected in result.stderr, (expected, result)
+    # A misspelled key names the one that fits in its place, if any does.
+    for part, key, meant in (('', 'dependecies', 'dependencies'), ('package', 'licence', 'license'),
+                             ('', 'nme', None), ('package', 'versions', None)):
+        manifest = json.loads(json.dumps(good_manifest))
+        if meant in manifest:
+            del manifest[meant]
+        (manifest[part] if part else manifest)[key] = {}
+        (broken / 'elisapkg.json').write_text(json.dumps(manifest))
+        result = subprocess.run([BIN, 'check'], cwd=broken, capture_output=True, text=True, timeout=120, check=False)
+        assert f'does not know the key `{key}`' in result.stderr, result
+        assert (f'; did you mean `{meant}`?\n' if meant else '\n\n') in result.stderr and ('did you mean' in result.stderr) == bool(meant), result
     (broken / 'elisapkg.json').write_text('{"schema-version": 1,')
     result = subprocess.run([BIN, 'check'], cwd=broken, capture_output=True, text=True, timeout=120, check=False)
     assert 'is not a valid manifest: it is not valid JSON' in result.stderr, result

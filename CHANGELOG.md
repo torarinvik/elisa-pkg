@@ -74,6 +74,11 @@ change behaviour.
 
 ### Changed
 
+- Messages give more precise help: a misspelled key in `elisapkg.json` names the key
+  it resembles, `add NAME@1` shows how to write that range, and `install` shows the
+  line that puts its programs on `PATH`.
+- `fetch` and `resolve` name the Git packages they download, and `update` and
+  `outdated` show how to move them to a newer commit.
 - `run --manifest-path PATH` starts the program in your directory instead of the
   project's, as `run` already did without it.
 - A public key file with anything after the key, such as a second key, is refused
