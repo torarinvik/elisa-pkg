@@ -529,9 +529,15 @@ with tempfile.TemporaryDirectory(prefix='cli-review-', dir=ROOT / 'build') as di
         implied = subprocess.run([BIN, 'check-manifest', '--color', 'never'], cwd=folder, capture_output=True, text=True, timeout=120, check=True)
         assert (implied.stdout, implied.stderr) == (checked.stdout, checked.stderr), (folder, implied)
         # `run` uses the one member with a program; workspace_members_regression.py covers it.
-        for arguments in (['build', '--bin', 'app'], ['tree', '--json'], ['add', 'x'], ['metadata']):
+        for arguments in (['build', '--bin', 'app'], ['tree', '--json'], ['add', 'x']):
             unspecified = subprocess.run([BIN, *arguments], cwd=folder, capture_output=True, text=True, timeout=120, check=False)
             assert unspecified.returncode == 2 and 'this is a workspace, not a package' in unspecified.stderr, (folder, unspecified)
+        # `metadata` describes every member, in the listed order.
+        described = json.loads(subprocess.run([BIN, 'metadata'], cwd=folder, capture_output=True, text=True, timeout=120, check=True).stdout)
+        listed_members = json.loads((workspace / 'elisapkg-workspace.json').read_text())['members']
+        assert [member['path'] for member in described['workspace']['members']] == listed_members, described
+        assert described['workspace']['root'] == os.path.realpath(workspace), described
+        assert all(member['root'] == os.path.realpath(workspace / member['path']) and member['package']['name'] for member in described['workspace']['members']), described
     run([BIN, 'resolve', '--workspace'], cwd=workspace, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     assert (workspace / 'app/elisapkg.lock').exists() and (workspace / 'util/elisapkg.lock').exists()
     for arguments in (['update', '--workspace'], ['update', '--dry-run', '--color', 'never', '--workspace']):

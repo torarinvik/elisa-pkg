@@ -1,10 +1,12 @@
 # `elisapkg metadata`: print the project's manifest as one line of JSON, for
 # editors and scripts. Like `cargo metadata` it always prints JSON, so
-# `--json` is accepted and changes nothing.
+# `--json` is accepted and changes nothing. In a workspace's own directory it
+# describes every member, each as `metadata` describes one package.
 include "../../json.elisa"
 include "../../platform.elisa"
 include "../../project/files.elisa"
 include "../../project/manifest.elisa"
+include "../../project/workspace/workspace_file.elisa"
 include "../../text/bytes.elisa"
 include "../messages/problems.elisa"
 include "../output.elisa"
@@ -17,6 +19,7 @@ module MetadataCommand:
         # in the current directory, and the directory itself as `root`.
         def run() -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             can Global.Read:
+                return workspace() if not ProjectContext::manifest_exists() and ProjectFiles::c_string_file_exists(ProjectWorkspace::file_name)
                 return CliProblem::missing_manifest() if not ProjectContext::manifest_exists()
                 raw: mutable darray[u8] = []
                 valid: bool =
@@ -30,16 +33,101 @@ module MetadataCommand:
                     CliOutput::write_error("error: the project directory cannot be read\n")
                     CliStatus::operation_failed
                 else:
-                    CliOutput::write_ok("{\"schema-version\":1,\"root\":")
-                    CliOutput::write_bytes(1, Json::quoted_string(ProjectFiles::system_form(root)))
-                    write_section(raw, "package", "{}")
-                    write_section(raw, "targets", "[]")
-                    write_section(raw, "dependencies", "{}")
-                    write_section(raw, "dev-dependencies", "{}")
+                    CliOutput::write_ok("{\"schema-version\":1,")
+                    write_package(raw, root)
                     CliOutput::write_ok("}\n")
                     CliStatus::success
 
     private:
+        # Describe every member of the workspace in the current directory, in
+        # the listed order. Every manifest is read before anything is written,
+        # so a broken member gives an error instead of half a document.
+        def workspace() -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global.Read:
+                root: mutable darray[u8] = []
+                members: mutable darray[u8] = []
+                if not ProjectFiles::canonical_existing_c_string_path(".", &root) or not ProjectWorkspace::read_members(&members):
+                    CliOutput::write_error("error: elisapkg-workspace.json cannot be read; `elisapkg check-manifest --workspace` says why\n")
+                    CliStatus::usage
+                else:
+                    paths: darray[darray[u8]] = member_paths(members)
+                    documents: Documents = read_members(root, paths)
+                    if documents.manifests.count < paths.count:
+                        CliOutput::write_error("error: workspace member `")
+                        CliOutput::write_bytes(2, paths[documents.manifests.count])
+                        CliOutput::write_error("` has no valid elisapkg.json; run `elisapkg check-manifest` in it to see why\n")
+                        CliStatus::usage
+                    else:
+                        write_workspace(root, paths, documents)
+                        CliStatus::success
+
+        # The manifest and the full directory of each member read so far.
+        struct Documents:
+            manifests: mutable darray[darray[u8]]
+            roots: mutable darray[darray[u8]]
+
+        # One member's valid manifest and full directory, when `valid`.
+        struct Member:
+            valid: bool
+            manifest: darray[u8]
+            root: darray[u8]
+
+        # The members listed in `members`, which holds each one followed by a NUL.
+        def member_paths(members: darray[u8]&) -> darray[darray[u8]] can[Memory.Allocate, Abort.Panic]:
+            for index in 0..<members.count |paths: mutable darray[darray[u8]] = [], start: usize = 0.usize()| -> paths:
+                if members[index] == 0:
+                    paths.push(ByteText::with_range([], members, start, index))
+                    start <- index + 1.usize()
+
+        # Read each member's valid manifest and directory, from the workspace
+        # directory `root`, stopping at the first that fails. The current
+        # directory is `root` again afterwards.
+        def read_members(root: darray[u8]&, paths: darray[darray[u8]]&) -> Documents can[Global.Read, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global.Read:
+                for path in paths |documents: mutable Documents = Documents{manifests: [], roots: []}| -> documents:
+                    member: Member = read_member(root, path)
+                    break documents if not member.valid
+                    documents.manifests.push(member.manifest)
+                    documents.roots.push(member.root)
+
+        # Enter the member at `path` under `root`, read it, and return to `root`.
+        def read_member(root: darray[u8]&, path: darray[u8]&) -> Member can[Global.Read, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            raw: mutable darray[u8] = []
+            member_root: mutable darray[u8] = []
+            valid: bool = ProjectContext::change_to_member(ProjectFiles::path_join_bytes(root, path)) and readable(&raw) and ProjectFiles::canonical_existing_path(ByteText::with_text([], "."), &member_root)
+            returned: bool = ProjectContext::change_to_member(root)
+            Member{valid: valid and returned, manifest: raw, root: member_root}
+
+        # Read the manifest in the current directory into `raw`, when it is valid.
+        def readable(raw: mutable darray[u8]&) -> bool can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            name: mutable darray[u8] = []
+            version: mutable darray[u8] = []
+            ProjectFiles::read_project_document("elisapkg.json", raw) and ProjectManifest::validate(raw, &name, &version)
+
+        def write_workspace(root: darray[u8]&, paths: darray[darray[u8]]&, documents: Documents&) -> void can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global.Read:
+                CliOutput::write_ok("{\"schema-version\":1,\"workspace\":{\"root\":")
+                CliOutput::write_bytes(1, Json::quoted_string(ProjectFiles::system_form(root)))
+                CliOutput::write_ok(",\"members\":[")
+                for index in 0..<paths.count:
+                    CliOutput::write_ok("," if index > 0.usize() else "")
+                    CliOutput::write_ok("{\"path\":")
+                    CliOutput::write_bytes(1, Json::quoted_string(paths[index]))
+                    CliOutput::write_ok(",")
+                    write_package(documents.manifests[index], documents.roots[index])
+                    CliOutput::write_ok("}")
+                CliOutput::write_ok("]}}\n")
+
+        # Write the `root` field and the package sections of the valid manifest `raw`.
+        def write_package(raw: darray[u8]&, root: darray[u8]&) -> void can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global.Read:
+                CliOutput::write_ok("\"root\":")
+                CliOutput::write_bytes(1, Json::quoted_string(ProjectFiles::system_form(root)))
+                write_section(raw, "package", "{}")
+                write_section(raw, "targets", "[]")
+                write_section(raw, "dependencies", "{}")
+                write_section(raw, "dev-dependencies", "{}")
+
         # Write `,"KEY":` and the value of `key`, or `otherwise` when the
         # manifest leaves that section out. The manifest is valid, so its
         # sections are complete JSON values.

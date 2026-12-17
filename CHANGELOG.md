@@ -8,6 +8,10 @@ change behaviour.
 
 ### Added
 
+- `metadata` in a workspace's own directory describes every member in one JSON
+  document, as `cargo metadata` does, instead of asking for `-p NAME`. Each
+  member has its `path` in the workspace and the fields `metadata` gives for
+  one package.
 - `search` and `info` show what a package is for: the `description` of its
   newest stable release, as `cargo search` does. `registry release` signs the
   description with each release, in schema version 2 of the release metadata,
