@@ -35,6 +35,12 @@ def run(project: Path, *arguments: str, compiler: Path | None = None) -> subproc
     return subprocess.run([str(BIN), *arguments], cwd=project, env=environment, capture_output=True, text=True, timeout=120, check=False)
 
 
+def changed(project: Path, attempt: int) -> Path:
+    """The project with new sources, so that `check` starts the compiler."""
+    (project / "src/main.elisa").write_text(f"def main() -> i64:\n    return 0\n# attempt {attempt}\n", encoding="utf-8")
+    return project
+
+
 def newest_process() -> int:
     process = subprocess.Popen(["/usr/bin/true"])
     process.wait()
@@ -68,10 +74,10 @@ def remove(made: dict[Path, int]) -> int:
 
 
 def check_files(project: Path) -> None:
-    for _ in range(30):
+    for attempt in range(30):
         made = leave(lambda path: path.touch(mode=0o600, exist_ok=False))
         try:
-            result = run(project, "check")
+            result = run(changed(project, attempt), "check")
         finally:
             replaced = remove(made)
         assert result.returncode == 0, f"a leftover file failed the build: exit {result.returncode}: {result.stderr}"
@@ -82,10 +88,10 @@ def check_files(project: Path) -> None:
 
 def check_unremovable(project: Path) -> None:
     """What cannot be replaced is named, since nothing else explains it."""
-    for _ in range(30):
+    for attempt in range(30):
         made = leave(lambda path: path.mkdir())
         try:
-            result = run(project, "check")
+            result = run(changed(project, 100 + attempt), "check")
         finally:
             remove(made)
         if result.returncode != 0:
@@ -102,7 +108,7 @@ def check_silent_compiler(project: Path, compiler: Path) -> None:
     ):
         compiler.write_text(f"#!/bin/sh\n{ending}\n", encoding="utf-8")
         compiler.chmod(0o755)
-        result = run(project, "check", compiler=compiler)
+        result = run(changed(project, 200 + len(ending)), "check", compiler=compiler)
         assert result.returncode == 6 and expected in result.stderr, f"{ending}: exit {result.returncode}: {result.stderr}"
 
 

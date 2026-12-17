@@ -79,6 +79,9 @@ change behaviour.
 
 ### Changed
 
+- `check` skips a target that passed a check or a build with the same sources,
+  dependencies, toolchain and profile, and says `checked NAME (KIND) (cached)`,
+  as `build` does for an unchanged artifact. `clean` removes what it notes.
 - `package --list` and `publish --dry-run` end with a note on what they did not do
   and what does it, in place of "signing is required before publish".
 - `add --path ../a ../b` suggests `add --path ../a --path ../b`, as each folder
