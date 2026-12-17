@@ -546,7 +546,7 @@ with tempfile.TemporaryDirectory(prefix='cli-review-', dir=ROOT / 'build') as di
                              ('["/absolute"]', 'member `/absolute` is not a relative path'),
                              ('"app"', 'it has no `members` list'),
                              ('["app", 3]', 'something other than a plain path at line 1'),
-                             ('["app",]', 'it is not valid JSON, starting at line 1')):
+                             ('["app",]', 'it is not valid JSON: the comma at line 1')):
         workspace_file.write_text('{"schema-version": 1, "members": ' + members + '}\n')
         refused = subprocess.run([BIN, 'check-manifest', '--workspace'], cwd=workspace,
                                  capture_output=True, text=True, timeout=120, check=False)

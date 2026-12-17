@@ -7,6 +7,7 @@ elisapkg uses, and whether installed programs are on your `PATH`.
 
 - **No Elisa compiler is set up:** Run `doctor` to see which compiler builds select. Link a checkout with `elisapkg toolchain link NAME PATH`, or set `ELISAPKG_COMPILER` to the absolute path of the trusted compiler wrapper.
 - **Missing compiler, wrapper, or runtime:** A compiler checkout needs three files: `bin/elisac-stage1` (`bin/elisac-stage1.exe` on Windows), `scripts/elisac_stage1.sh`, and `build/runtime/elisacore_runtime.o`. If one is missing, build the compiler in that checkout first, as its own instructions describe.
+- **"elisapkg.json is not a valid manifest: it is not valid JSON":** The message gives the line and column of the first mistake. JSON differs from Cargo's TOML in ways that are easy to miss: every key and string needs double quotes, and a comma may not come before `}` or `]`.
 - **Manifest or target not found:** Run the command inside the project; elisapkg looks for `elisapkg.json` in the current directory and its parents, but not past a directory other users can write to. Otherwise check the target's `name` and `kind` in `elisapkg.json`. Use [the manifest reference](manifest.md) when defining a new target.
 
 ## The lockfile
