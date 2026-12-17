@@ -1,6 +1,6 @@
 # Sourced by scripts/test.sh with its smoke fixtures in scope.
 
-  "$BIN" package --list >/dev/null
+  "$BIN" package --list 2>&1 >/dev/null | grep -F 'note: nothing was written; `elisapkg package` writes the archive' >/dev/null
   cp elisapkg.json elisapkg.exclude.good
   python3 - <<'PY'
 import json
@@ -444,6 +444,7 @@ PY
     test "$?" -eq 5
   fi
   "$BIN" publish --dry-run | grep -F 'publish dry-run: manifest, lockfile, source tree, and package file selection are valid' >/dev/null
+  "$BIN" publish --dry-run 2>&1 >/dev/null | grep -F '`elisapkg registry release` adds the release to a signed registry in a folder' >/dev/null
   cp .elisapkg/package.tar .elisapkg/package.tar.before-publish-dry-run
   publish_json_output="$TEST_TMP/publish-json-$$.out"
   publish_json_reordered_output="$TEST_TMP/publish-json-reordered-$$.out"
