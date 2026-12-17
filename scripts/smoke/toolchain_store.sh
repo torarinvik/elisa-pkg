@@ -33,6 +33,12 @@ expect_toolchain_status() {
   unset ELISAPKG_COMPILER ELISAPKG_HOME
   expect_toolchain_status 0 list
   grep -F 'no toolchains' "$TEST_TMP/toolchain.out" >/dev/null
+  if grep -F 'ELISAPKG_COMPILER' "$TEST_TMP/toolchain.out" >/dev/null; then
+    echo "toolchain list named ELISAPKG_COMPILER, which is not set" >&2
+    exit 1
+  fi
+  # With ELISAPKG_COMPILER set, list says that it, not a toolchain, is used.
+  HOME="$TOOLCHAIN_HOME" ELISAPKG_COMPILER=/opt/some-elisac "$BIN" toolchain list 2>&1 >/dev/null | grep -F 'builds use the compiler that ELISAPKG_COMPILER names instead' >/dev/null
   expect_toolchain_status 0 default
   grep -Fx 'no default toolchain' "$TEST_TMP/toolchain.out" >/dev/null
   expect_toolchain_status 2

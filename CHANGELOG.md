@@ -81,6 +81,8 @@ change behaviour.
 
 ### Changed
 
+- `toolchain list` notes when `ELISAPKG_COMPILER` chooses the compiler instead of
+  the toolchains it lists.
 - `fetch` writes a missing elisapkg.lock, and brings one that locks only local
   and Git packages up to date first, as `build` and `cargo fetch` do, instead of
   asking for `elisapkg resolve`. A lock of registry releases is still only
