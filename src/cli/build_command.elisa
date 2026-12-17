@@ -107,9 +107,8 @@ module BuildCommand:
                     # The lock digest includes every resolved local dependency identity and
                     # source digest. Recompile whenever that graph changes instead of reusing a
                     # root-only artifact.
-                    if not check_only:
-                        if reuse_cached_artifact(target, destination, toolchain, workspace, receipt, out_artifact_digest) is cached_status:
-                            return cached_status
+                    if (reuse_checked(target, destination, toolchain, workspace, receipt) if check_only else reuse_cached_artifact(target, destination, toolchain, workspace, receipt, out_artifact_digest)) is cached_status:
+                        return cached_status
                     if CliStatus::failure(prepare_workspace(inputs, destination, &workspace)) is failed:
                         return failed
                     # Ctrl-C takes effect after the compiler has stopped and the
@@ -117,7 +116,7 @@ module BuildCommand:
                     # outlive elisapkg and keep writing to the project.
                     held_signals: darray[u8] = Platform::hold_interruption()
                     compiled: i64 = BuildExecution::compile(options, target, toolchain, access, start, &workspace)
-                    return Platform::release_interruption(held_signals, compiled if compiled != CliStatus::success else BuildExecution::finish_check(target, destination, workspace) if check_only else BuildExecution::verify_and_publish(start, target, inputs, destination, toolchain, &workspace, &receipt, out_artifact_digest))
+                    return Platform::release_interruption(held_signals, compiled if compiled != CliStatus::success else BuildExecution::finish_check(target, destination, workspace, receipt) if check_only else BuildExecution::verify_and_publish(start, target, inputs, destination, toolchain, &workspace, &receipt, out_artifact_digest))
 
         # Verify and order the locked dependencies the target compiles, within
         # the source bytes the project leaves. Registry releases come from the
@@ -225,6 +224,27 @@ module BuildCommand:
                     return CliStatus::build_failed
                 BuildExecution::report_built(destination, true, cached_digest, out_artifact_digest)
                 CliStatus::success
+
+        # Skip a check of exactly what passed a check or a build before: the
+        # receipt names every input, the toolchain and the profile. Returns
+        # null when the compiler must check it.
+        def reuse_checked(target: BuildTarget::Selection&, destination: BuildExecution::Destination&, toolchain: BuildToolchainSetup::Setup&, workspace: BuildWorkspace::Workspace&, receipt: darray[u8]&) -> i64? can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global.Read:
+                return null if not BuildToolchainSetup::all_available(&toolchain.identities)
+                passed: bool =
+                    checked: bool =
+                        recorded: mutable darray[u8] = []
+                        Platform::read_bounded_file(BuildExecution::check_receipt_path(destination), receipt.count + 1.usize(), &recorded) and ByteText::equal(recorded, receipt)
+                    built_digest: mutable darray[u8] = []
+                    checked or BuildCache::verified_digest(destination.artifact, destination.receipt_path, receipt, BuildTarget::artifact_access_mode(target), &built_digest)
+                if not passed:
+                    null
+                elif not BuildSnapshots::remove_all(BuildWorkspace::snapshot_container_name(workspace), workspace.snapshot_roots):
+                    CliOutput::write_error("error: unable to remove the verified build source snapshots\n")
+                    CliStatus::build_failed
+                else:
+                    BuildExecution::report_checked(target, destination, true)
+                    CliStatus::success
 
         def prepare_workspace(inputs: BuildExecution::Inputs&, destination: BuildExecution::Destination&, workspace: mutable BuildWorkspace::Workspace&) -> i64 can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             can Global.Read:

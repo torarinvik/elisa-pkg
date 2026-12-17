@@ -164,6 +164,12 @@ PY
       exit 1
       ;;
   esac
+  # The same check again needs no compiler.
+  checked="$("$BIN" check 2>&1 >/dev/null | grep "^checked ")"
+  if [[ "$checked" != "checked app (bin) (cached)" ]]; then
+    echo "an unchanged check ran again: $checked" >&2
+    exit 1
+  fi
   for leftover in .elisapkg/build/app .elisapkg/build/.sandbox-* .elisapkg/build/.source-snapshots-*; do
     if [[ -e "$leftover" ]]; then
       echo "check left $leftover behind" >&2
