@@ -87,17 +87,23 @@ class Publisher:
         prepared = self.prepare(f"{action} {package}", action, *arguments)
         self.accept(package, self.sign(f"sign the {action}", "send it", package, prepared, self.signature(prepared)))
 
-    def statuses(self, package: str) -> dict[str, str]:
+    def details(self, package: str) -> dict[str, dict[str, object]]:
+        """What the signed list says of each release, by version."""
         targets = json.loads(self.registry.published[package])["signed"]["targets"].values()
-        return {details["version"]: details["status"] for details in (target["custom"]["elisapkg"] for target in targets)}
+        return {details["version"]: details for details in (target["custom"]["elisapkg"] for target in targets)}
 
-    def package(self, name: str, version: str = "0.1.0") -> Path:
+    def statuses(self, package: str) -> dict[str, str]:
+        return {version: str(details["status"]) for version, details in self.details(package).items()}
+
+    def package(self, name: str, version: str = "0.1.0", description: str | None = None) -> Path:
         """Make a library and its archive with elisapkg."""
         folder = self.work / name
         if not folder.exists():
             self.run(f"new {name}", 0, "", "new", "--lib", name)
         manifest = json.loads((folder / "elisapkg.json").read_text())
         manifest["package"]["version"] = version
+        if description is not None:
+            manifest["package"]["description"] = description
         (folder / "elisapkg.json").write_text(json.dumps(manifest))
         self.run(f"lock {name}", 0, "", "resolve", folder=folder)
         self.run(f"package {name}", 0, "packaged", "package", folder=folder)
@@ -110,7 +116,7 @@ class Publisher:
 
 
 def check_releases(publisher: Publisher) -> None:
-    first, second = publisher.package("alpha"), publisher.package("alpha", "0.2.0")
+    first, second = publisher.package("alpha"), publisher.package("alpha", "0.2.0", ' Two\nlines\twith "quotes" \u0085and   spaces ')
     publisher.change("alpha", "release", first)
     publisher.run("a first release", 0, "checked 1 release of 1 package", "registry", "check", "main", "registry", "alpha")
     publisher.change("alpha", "release", second)
@@ -119,6 +125,11 @@ def check_releases(publisher: Publisher) -> None:
     for action, status in (("yank", "yanked"), ("unyank", "published"), ("revoke", "revoked")):
         publisher.change("alpha", action, "alpha", "0.1.0")
         assert publisher.statuses("alpha") == {"0.1.0": status, "0.2.0": "published"}, publisher.statuses("alpha")
+    # A release says what its package is for, on one line of printable text.
+    described = {version: (details["schema-version"], details["description"]) for version, details in publisher.details("alpha").items()}
+    assert described == {"0.1.0": (2, ""), "0.2.0": (2, 'Two lines with "quotes" and spaces')}, described
+    publisher.change("alpha", "release", publisher.package("alpha", "0.3.0", "\u00e9" * 300))
+    assert publisher.details("alpha")["0.3.0"]["description"] == "\u00e9" * 256, "a long description is cut after a whole character"
     publisher.refused("a revoked release", 2, "is revoked, and stays so", "unyank", "alpha", "0.1.0")
     publisher.refused("a version that does not exist", 3, "`alpha` has no release 9.0.0", "yank", "alpha", "9.0.0")
     publisher.refused("a package of no registry", 3, "no package named `gamma`", "release", publisher.package("gamma"))

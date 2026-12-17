@@ -24,6 +24,8 @@ module PackageLookup:
             name: darray[u8]
             # The newest stable release that is not yanked, or empty.
             newest: darray[u8]
+            # What that release says the package is for, or empty.
+            description: darray[u8]
             # Whether its signed release list is good. Otherwise `newest` says
             # nothing.
             verified: bool
@@ -32,8 +34,16 @@ module PackageLookup:
         # yet gives an empty list.
         def read(package: darray[u8]&, listed: mutable NewestRelease::SignedVersions&) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             can Global.Read:
+                description: mutable darray[u8] = []
+                read_described(package, listed, &description)
+
+        # The same, and the description of the newest stable release that is
+        # not yanked. An older registry has no descriptions.
+        def read_described(package: darray[u8]&, listed: mutable NewestRelease::SignedVersions&, description: mutable darray[u8]&) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global.Read:
+                description.resize(0)
                 if uses_signed_registry():
-                    read_signed(package, listed)
+                    read_signed(package, listed, description)
                 else:
                     status: Registry::ResultCode = NewestRelease::read(package, listed)
                     CliStatus::success if status == Registry::ResultCode.Ok else CliProblem::registry_index_failure(package, status)
@@ -63,6 +73,11 @@ module PackageLookup:
                         return failed
                     newest.push(latest)
 
+        # A description as a JSON value: a string, or `null` when there is none.
+        def description_json(description: darray[u8]&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            return ByteText::with_text([], "null") if description.count == 0.usize()
+            ByteText::with_text(ByteText::with_json_string_body(ByteText::with_text([], "\""), description), "\"")
+
         def uses_signed_registry() -> bool can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             TufProject::is_required([])
 
@@ -77,7 +92,7 @@ module PackageLookup:
                     for index in 0..<listings.count |matches: mutable darray[Found] = []| -> matches:
                         latest: mutable darray[u8] = []
                         _ = NewestRelease::newest_offered(versions(listings[index]), &latest)
-                        matches <- matches.push(Found{name: listings[index].name.clone(), newest: latest, verified: is_usable(listings[index])})
+                        matches <- matches.push(Found{name: listings[index].name.clone(), newest: latest, description: described(listings[index], latest), verified: is_usable(listings[index])})
                 CliStatus::success
 
     private:
@@ -95,7 +110,7 @@ module PackageLookup:
         def is_usable(listing: TufClient::Listing&) -> bool:
             listing.outcome.code == TufClient::Code.Ok or listing.outcome.refusal == Tuf::ValidationCode.UnpublishedPackage
 
-        def read_signed(package: darray[u8]&, listed: mutable NewestRelease::SignedVersions&) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+        def read_signed(package: darray[u8]&, listed: mutable NewestRelease::SignedVersions&, description: mutable darray[u8]&) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             can Global.Read:
                 listings: mutable darray[TufClient::Listing] = []
                 _ = |listings|
@@ -104,12 +119,22 @@ module PackageLookup:
                         return failed
                     names.count
                 listed <- versions(listings[0])
+                _ =
+                    latest: mutable darray[u8] = []
+                    _ = NewestRelease::newest_offered(listed, &latest)
+                    ByteText::replace(description, described(listings[0], latest))
                 CliStatus::success if is_usable(listings[0]) else RegistryRefusal::registry_problem(TufProject::registry_name(), listings[0].outcome)
 
         def newest_listed(listing: TufClient::Listing&, latest: mutable darray[u8]&) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             can Global.Read:
                 _ = NewestRelease::newest_offered(versions(listing), latest)
                 CliStatus::success if is_usable(listing) else RegistryRefusal::registry_problem(TufProject::registry_name(), listing.outcome)
+
+        # The description of `version` in a release list that verified, or
+        # nothing.
+        def described(listing: TufClient::Listing&, version: darray[u8]&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            return [] if version.count == 0.usize() or listing.metadata.count == 0.usize() or listing.outcome.code != TufClient::Code.Ok
+            TufCatalog::description(listing.metadata, version)
 
         # The versions in a release list, oldest first.
         def versions(listing: TufClient::Listing&) -> NewestRelease::SignedVersions can[Memory.Allocate, Abort.Panic]:

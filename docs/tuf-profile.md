@@ -170,7 +170,13 @@ change if they prove too small for a real registry.
   puts the digest before the name of every target of such a repository.
 - Each target has an authenticated `custom.elisapkg` object. Version 1 contains
   exactly `schema-version`, `registry`, `package`, `version`, `dependencies`,
-  `elisa`, `archive-format`, and `status`. `schema-version` is integer `1`;
+  `elisa`, `archive-format`, and `status`. Version 2 contains exactly these and
+  `description`, and is what `registry release` writes. `schema-version` is
+  integer `1` or `2`. `description` is a string of at most 512 bytes of UTF-8
+  with no control characters (U+0000 to U+001F, U+007F, U+0080 to U+009F), and
+  may be empty. `registry release` takes it from the archive's manifest, turns
+  each control character into a space, joins runs of spaces, trims both ends,
+  and cuts it after the last whole character that fits;
   `registry` is a stable configured identity token (1–128 lowercase ASCII
   letters, digits, `.`, `_`, `:`, or `-`, starting with a letter or digit);
   `package` and `version` match the package role and target path;
