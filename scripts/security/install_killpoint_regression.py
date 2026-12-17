@@ -278,8 +278,10 @@ def main() -> int:
         )
         # A known fixture binary lets these tests exercise install publication
         # even on hosts where the external toolchain cannot link package code.
-        prebuilt = package / ".elisapkg" / "build" / "app"
+        # `install` uses the release build.
+        prebuilt = package / ".elisapkg" / "build" / "release" / "app"
         (package / ".elisapkg").mkdir(mode=0o700)
+        prebuilt.parent.parent.mkdir(mode=0o700)
         prebuilt.parent.mkdir(mode=0o700)
         prebuilt.write_bytes(b"#!/bin/sh\nexit 0\n")
 

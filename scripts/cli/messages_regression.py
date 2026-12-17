@@ -125,6 +125,7 @@ def check_help(work, home):
             (['add', 'git@1.x'], '`1.x` is not a stable version range'),
             (['add', 'some@1'], 'did you mean `^1.0.0`?'), (['add', 'some@~1.2'], 'did you mean `~1.2.0`?'),
             (['install', '--path', '.', '--force'], 'replaces an installed version without it'),
+            (['install', '--path', '.', '--debug'], '`--profile debug` makes a debug build'),
             (['add', 'json@'], '`json@^1.2.0`'),
             (['add', '../app'], 'elisapkg add --path ../app')):
         result = elisapkg(arguments, work / 'app', home)

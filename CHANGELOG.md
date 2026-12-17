@@ -75,6 +75,8 @@ change behaviour.
 
 ### Changed
 
+- `install` makes a release build, as `cargo install` does. `--profile debug` installs a
+  debug build.
 - Messages give more precise help: a misspelled key in `elisapkg.json` names the key
   it resembles, `add NAME@1` shows how to write that range, and `install` shows the
   line that puts its programs on `PATH`.
