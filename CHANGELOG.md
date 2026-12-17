@@ -75,6 +75,8 @@ change behaviour.
 
 ### Changed
 
+- When a build fails because a test does not include its own library, or because code
+  outside the tests uses a dev-dependency, a note says so and what to do.
 - `install` makes a release build, as `cargo install` does. `--profile debug` installs a
   debug build.
 - Messages give more precise help: a misspelled key in `elisapkg.json` names the key
