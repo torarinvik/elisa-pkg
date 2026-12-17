@@ -148,6 +148,7 @@ elisapkg package
 The first command lists the files that a release would hold, and the second writes
 them to `.elisapkg/package.tar`. Nothing is uploaded. Add a `description` and a
 `license` under `package` in `elisapkg.json` first; `package` warns when they are missing.
+A registry signs the description with the release, and `search` and `info` show it.
 
 ## Work on several packages at once
 

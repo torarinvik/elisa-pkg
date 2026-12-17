@@ -80,16 +80,19 @@ def check_other_projects(client: Fetching) -> None:
 
 def check_questions(client: Fetching) -> None:
     """The commands that only answer questions read the signed registry too."""
-    client.publish({"alpha": {"1.0.0": needs("beta", "^1.0.0", "primary"), "1.10.0": {}, "1.1.0": {"status": "yanked"}}, "beta": {"1.0.0": {}}, "empty": {}})
+    described = {"schema-version": 2, "description": 'Answers "nine", in one call'}
+    client.publish({"alpha": {"1.0.0": needs("beta", "^1.0.0", "primary"), "1.10.0": described, "1.1.0": {"status": "yanked"}}, "beta": {"1.0.0": {}}, "empty": {}})
     client.away("tree", 0, "`-- alpha 1.0.0 (registry)\n    `-- beta 1.0.0 (registry)\n", "tree")
     client.away("tree as JSON", 0, '{"name":"alpha","version":"1.0.0","source":{"type":"registry"},"dependencies":["beta"]}', "tree", "--json")
     client.away("why", 0, "demo -> alpha -> beta\n", "why", "beta")
     client.run("outdated", 0, "alpha 1.0.0 -> 1.10.0\n", "outdated")
-    client.run("info", 0, "latest: 1.10.0\nversions:\n  1.10.0\n  1.1.0 (yanked)\n  1.0.0\n", "info", "alpha")
+    client.run("info", 0, 'alpha\ndescription: Answers "nine", in one call\nlatest: 1.10.0\nversions:\n  1.10.0\n  1.1.0 (yanked)\n  1.0.0\n', "info", "alpha")
+    client.run("info as JSON", 0, '{"schema-version":1,"name":"alpha","description":"Answers \\"nine\\", in one call","latest":"1.10.0"', "info", "alpha", "--json")
+    client.run("info without a description", 0, '"name":"beta","description":null', "info", "beta", "--json")
     client.run("info about a package without releases", 0, "latest: none", "info", "empty")
     client.run("info about no package", 3, "no package named `missing`", "info", "missing")
-    client.run("search", 0, 'alpha = "1.10.0"\nbeta = "1.0.0"\n', "search", "a")
-    client.run("search for part of a name", 0, '"packages":[{"name":"beta","latest":"1.0.0"}]', "search", "ET", "--json")
+    client.run("search", 0, 'alpha = "1.10.0"    # Answers "nine", in one call\nbeta = "1.0.0"\n', "search", "a")
+    client.run("search for part of a name", 0, '"packages":[{"name":"beta","latest":"1.0.0","description":null}]', "search", "ET", "--json")
     client.run("search without a match", 0, "no packages match\n", "search", "zz")
     client.run("add", 0, "requirement ^1.0.0", "add", "beta")
     client.run("remove", 0, "removed dependency beta", "remove", "beta")
@@ -104,12 +107,17 @@ def check_questions(client: Fetching) -> None:
     listed = max(client.folder.glob("*.package-beta.json"), key=lambda path: int(path.name.split(".")[0]))
     good = listed.read_bytes()
     listed.write_bytes(good.replace(b"2099", b"2098"))
-    client.run("search with a changed list", 0, 'alpha = "1.10.0"\nnote: 1 matching name(s) were left out', "search", "a")
+    client.run("search with a changed list", 0, 'alpha = "1.10.0"    # Answers "nine", in one call\nnote: 1 matching name(s) were left out', "search", "a")
     client.run("info with a changed list", 5, "is refused", "info", "beta")
     client.run("info about the package that needs it", 0, "latest: 1.10.0", "info", "alpha")
     client.run("outdated with a changed list", 5, "is refused", "outdated")
     listed.write_bytes(good)
     client.run("search as before", 0, 'beta = "1.0.0"\n', "search", "a")
+    # A description must be printable, and only schema version 2 has one.
+    for package, details in (("gamma", {"schema-version": 2, "description": "red \x1b[31m"}), ("delta", {"schema-version": 2}), ("epsilon", {"description": "one"})):
+        library(package, "1.0.0", "1")
+        client.publish({"alpha": {"1.10.0": described}, package: {"1.0.0": details}})
+        client.run(f"a release list of {package} with a wrong description", 5, "is refused", "info", package)
 
 
 def check_tampering(client: Fetching) -> None:

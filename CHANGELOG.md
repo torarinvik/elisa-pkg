@@ -8,6 +8,10 @@ change behaviour.
 
 ### Added
 
+- `search` and `info` show what a package is for: the `description` of its
+  newest stable release, as `cargo search` does. `registry release` signs the
+  description with each release, in schema version 2 of the release metadata,
+  and clients still accept version 1.
 - `tree --depth N` draws only N levels of dependencies below the root, as
   `cargo tree --depth` does.
 - `new` and `init` start a Git repository in the package, as Cargo does, unless it

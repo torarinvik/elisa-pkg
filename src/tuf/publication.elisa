@@ -95,7 +95,7 @@ module TufPublication:
             details: darray[u8] =
                 dependencies: mutable darray[Solver::Constraint] = []
                 return [] if not ReleaseMetadata::dependencies(manifest, &dependencies) or TufArchives::problem(package, version, dependencies, location, archive) != TufArchives::Code.Ok
-                release_details(registry, package, version, package_field(manifest, "elisa"), dependencies)
+                release_details(registry, package, version, package_field(manifest, "elisa"), dependencies, signed_description(package_field(manifest, "description")))
             target_text(location, details)
 
         def target_text(location: TufCatalog::Archive&, details: darray[u8]&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
@@ -111,12 +111,35 @@ module TufPublication:
             hashed: bool = Integrity::sha256_hex(archive, &digest)
             TufCatalog::Archive{path: release_path(package, version, digest), digest: digest, length: archive.count.u64() if hashed else 0.u64()}
 
-        def release_details(registry: darray[u8]&, package: darray[u8]&, version: darray[u8]&, elisa: darray[u8]&, dependencies: darray[Solver::Constraint]&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
-            out: mutable darray[u8] = ByteText::with_text([], "{\"archive-format\":\"ustar-v1\",\"schema-version\":1,\"status\":\"published\"")
+        def release_details(registry: darray[u8]&, package: darray[u8]&, version: darray[u8]&, elisa: darray[u8]&, dependencies: darray[Solver::Constraint]&, description: darray[u8]&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            out: mutable darray[u8] = ByteText::with_text([], "{\"archive-format\":\"ustar-v1\",\"schema-version\":2,\"status\":\"published\"")
+            # Canonical JSON escapes only quotes and backslashes, and a
+            # description has no control characters, so this is its signed form.
+            out <- ByteText::with_text(ByteText::with_json_string_body(ByteText::with_text(out, ",\"description\":\""), description), "\"")
             out <- with_member(with_member(out, "registry", registry), "package", package)
             out <- with_member(with_member(out, "version", version), "elisa", elisa)
             out <- with_dependencies(ByteText::with_text(out, ",\"dependencies\":["), dependencies, registry)
             ByteText::with_text(out, "]}")
+
+        # The manifest's description as a release carries it: each control
+        # character becomes a space, a run of spaces becomes one, and the ends
+        # are trimmed. A longer one is cut after the last whole character that
+        # fits in `Tuf::maximum_description_bytes`.
+        def signed_description(written: darray[u8]&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            spaced: darray[u8] =
+                while index < written.count |index: usize = 0.usize(), out: mutable darray[u8] = []| -> out:
+                    control: bool = Tuf::control_character_at(written, index)
+                    out <-
+                        byte: u8 = 32.u8() if control else written[index]
+                        out.push(byte) if byte != 32 or (out.count > 0.usize() and out[out.count - 1.usize()] != 32) else out
+                    index <- index + (2.usize() if control and written[index] == 194 else 1.usize())
+            trimmed: usize =
+                whole: usize =
+                    while fitting > 0.usize() and fitting < spaced.count and spaced[fitting] >= 128 and spaced[fitting] < 192 |fitting: usize = spaced.count if spaced.count <= Tuf::maximum_description_bytes else Tuf::maximum_description_bytes| -> fitting:
+                        fitting <- fitting - 1.usize()
+                while end > 0.usize() and spaced[end - 1.usize()] == 32 |end: usize = whole| -> end:
+                    end <- end - 1.usize()
+            ByteText::with_range([], spaced, 0.usize(), trimmed)
 
         def release_path(package: darray[u8]&, version: darray[u8]&, digest: darray[u8]&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
             folder: darray[u8] = ByteText::with_text(ByteText::with_bytes(ByteText::with_text([], "packages/"), package), "/")
