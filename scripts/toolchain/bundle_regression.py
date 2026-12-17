@@ -125,6 +125,10 @@ def check_life(work, one, two, broken):
     assert installed_version(home) == "one"
     link = home / "lang/elisac/bundled/toolchain"
     assert link.read_text().strip() == str(home / "lang/bundled/compiler")
+    if not bundle_layout.on_windows():
+        # The commands let the bundled compiler run without a setting of its own.
+        for name in ("elisapkg", "elisac-stage1"):
+            assert 'ELISA_ALLOW_STALE_STAGE1="${ELISA_ALLOW_STALE_STAGE1:-1}"' in (home / "bin" / name).read_text()
     neighbour = home / "bin/other-program"
     program(neighbour, "#!/bin/sh\n")
     install(*two, home)

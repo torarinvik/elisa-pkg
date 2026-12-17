@@ -33,7 +33,6 @@ toolchain. Everything goes into [the elisapkg home](elisapkg-home.md),
 programs, so one `PATH` entry covers them all.
 
 ```sh
-export ELISA_ALLOW_STALE_STAGE1=1
 python3 scripts/install-toolchain.py install elisa-darwin-arm64.tar.gz --sha256 "$ELISA_BUNDLE_SHA256"
 export PATH="$HOME/.elisapkg/bin:$PATH"
 elisapkg toolchain list
@@ -41,9 +40,11 @@ elisapkg toolchain list
 
 Each [release](https://github.com/torarinvik/elisa-pkg/releases) publishes
 bundles, named `elisa-toolchain-DATE-PLATFORM.tar.gz`, with their SHA-256
-digests. A bundled compiler expects the exact LLVM and linker of the computer
-that built it. `ELISA_ALLOW_STALE_STAGE1=1` lets it run with yours, both here
-and in later builds, so set it in your shell's startup file too.
+digests. A compiler normally checks that it was built from the sources beside
+it, with this computer's LLVM and linker. A bundle holds no sources, and its
+digest was checked when it was installed, so the `elisapkg` and `elisac-stage1`
+commands of a bundle switch that check off with `ELISA_ALLOW_STALE_STAGE1=1`.
+Set it to `0` yourself to keep the check.
 
 To make a bundle on a host that has a compiler
 snapshot and a built `elisapkg`, run `pack`; it prints the SHA-256 to

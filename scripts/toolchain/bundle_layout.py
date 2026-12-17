@@ -150,6 +150,10 @@ def write_launchers(prefix, commands, home):
     (prefix / "bin/elisapkg").rename(tools / "elisapkg")
     (prefix / "bin").rmdir()
     launcher_root = f"root={quote(str(prefix))}\n"
+    # The compiler's freshness check compares it with its sources, which a
+    # bundle does not hold; its digest was checked when it was installed.
+    launcher_root += ('ELISA_ALLOW_STALE_STAGE1="${ELISA_ALLOW_STALE_STAGE1:-1}"\n'
+                      'export ELISA_ALLOW_STALE_STAGE1\n')
     llvm = metadata["llvm_toolchain"]
     major = re.match(r"[0-9]+", llvm["llvm_version"])
     if major is None:
