@@ -79,6 +79,9 @@ change behaviour.
 
 ### Changed
 
+- `update` replaces an `elisapkg.lock` that a Git merge left with conflict markers,
+  as it selects every version again anyway. Other commands still refuse it and
+  now suggest `update`.
 - A failed test says why on its own line, `test NAME ... FAILED (exit status 3)` or
   `FAILED (did not build)`, instead of in a separate error before it.
 - On macOS, `build`, `run` and `tree` take a fraction of the time when nothing has
