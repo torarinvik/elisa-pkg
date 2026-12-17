@@ -37,7 +37,42 @@ An example package manifest is:
 The `dependencies` and `dev-dependencies` objects can be omitted when empty.
 `elisapkg add` creates `dependencies` on the first successful add, and `add --dev` creates `dev-dependencies`. `remove NAME` removes a dependency or a dev-dependency.
 
-Package names are 1–64 bytes, start with a lowercase ASCII letter, and contain lowercase ASCII letters, digits, and single interior hyphens. Versions use `major.minor.patch` with an optional prerelease suffix and are limited to 128 bytes. Build metadata is not currently accepted as an identity field. Targets require unique package-style names, their kinds are limited to `bin`, `lib`, or `test`, and their entries must be existing regular files below the package root. Entries reject absolute, parent, dot-prefixed, backslash, and symlink path forms; target-specific compiler flags are not inherited from dependencies. `build` selects the first target by default, or a named target with `--bin NAME`, `--lib NAME`, or `--test NAME`. Executable and test targets are emitted as `.elisapkg/build/NAME`; library targets are emitted as `.elisapkg/build/NAME.o` regular object files. `run --bin NAME` and local installation require an executable target, and `test --test NAME` selects a test target. If present, `include` and `exclude` are JSON arrays containing unescaped strings; the current archive writer accepts bounded glob patterns where `*` matches within one path component and consecutive `**` matches across path separators. An excluded path is omitted even when it also matches `include`; the manifest and lockfile remain required release entries, and VCS/state directories plus common credential stores and files (including `.ssh`, `.aws`, `.kube`, `.docker`, `.config/gcloud`, `.config/gh`, `.npmrc`, `.pypirc`, `.env*`, and private-key formats) are always excluded. Credential rules apply to every path component, including directory names; a package root named as a credential store or credential file is rejected.
+## Names and versions
+
+- **Package names** are 1–64 bytes. They start with a lowercase ASCII letter and
+  contain lowercase ASCII letters, digits, and single hyphens between them.
+- **Versions** use `major.minor.patch` with an optional prerelease suffix, at most
+  128 bytes. Build metadata (`+...`) is not accepted.
+
+## Targets
+
+Each entry of `targets` is something to build:
+
+- **`name`** is unique and follows the package name rules.
+- **`kind`** is `bin` (a program), `lib` (a library) or `test` (a test program).
+- **`entry`** is an existing regular file inside the package. Absolute paths,
+  `..`, names starting with `.`, backslashes and symbolic links are refused.
+
+`build` builds the first target, or the one `--bin NAME`, `--lib NAME` or
+`--test NAME` names. Programs and tests are written to `.elisapkg/build/NAME`, and
+libraries to `.elisapkg/build/NAME.o`. `run --bin NAME` and `install` need a `bin`
+target, and `test --test NAME` a `test` target. Compiler flags of a target are not
+passed on to packages that depend on it.
+
+## Choosing the files of a package
+
+`include` and `exclude` are arrays of patterns, written without JSON escapes. `*`
+matches within one folder name, and `**` across folders. A path that `exclude`
+matches is left out even when `include` matches it too.
+
+Some files are always handled the same way:
+
+- `elisapkg.json` and `elisapkg.lock` are always in the package.
+- Version-control and state folders are always left out, and so are credential
+  stores and files: `.ssh`, `.aws`, `.kube`, `.docker`, `.config/gcloud`,
+  `.config/gh`, `.npmrc`, `.pypirc`, `.env*`, and private-key files. These rules
+  apply to every folder name on a path, and a package whose own folder has such a
+  name is refused.
 
 A package works on every system, so a path in it has at most 99 characters, all
 of them ASCII, and no `\` or `:`. `package` names the first selected file that
@@ -66,7 +101,45 @@ Include/exclude evaluation shares a fixed budget of 16,777,216 work units and
 65,536 dynamic-programming rows across one package walk. Exceeding either bound
 fails packaging with an explicit error instead of silently omitting files.
 
-Dependency objects select exactly one source. A local dependency uses `{"path":"../sibling"}` and is checked as a bounded relative path resolved from the declaring manifest. Reachable local packages are traversed transitively; lexical `.`/`..` segments are normalized for the lockfile, and the canonical real path is checked before a target is accepted. The configured `primary` registry source uses `{"registry":"primary","version":"^1.2.0"}` and is accepted only when the signed local registry provider can authenticate the complete graph. A project, and each of its local packages, may use both sources; see [the lockfile](lockfile.md) for how each combination is recorded. A registry release may depend only on other registry releases. A dependency in a Git repository uses `{"git":"https://example.com/me/util.git","rev":"COMMIT"}`; see [below](#git-dependencies). The `SemVer` module accepts stable exact, caret, tilde, single-comparator, and paired lower/upper ranges up to 128 bytes and rejects malformed, overflowed, or leading-zero numeric identifiers. Duplicate aliases, mixed local/remote source fields, non-string values, and unknown fields are rejected before resolution. `dev-dependencies` uses the same entry format and holds packages that only the root's test targets need. An alias may not appear in both `dependencies` and `dev-dependencies`. The root's dev-dependencies are resolved and locked together with its dependencies, so `build --frozen` and `test --frozen` check one lock; a dependency's own `dev-dependencies` are ignored. A `test` target compiles every locked package, while `bin` and `lib` targets compile only the packages reachable from the root's `dependencies`. `package` and `publish --dry-run` refuse a manifest with non-empty `dev-dependencies` until release archives can describe them (D-019). Network transport remains disabled; configuring a URL never bypasses signature checks. Others do not have that folder, so `package` warns about a local dependency and `publish --dry-run` refuses it.
+## Dependencies
+
+Each entry of `dependencies` names exactly one source:
+
+- **A local package**: `{"path": "../sibling"}`, a relative path from the manifest
+  that declares it. Its own local dependencies are followed too. The lockfile
+  records the path with `.` and `..` resolved, and the real folder is checked
+  before it is used.
+- **A registry release**: `{"registry": "primary", "version": "^1.2.0"}`. It is
+  accepted only when the signed registry in a folder vouches for every package it
+  brings in. A registry release may depend only on other registry releases.
+- **A Git repository**: see [Git dependencies](#git-dependencies) below.
+
+A project, and each of its local packages, may use local and registry packages
+together; [the lockfile](lockfile.md) describes how each combination is recorded.
+
+A `version` requirement is a stable exact version, a caret (`^1.2.0`) or tilde
+(`~1.2.0`) range, one comparison such as `>=1.2.0`, or a lower and upper bound
+such as `>=1.2.0 <2.0.0`, at most 128 bytes. Malformed numbers, numbers that
+overflow and numbers with leading zeros are refused. So are a name given twice,
+an entry with two sources, values that are not strings, and unknown fields.
+
+Others do not have your folders, so `package` warns about a local dependency, and
+`publish --dry-run` refuses it. Network registries are not available yet, and
+setting a URL never skips a signature check.
+
+### Dev-dependencies
+
+`dev-dependencies` uses the same entries, for packages that only the test targets
+of this package need. A name may not appear in both lists.
+
+- They are resolved and locked together with `dependencies`, so `build --frozen`
+  and `test --frozen` check one lockfile.
+- A `test` target is compiled with every locked package. `bin` and `lib` targets
+  are compiled only with the packages that `dependencies` brings in.
+- A dependency's own dev-dependencies are ignored.
+- A release archive keeps `dev-dependencies` as written, but its signed release
+  metadata lists only the normal dependencies, so people who use the release
+  never need them (D-019).
 
 ### Git dependencies
 
@@ -122,6 +195,8 @@ same path; a build never contacts a registry.
 Fixtures: `scripts/local_dependency_build_regression.py`,
 `scripts/registry/registry_dependency_build_regression.py` and
 `scripts/registry/mixed_dependency_build_regression.py`.
+
+## How the manifest is read
 
 The current Elisa decoder validates value grammar with a bounded iterative stack (64 containers), including separators, literals, number syntax, and every JSON string escape form. It requires valid UTF-8, tokenizes quoted keys (so text inside descriptions cannot spoof fields), rejects duplicate keys in every JSON object, checks root/package object ownership, permits arbitrary names only as direct dependency keys, and rejects unknown execution fields. Required manifest field lookup remains byte-exact, so those fields must use their documented spelling rather than escaped key equivalents. It does not provide a decoded value tree.
 
