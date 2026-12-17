@@ -242,12 +242,48 @@ def check_lock_and_clean(work):
     assert not (unlocked / '.elisapkg/build').exists()
 
 
+def check_missing_modules(work):
+    # A module the project has but the target cannot see comes with the reason.
+    home = work / 'modules'
+    home.mkdir()
+    for name in ('test-kit', 'my-lib'):
+        run([BIN, 'new', name, '--lib'], cwd=home, stdout=subprocess.DEVNULL)
+    library = home / 'my-lib'
+    run([BIN, 'add', '--path', '../test-kit', '--dev'], cwd=library, stdout=subprocess.DEVNULL)
+    (library / 'tests/deep').mkdir()
+    (library / 'tests/deep/one.elisa').write_text('def main() -> i64:\n    MyLib::add(0, 0)\n')
+    manifest = json.loads((library / 'elisapkg.json').read_text())
+    manifest['targets'] += [{'name': 'deep', 'kind': 'test', 'entry': 'tests/deep/one.elisa'},
+                            {'name': 'tool', 'kind': 'bin', 'entry': 'src/tool.elisa'}]
+    (library / 'src/tool.elisa').write_text('def main() -> i64:\n    MyLib::add(0, 0) + TestKit::add(0, 0)\n')
+    (library / 'elisapkg.json').write_text(json.dumps(manifest))
+
+    def checked(*target):
+        return subprocess.run([BIN, 'check', *target], cwd=library, capture_output=True, text=True, timeout=120, check=False)
+
+    own = "note: `MyLib` is this package's own library; to use it here, add this line\n    include \"%s\"\n"
+    testing = 'note: only tests can use `test-kit`, which is a dev-dependency'
+    deep = checked('--test', 'deep')
+    assert deep.returncode == 6 and own % '../../src/lib.elisa' in deep.stderr and testing not in deep.stderr, deep
+    tool = checked('--bin', 'tool')
+    assert tool.returncode == 6 and own % 'lib.elisa' in tool.stderr and testing in tool.stderr, tool
+    # Doing what the notes say works, and tests see the dev-dependency.
+    (library / 'tests/deep/one.elisa').write_text('include "../../src/lib.elisa"\n\ndef main() -> i64:\n    MyLib::add(0, 0) + TestKit::add(0, 0)\n')
+    deep = checked('--test', 'deep')
+    assert deep.returncode == 0 and 'note: ' not in deep.stderr, deep
+    # Any other unknown name gets no note.
+    (library / 'src/lib.elisa').write_text('def f() -> i64:\n    Elsewhere::g()\n')
+    unknown = checked('--lib', 'my-lib')
+    assert unknown.returncode == 6 and 'note: ' not in unknown.stderr, unknown
+
+
 def main():
     with tempfile.TemporaryDirectory(prefix='cli-feedback-', dir=ROOT / 'build') as directory:
         work = Path(directory)
         check_manifest_problems(work)
         check_dependency_changes(work)
         check_metadata(work)
+        check_missing_modules(work)
         check_quiet_build(work)
         check_removal_report(work)
         check_unusable_dependency_paths(work)
