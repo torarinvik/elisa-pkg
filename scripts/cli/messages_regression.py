@@ -18,9 +18,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 BIN = ROOT / 'build/elisapkg'
-COMMANDS = ['init', 'new', 'check-manifest', 'add', 'remove', 'update', 'resolve', 'tree', 'why',
-            'outdated', 'search', 'info', 'metadata', 'check', 'build', 'run', 'test', 'clean', 'fetch', 'cache', 'package', 'publish',
-            'install', 'uninstall', 'toolchain', 'registry', 'agent', 'doctor', 'completions', 'help']
+COMMANDS = ['new', 'init', 'build', 'run', 'test', 'check', 'clean', 'add', 'remove', 'update', 'tree', 'why',
+            'outdated', 'resolve', 'fetch', 'search', 'info', 'package', 'publish', 'install', 'uninstall',
+            'toolchain', 'registry', 'agent', 'doctor', 'completions', 'cache', 'check-manifest', 'metadata', 'help']
 
 # (arguments, expected exit status), run in a fresh project named `app`.
 FAILURES = [
@@ -82,6 +82,9 @@ def check_help(work, home):
               if line.startswith('  ') and not line.startswith('   ')
               and not line.lstrip().startswith('-')]
     assert listed == COMMANDS, listed
+    headings = [line for line in overview.stdout.splitlines() if line.endswith(':') and not line.startswith(' ')]
+    assert headings == ['Start a project:', 'Build and run:', 'Dependencies:', 'Share and install:',
+                        'Tools and settings:', 'Project options:', 'Output options:'], headings
     assert elisapkg(['help'], work, home).stdout == overview.stdout
     for command in COMMANDS:
         page = elisapkg(['help', command], work, home)

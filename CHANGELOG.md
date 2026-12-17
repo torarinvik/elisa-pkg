@@ -75,6 +75,8 @@ change behaviour.
 
 ### Changed
 
+- `elisapkg help` groups the commands by task, and several summaries say more plainly
+  what a command does.
 - When a build fails because a test does not include its own library, or because code
   outside the tests uses a dev-dependency, a note says so and what to do.
 - `install` makes a release build, as `cargo install` does. `--profile debug` installs a
