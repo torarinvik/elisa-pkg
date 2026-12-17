@@ -25,6 +25,10 @@ upload anything.
 elisapkg never asks for a private key. It writes the bytes to sign, and you sign
 them with a tool of your own. These examples use OpenSSL 3.
 
+On macOS, the `openssl` that comes with the system is LibreSSL, which cannot make
+Ed25519 keys. Install OpenSSL 3 or newer, for example with `brew install openssl`,
+and use the `openssl` in `$(brew --prefix openssl)/bin`.
+
 ## Create a registry
 
 Make a key for each of the four roles, and write its public half:

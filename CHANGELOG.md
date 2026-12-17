@@ -85,6 +85,8 @@ change behaviour.
   and Git packages up to date first, as `build` and `cargo fetch` do, instead of
   asking for `elisapkg resolve`. A lock of registry releases is still only
   checked, and `--locked` and `--frozen` still refuse to change any lock.
+- `package` does the same, so a new library can be packaged right away, as with
+  `cargo package`.
 - On a terminal, `build`, `run`, `check`, `test` and `install` show
   `compiling NAME (KIND)...` while the compiler runs, and replace it with the
   result. Pipes and logs get the same lines as before.

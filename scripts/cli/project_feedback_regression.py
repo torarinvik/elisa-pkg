@@ -219,10 +219,15 @@ def check_lock_and_clean(work):
     fetched = subprocess.run([BIN, 'fetch'], cwd=unlocked, capture_output=True, text=True, timeout=120, check=False)
     assert fetched.returncode == 3 and 'error: elisapkg.lock is not a lockfile this version of elisapkg can read' in fetched.stderr, fetched
     (unlocked / 'elisapkg.lock').unlink()
-    # package and publish name a missing lock without blaming --frozen.
-    for command in (['package'], ['publish', '--dry-run']):
+    # `package --locked` and `publish --dry-run` name a missing lock without
+    # blaming --frozen; plain `package` writes it, as `cargo package` does.
+    for command in (['package', '--locked'], ['publish', '--dry-run']):
         result = subprocess.run([BIN, *command], cwd=unlocked, capture_output=True, text=True, timeout=120, check=False)
         assert result.returncode == 3 and 'elisapkg.lock is missing or no longer matches' in result.stderr and '--frozen' not in result.stderr, (command, result)
+    assert not (unlocked / 'elisapkg.lock').exists()
+    packaged = subprocess.run([BIN, 'package'], cwd=unlocked, capture_output=True, text=True, timeout=120, check=False)
+    assert packaged.returncode == 0 and (unlocked / 'elisapkg.lock').exists() and 'packaged unlocked 0.1.0' in packaged.stdout + packaged.stderr, packaged
+    run([BIN, 'clean'], cwd=unlocked, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     # Nobody else has a dependency that is a folder here: packaging warns, publishing refuses.
     run([BIN, 'new', '--lib', 'neighbour'], cwd=work, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     run([BIN, 'new', 'sharing'], cwd=work, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
