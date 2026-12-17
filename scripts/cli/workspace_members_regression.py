@@ -44,11 +44,14 @@ def check_new_members(workspace: Path) -> None:
     assert 'workspace' not in elisapkg(workspace, 'new', 'later').stdout
     assert listed(workspace) == ['app', 'util', 'tools/lint', 'later']
     # The package is created even when the list cannot be changed.
-    for content in ('{"schema-version": 2, "members": ["app"]}', '{"schema-version": 1}', 'text', '{"schema-version": 1, "members": ["app", 1]}'):
+    # The note says what is wrong with the workspace file.
+    for content, problem in (('{"schema-version": 2, "members": ["app"]}', '`schema-version` must be 1'), ('{"schema-version": 1}', 'it has no `members` list'),
+                             ('text', 'it is not valid JSON'), ('{"schema-version": 1, "members": ["app", 1]}', '`members` holds something other than a plain path')):
         (workspace / FILE).write_text(content)
         name = f'extra-{len(list(workspace.iterdir()))}'
         refused = elisapkg(workspace, 'new', name)
-        assert f'note: `{name}` could not be added to the workspace' in refused.stderr and (workspace / name / 'elisapkg.json').exists(), refused
+        assert f'note: `{name}` could not be added to the workspace: {problem}' in refused.stderr and (workspace / name / 'elisapkg.json').exists(), refused
+        assert 'fix it, then list it under "members"' in refused.stderr, refused
         assert (workspace / FILE).read_text() == content
     # In a folder that other users can change, the message names the folder.
     workspace.chmod(0o777)

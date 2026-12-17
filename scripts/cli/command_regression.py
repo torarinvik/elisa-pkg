@@ -535,7 +535,7 @@ with tempfile.TemporaryDirectory(prefix='cli-review-', dir=ROOT / 'build') as di
         assert refused.returncode == 2 and 'error:' in refused.stderr, (arguments, refused)
     for members, problem in (('["app", "app"]', 'member `app` is listed twice'),
                              ('["/absolute"]', 'member `/absolute` is not a relative path'),
-                             ('[]', '`members` is empty'), ('"app"', 'it has no `members` list'),
+                             ('"app"', 'it has no `members` list'),
                              ('["app", 3]', 'something other than a plain path at line 1'),
                              ('["app",]', 'it is not valid JSON, starting at line 1')):
         workspace_file.write_text('{"schema-version": 1, "members": ' + members + '}\n')
@@ -544,6 +544,11 @@ with tempfile.TemporaryDirectory(prefix='cli-review-', dir=ROOT / 'build') as di
         assert refused.returncode == 2, (members, refused)
         assert 'error: elisapkg-workspace.json is not valid: ' in refused.stderr, (members, refused)
         assert problem in refused.stderr, (members, refused)
+    # A workspace that lists nothing yet says how to add the first package.
+    workspace_file.write_text('{"schema-version": 1, "members": []}\n')
+    empty = subprocess.run([BIN, 'build'], cwd=workspace, capture_output=True, text=True, timeout=120, check=False)
+    assert empty.returncode == 2 and 'error: the workspace has no packages yet' in empty.stderr, empty
+    assert 'elisapkg new NAME' in empty.stderr, empty
     # The first failing member stops the run with its status.
     # A member may not be a link, which could lead out of the workspace.
     (workspace / 'link').symlink_to(workspace / 'app')
