@@ -48,17 +48,16 @@ Xcode Command Line Tools. Then:
 ```sh
 git clone https://github.com/torarinvik/elisa-pkg.git
 cd elisa-pkg
-export ELISA_ALLOW_STALE_STAGE1=1
 python3 scripts/install-toolchain.py install ARCHIVE_ADDRESS --sha256 SHA256
 export PATH="$HOME/.elisapkg/bin:$PATH"
 elisapkg doctor
 ```
 
-Add both `export` lines to your shell's startup file. `doctor` shows whether
+Add the `export` line to your shell's startup file. `doctor` shows whether
 everything is in place.
 
-[The installation guide](docs/installation.md) explains the first `export`, and
-covers Windows, upgrading, removing and building from source.
+[The installation guide](docs/installation.md) covers Windows, upgrading,
+removing and building from source.
 
 ## Use
 

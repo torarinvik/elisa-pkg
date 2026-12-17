@@ -79,6 +79,9 @@ change behaviour.
 
 ### Changed
 
+- Installing a toolchain bundle no longer needs `export ELISA_ALLOW_STALE_STAGE1=1`:
+  the `elisapkg` and `elisac-stage1` commands the installer writes set it. Earlier
+  installations get the new commands when they are upgraded.
 - A workspace that lists no package yet says to create one with `elisapkg new NAME`,
   and `new` in a workspace whose file it cannot change says what is wrong with it.
 - `update` replaces an `elisapkg.lock` that a Git merge left with conflict markers,
