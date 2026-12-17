@@ -213,7 +213,7 @@ with tempfile.TemporaryDirectory(prefix='cli-review-', dir=ROOT / 'build') as di
             (['build', '--json=1'], 2, 'unexpected argument `--json=1`'),
             (['new', '../other', '--lib=x'], 2, 'unexpected argument `--lib=x`'),
             (['new', '../other', 'extra'], 2, 'give one PATH'),
-            (['new', '../other', '--vcs', 'git'], 2, 'unexpected argument `--vcs`')):
+            (['new', '../other', '--vcs', 'hg'], 2, '--vcs takes git or none')):
         spelled = subprocess.run([BIN, *arguments], cwd=work / 'spelled', capture_output=True, text=True, timeout=120, check=False)
         assert spelled.returncode == status and output in spelled.stdout + spelled.stderr, (arguments, spelled)
     # Several local packages are added together, or not at all.
