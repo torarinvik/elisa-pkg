@@ -81,6 +81,9 @@ change behaviour.
 
 ### Changed
 
+- `fetch` brings a missing or out-of-date elisapkg.lock up to date first, as
+  `build` and `cargo fetch` do, instead of asking for `elisapkg resolve`.
+  `--locked` and `--frozen` still refuse to change it.
 - On a terminal, `build`, `run`, `check`, `test` and `install` show
   `compiling NAME (KIND)...` while the compiler runs, and replace it with the
   result. Pipes and logs get the same lines as before.
