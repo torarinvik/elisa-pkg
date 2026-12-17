@@ -125,10 +125,14 @@ def check_unusable_lock_file(work):
 
 
 def check_failed_test(library):
-    """A failed test says what it returned."""
+    """A failed test says what it returned, or that it did not build, once."""
     (library / 'tests/main.elisa').write_text('def main() -> i64:\n    3\n')
     result = elisapkg(library, 'test')
-    assert result.returncode == 3 and 'error: the test exited with status 3\n' in result.stderr, result
+    assert result.returncode == 3 and 'test tests ... FAILED (exit status 3)\n' in result.stdout, result
+    assert result.stderr.count('error:') == 1 and 'error: test target tests failed\n' in result.stderr, result
+    (library / 'tests/main.elisa').write_text('def main() -> i64:\n    missing_name\n')
+    result = elisapkg(library, 'test')
+    assert result.returncode == 6 and 'test tests ... FAILED (did not build)\n' in result.stdout, result
 
 
 with tempfile.TemporaryDirectory(prefix='unusable-', dir=ROOT / 'build') as directory:

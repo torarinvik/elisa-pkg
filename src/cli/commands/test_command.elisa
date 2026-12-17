@@ -1,8 +1,8 @@
 # `elisapkg test`: build and run test targets. `test NAME...` or `--test NAME`
 # runs the named ones. Without a name every test target runs in manifest order, even after a
 # failure, as `cargo test --no-fail-fast` does. Each target ends with
-# `test NAME ... ok` or `FAILED`, and a summary counts them and names the
-# targets that failed.
+# `test NAME ... ok`, or `FAILED` with its exit status or `did not build`, and
+# a summary counts them and names the targets that failed.
 include "../build_target.elisa"
 include "../../package/model.elisa"
 include "../../package/targets.elisa"
@@ -33,6 +33,15 @@ module TestCommand:
                     run_every(argument_count, slots, start, options, raw) if requested.count == 0.usize() else run_named(argument_count, slots, start, options, raw, requested)
 
     private:
+        # How one test target ended.
+        enum Outcome:
+            # It built, and `main` returned 0.
+            Passed
+            # It did not build; `status` is the build's exit status.
+            NotBuilt(status: i64)
+            # It built, then ended with `status`.
+            Failed(status: i64)
+
         # The outcome of running several test targets: how many passed, the
         # names of those that failed (each followed by a NUL byte), and the
         # status of the first failure.
@@ -98,13 +107,21 @@ module TestCommand:
             requires terminated_name.count > 1
             can Global{Read,Write}:
                 announce(terminated_name)
-                status: i64 =
+                outcome: Outcome =
                     target_name: cstr = (&terminated_name[0]).cast[cstr] can Unsafe.PointerCast
                     build_and_run(argument_count, slots, start, Model::CommandOptions{locked: options.locked, offline: options.offline, frozen: options.frozen, json: options.json, verbose: options.verbose, profile: options.profile, target_name: target_name, target_kind: "test"})
-                CliOutput::write_ok("test ")
-                CliOutput::write_ok(((&terminated_name[0]).cast[cstr] can Unsafe.PointerCast))
-                CliOutput::write_ok(" ... ok\n" if status == CliStatus::success else " ... FAILED\n")
-                status
+                _ =
+                    line: darray[u8] =
+                        named: darray[u8] = ByteText::with_text(ByteText::with_text([], "test "), ((&terminated_name[0]).cast[cstr] can Unsafe.PointerCast))
+                        match outcome:
+                            Outcome.Passed: ByteText::with_text(named, " ... ok\n")
+                            Outcome.NotBuilt(_): ByteText::with_text(named, " ... FAILED (did not build)\n")
+                            Outcome.Failed(status): ByteText::with_text(ByteText::with_decimal(ByteText::with_text(named, " ... FAILED (exit status "), status.u64()), ")\n")
+                    CliOutput::write_bytes(1, line)
+                match outcome:
+                    Outcome.Passed: CliStatus::success
+                    Outcome.NotBuilt(status): status
+                    Outcome.Failed(status): status
 
         # Say on standard error which test target runs next.
         def announce(terminated_name: darray[u8]&) -> void can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
@@ -152,8 +169,12 @@ module TestCommand:
                     CliOutput::write_error(" failed\n")
                     cursor <- name_end + 1.usize()
 
-        # Build the project's selected target, then run it.
-        def build_and_run(argument_count: i64, slots: cstr&&, start: darray[u8]&, options: Model::CommandOptions) -> CliStatus::ExitStatus can[Global{Read,Write}, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+        # Build the project's selected test target, then run it.
+        def build_and_run(argument_count: i64, slots: cstr&&, start: darray[u8]&, options: Model::CommandOptions) -> Outcome can[Global{Read,Write}, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             can Global{Read,Write}:
                 build_status: i64 = BuildCommand::run(start, options)
-                build_status if build_status != CliStatus::success else ProgramCommand::run(argument_count, slots, options, "test")
+                if build_status != CliStatus::success:
+                    Outcome.NotBuilt(build_status)
+                else:
+                    status: i64 = ProgramCommand::run(argument_count, slots, options, "test")
+                    Outcome.Passed if status == CliStatus::success else Outcome.Failed(status)
