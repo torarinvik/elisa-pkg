@@ -79,6 +79,8 @@ change behaviour.
 
 ### Changed
 
+- `package --list` and `publish --dry-run` end with a note on what they did not do
+  and what does it, in place of "signing is required before publish".
 - `add --path ../a ../b` suggests `add --path ../a --path ../b`, as each folder
   needs its own `--path`, instead of calling `../b` an invalid package name.
 - `add --git` and `install --git` take the folder of a repository on this
