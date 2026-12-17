@@ -50,14 +50,17 @@ def check_manifest_problems(work):
     (broken / 'elisapkg.json').write_text('{"schema-version": 1,')
     result = subprocess.run([BIN, 'check'], cwd=broken, capture_output=True, text=True, timeout=120, check=False)
     assert 'is not a valid manifest: it is not valid JSON' in result.stderr, result
-    # A JSON mistake is located, counting characters rather than bytes.
-    for text, position in (('', 'line 1, column 1'), ('{"schema-version": 1,\n', 'line 2, column 1'),
-                           ('{\n  "a": 1\n  "b": 2\n}', 'line 3, column 3'), ('{"a": "æøå" x}', 'line 1, column 13'),
-                           ('{"a": 1,}', 'line 1, column 9'), ('{"a": "open', 'line 1, column 7'),
-                           ('{} x', 'line 1, column 4')):
+    # A JSON mistake is located, counting characters rather than bytes. An
+    # empty file, a file that ends early and a trailing comma are named.
+    for text, problem in (('', ': the file is empty'), (' \n', ': the file is empty'),
+                          ('{"schema-version": 1,\n', ': it ends early, at line 2, column 1; a closing `}` or `]` may be missing'),
+                          ('{\n  "a": 1\n  "b": 2\n}', ', starting at line 3, column 3'), ('{"a": "æøå" x}', ', starting at line 1, column 13'),
+                          ('{"a": 1,}', ': the comma at line 1, column 8 has nothing after it; JSON does not allow a comma before `}` or `]`'),
+                          ('{"a": [1,\n  ]}', ': the comma at line 1, column 9 has nothing'),
+                          ('{"a": "open', ', starting at line 1, column 7'), ('{} x', ', starting at line 1, column 4')):
         (broken / 'elisapkg.json').write_text(text, encoding='utf-8')
         result = subprocess.run([BIN, 'check-manifest'], cwd=broken, capture_output=True, text=True, timeout=120, check=False)
-        assert result.returncode == 2 and f'it is not valid JSON, starting at {position}\n' in result.stderr, (text, result)
+        assert result.returncode == 2 and f'it is not valid JSON{problem}' in result.stderr, (text, result)
     (broken / 'elisapkg.json').write_text('{}', encoding='utf-8-sig')
     marked = subprocess.run([BIN, 'check-manifest'], cwd=broken, capture_output=True, text=True, timeout=120, check=False)
     assert marked.returncode == 2 and 'it starts with a byte order mark' in marked.stderr, marked

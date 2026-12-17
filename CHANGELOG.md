@@ -85,6 +85,10 @@ change behaviour.
 
 ### Changed
 
+- A manifest or workspace file that is not valid JSON gets plainer words for
+  the common mistakes: an empty file, a file that ends early (a closing `}` or
+  `]` may be missing), and a comma before `}` or `]`, which JSON does not
+  allow. The comma's own line and column are given.
 - `toolchain list` notes when `ELISAPKG_COMPILER` chooses the compiler instead of
   the toolchains it lists.
 - `fetch` writes a missing elisapkg.lock, and brings one that locks only local
