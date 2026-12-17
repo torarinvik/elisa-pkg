@@ -42,7 +42,7 @@ class Trial:
 
     def library(self, name):
         repository = self.folder / name
-        self.run(self.folder, 'new', name, '--lib')
+        self.run(self.folder, 'new', name, '--lib', '--vcs', 'none')
         self.git(repository, 'init', '--quiet', '--initial-branch=main', '.')
         return repository
 
@@ -100,6 +100,10 @@ def check_adding(trial, app, util, first, marker):
     packages = {package['name']: package for package in json.loads(trial.run(app, 'tree', '--json').stdout)['packages']}
     assert packages['util']['source'] == {'type': 'git', 'rev': first} and packages['util']['dependencies'] == ['base'], packages
     assert 'nothing changed' in trial.run(app, 'add', 'util', '--git', util.as_uri()).stdout
+    # A folder, as `git clone` takes one, from where elisapkg was started.
+    folder = os.path.relpath(util, app / 'src')
+    result = trial.run(app / 'src', 'add', 'util', '--git', folder)
+    assert ('nothing changed' if not WINDOWS else 'util') in result.stdout, result
 
 
 def check_moving(trial, app, util, first, second):
@@ -200,14 +204,14 @@ def check_several_packages(trial, private):
     libraries = many / 'libs'
     libraries.mkdir(parents=True)
     for name, options in (('core', ['--lib']), ('extra', ['--lib']), ('util', [])):
-        trial.run(libraries, 'new', name, *options)
+        trial.run(libraries, 'new', name, *options, '--vcs', 'none')
     trial.run(libraries / 'extra', 'add', '--path', '../core')
     trial.run(libraries / 'util', 'add', '--path', '../core')
     (libraries / 'util' / 'src' / 'main.elisa').write_bytes(b'def main() -> i64:\n    Core::add(2, 3) - 5\n')
     (many / 'elisapkg-workspace.json').write_text('{"schema-version": 1, "members": ["libs/core", "libs/extra", "libs/util"]}\n')
     trial.git(many, 'init', '--quiet', '--initial-branch=main', '.')
     commit = trial.commit(many)
-    trial.run(trial.folder, 'new', 'user')
+    trial.run(trial.folder, 'new', 'user', '--vcs', 'none')
     user, address = trial.folder / 'user', many.as_uri()
     trial.refused(user, 'holds the packages `core`, `extra`, `util`\n', 'add', '--git', address, status=3)
     trial.refused(user, '`util`, not `none`', 'add', 'none', '--git', address, status=3)
@@ -271,6 +275,8 @@ def check_installing(trial, app, base, private):
     subprocess.run([str(program)], check=True, timeout=60)
     kept = sorted(path.name for path in (home / 'git' / '.elisapkg' / 'git').iterdir())
     assert kept == ['repository'] and not list(outside.iterdir()), kept
+    # A relative folder starts here, not in the download folder.
+    assert 'replaced tool' in install('--git', os.path.relpath(tool, outside), '--root', str(prefix)).stdout
     assert 'replaced tool' in install('--git', tool.as_uri(), '--root', str(prefix), '--release').stdout
     assert 'a library is not run or installed' in install('--git', base.as_uri(), '--root', str(prefix), status=6).stderr
     for arguments in (('--git',), ('--git', tool.as_uri(), '--local'), ('--git', tool.as_uri(), 'tool', 'other'), ('--tag', 'v1'), ('--git', tool.as_uri(), '--path', '.')):
@@ -292,7 +298,7 @@ def main():
         base = trial.library('base')
         trial.commit(base)
         util, first, second, marker = hostile_library(trial, base)
-        trial.run(trial.folder, 'new', 'app')
+        trial.run(trial.folder, 'new', 'app', '--vcs', 'none')
         app = trial.folder / 'app'
         check_adding(trial, app, util, first, marker)
         check_moving(trial, app, util, first, second)
