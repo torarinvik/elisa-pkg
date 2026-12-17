@@ -8,40 +8,43 @@ If you built elisapkg yourself, run this first:
 alias elisapkg="$ELISAPKG"
 ```
 
-## Create and inspect a project
-
-Pick an unused directory name. Run these commands from a directory where you want to create the project.
+## Create a project and run it
 
 ```sh
 elisapkg new hello
 cd hello
-elisapkg check-manifest
-elisapkg resolve
-elisapkg resolve --frozen
-elisapkg tree
+elisapkg run
 ```
 
-- `src/main.elisa` is the starter program. `elisapkg run` builds it and prints `Hello, world!` through the standard library's `print`, which its first line, `include "std:elisacore_runtime.elisa"`, brings in.
-- `elisapkg.json` is the **manifest**. It describes the package, targets, and dependencies you want. Add a `description` and a `license` under `package` before you publish; `package` and `publish --dry-run` warn when they are missing.
-- `elisapkg.lock` is the **lockfile**. It records the resolved inputs. Commit it alongside the manifest. After an intentional input change, run `resolve` and review the lockfile diff.
-- `.elisapkg/` holds generated state and artifacts. `new` and `init` write a `.gitignore` that excludes it, unless the directory already has one.
+The last command builds the program and starts it, and it prints `Hello, world!`.
+`new` wrote these files:
 
-`new` creates the directory, and `init` creates a package in a directory that already exists, the current one by default. The package and its binary target are named after the directory, `hello`; `--name NAME` chooses another name, and `--lib` creates a library in `src/lib.elisa` instead, with a first test in `tests/main.elisa` that `elisapkg test` runs. Like `cargo init`, `init` keeps an existing `src/main.elisa` or `src/lib.elisa` as the package's entry, and makes a library of a directory that has only `src/lib.elisa`. A name starts with a lowercase letter and has lowercase letters, digits and single hyphens.
+- `src/main.elisa` is the program. Its first line,
+  `include "std:elisacore_runtime.elisa"`, brings in the standard library's `print`.
+- `elisapkg.json` is the **manifest**. It names the package and lists what it builds
+  and which packages it uses.
+- `.gitignore` keeps `.elisapkg/` out of Git. That folder holds what elisapkg builds.
 
-## Build and run
+`run` also wrote `elisapkg.lock`, the **lockfile**. It records exactly what the
+project was built from, so that it builds the same way on another computer. elisapkg
+keeps it up to date, and you never edit it.
 
-```sh
-elisapkg build --bin hello
-elisapkg run --bin hello --
-```
+Other commands you will use often:
 
-The default build produces `.elisapkg/build/hello`, or `hello.exe` on Windows. Put program arguments after `--`. Run `elisapkg doctor` to see which build sandbox this host provides.
+| Command | What it does |
+| --- | --- |
+| `elisapkg check` | Looks for mistakes without building, which is faster |
+| `elisapkg build` | Builds the program as `.elisapkg/build/hello`, or `hello.exe` on Windows |
+| `elisapkg run --release` | Builds an optimized program and starts it |
+| `elisapkg run -- one two` | Starts the program with the arguments `one` and `two` |
 
-Like Cargo, elisapkg finds the project from any directory inside it: it looks for `elisapkg.json` in the current directory, then in each parent. It stops at a directory that another user owns or can write to, such as `/tmp`, so a manifest placed there by someone else is never used. `run` starts the program in the directory you ran it from.
+They work from any folder inside the project. To make a package of a folder that
+already exists, run `elisapkg init` in it.
 
 ## Use a library
 
-A library is a package whose `src/lib.elisa` holds a module named after the package, in CamelCase: `greeting` becomes `Greeting`. Create one next to `hello` and add it as a local dependency:
+A library is a package that other packages call. Create one next to `hello`, and tell
+`hello` to use it:
 
 ```sh
 cd ..
@@ -50,7 +53,9 @@ cd hello
 elisapkg add --path ../greeting
 ```
 
-A dependency's public functions are available in your code without an `include` line. Change `src/main.elisa` to call the library's `add`:
+The library's code is in `src/lib.elisa`, in a module named after the package:
+`greeting` becomes `Greeting`, and `my-lib` would become `MyLib`. Your program can call
+its public functions without an `include` line. Change `src/main.elisa` to this:
 
 ```elisa
 include "std:elisacore_runtime.elisa"
@@ -60,29 +65,86 @@ def main() -> i64:
     Greeting::add(2, 3) - 5
 ```
 
-`elisapkg run` prints the greeting and exits with status 0, the value `main` returns. `include "std:..."` names a file of the Elisa standard library, here the core runtime with `print`.
+`elisapkg run` still prints the greeting. The program ends with the status that `main`
+returns, here 0, which means that all went well.
 
-## Preview and create a package archive
+A library can also come from a Git repository:
+
+```sh
+elisapkg add --git https://example.com/someone/parser.git
+```
+
+`elisapkg.json` then names the exact commit, so the library changes only when you run
+`add` again. `elisapkg tree` shows every package your project uses, and
+`elisapkg remove NAME` removes one.
+
+## Test it
+
+A test is a small program that passes when its `main` returns 0. `new --lib` wrote a
+first one for `greeting` in `tests/main.elisa`. Run it:
+
+```sh
+cd ../greeting
+elisapkg test
+```
+
+It ends with `test result: ok. 1 passed; 0 failed`. To add another test, write
+`tests/zero.elisa`:
+
+```elisa
+include "../src/lib.elisa"
+
+def main() -> i64:
+    0 if Greeting::add(0, 0) == 0 else 1
+```
+
+Then list it under `targets` in `elisapkg.json`:
+
+```json
+{"name": "zero", "kind": "test", "entry": "tests/zero.elisa"}
+```
+
+`elisapkg test` now runs both, and `elisapkg test zero` runs only the new one.
+
+## Share the project
+
+Commit everything that `.gitignore` does not leave out, including `elisapkg.lock`.
+Somebody who clones the project runs:
+
+```sh
+elisapkg fetch
+elisapkg run
+```
+
+`fetch` downloads the packages that come from Git. elisapkg never downloads anything
+during a build, so a project without such packages does not need it. A library added
+with `--path` has to be in the same place on the other computer too.
+
+## Install the program
+
+This installs `hello` as a command, with optimizations on:
+
+```sh
+cd ../hello
+elisapkg install --path . --release
+hello
+elisapkg uninstall hello
+```
+
+Programs go to `~/.elisapkg/bin`, which on Windows is in your user folder. If that
+folder is not on your `PATH`, `install` says how to add it. `--root FOLDER` installs
+somewhere else; give `uninstall` the same folder.
+
+## Make a package archive
 
 ```sh
 elisapkg package --list
 elisapkg package
-elisapkg cache verify
 ```
 
-The preview shows which source files will ship. Packaging writes `.elisapkg/package.tar` and a verification receipt. Creating the archive does not compile or upload it.
-
-## Install and remove a local binary
-
-From the example project directory, install the program into a folder of its own with `--root`, run it, and remove it again.
-
-```sh
-elisapkg install --local --bin hello --root "$HOME/.elisapkg-example"
-"$HOME/.elisapkg-example/bin/hello"
-elisapkg uninstall hello --root "$HOME/.elisapkg-example"
-```
-
-A program is installed under the name of its `bin` target, so a package with several programs can have them all installed. Without `--root`, the binary goes under `$HOME/.elisapkg/bin` in the [elisapkg home](elisapkg-home.md). On Windows, that is in your user folder, `%USERPROFILE%`. Use the full path to run it if that directory is missing from your `PATH`. Give `uninstall` the same `--root` so it can find the receipt and check that the installed file still matches.
+The first command lists the files that a release would hold, and the second writes
+them to `.elisapkg/package.tar`. Nothing is uploaded. Add a `description` and a
+`license` under `package` in `elisapkg.json` first; `package` warns when they are missing.
 
 ## Work on several packages at once
 

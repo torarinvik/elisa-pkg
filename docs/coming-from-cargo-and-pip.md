@@ -30,6 +30,7 @@ elisapkg does not do yet.
 | Build every target | `cargo build --all-targets` | — | `elisapkg build --all-targets` |
 | Build and run | `cargo run [-- args]` | — | `elisapkg run [-- args]` |
 | Run tests | `cargo test` | `pytest` | `elisapkg test` |
+| Run one test program | `cargo test --test name` | `pytest tests/test_name.py` | `elisapkg test name` |
 | Remove build outputs | `cargo clean` | — | `elisapkg clean` |
 | Remove unused downloads | `cargo clean gc` (unstable) | `pip cache purge` | `elisapkg cache gc`, for one project |
 | Package a release | `cargo package [--list]` | `python -m build` | `elisapkg package [--list]` |
