@@ -187,6 +187,8 @@ change behaviour.
   outside ASCII, as `~/My Projects/util` does. The folder's address in
   `elisapkg.json` spells such bytes as `%20` and similar, which Git reads
   back.
+- `add --git FOLDER` with a folder that does not exist says "there is no
+  folder at `FOLDER`" instead of calling it an invalid address.
 - When the project's lock file cannot be opened, the error says so instead of
   blaming another elisapkg command.
 - When `new` or `init` refuses a folder that other users can change, the message

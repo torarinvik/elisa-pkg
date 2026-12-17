@@ -161,7 +161,9 @@ def check_refusals(trial, app, util, base):
         ('holds a user name or password', 2, ('--git', 'https://me:secret@example.invalid/x')),
         ('holds a user name or password', 2, ('--git', 'https://token@example.invalid/x')),
         ('is not the address of a Git repository', 2, ('--git', 'http://example.invalid/x')),
-        ('is not the address of a Git repository', 2, ('--git', 'ext::sh -c true')),
+        # Without `://`, an address is taken as a folder.
+        ('there is no folder at `ext::sh -c true`', 2, ('--git', 'ext::sh -c true')),
+        ('there is no folder at `missing-folder`', 2, ('--git', 'missing-folder')),
         # Windows would sign in to these servers.
         ('is not the address of a Git repository', 2, ('--git', 'file://server/share')),
         ('is not the address of a Git repository', 2, ('--git', 'file:////server/share')),
