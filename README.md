@@ -68,7 +68,9 @@ covers Windows, upgrading, removing and building from source.
 | Build and run it | `elisapkg run` |
 | Check it without building | `elisapkg check` |
 | Run its tests | `elisapkg test` |
+| Get its packages after cloning it | `elisapkg fetch` |
 | Use a library from a folder | `elisapkg add --path ../tools` |
+| Use a library from a Git repository | `elisapkg add --git URL` |
 | See what it depends on | `elisapkg tree` |
 | Install its program | `elisapkg install --path .` |
 
@@ -86,7 +88,7 @@ problem.
 | Page | Covers |
 | --- | --- |
 | [Installation](docs/installation.md) | Every way to install elisapkg on macOS, Linux and Windows |
-| [Getting started](docs/getting-started.md) | A first project, a library, a package archive and a workspace, step by step |
+| [Getting started](docs/getting-started.md) | A first project, a library, tests, sharing, installing and a workspace, step by step |
 | [Command reference](docs/commands.md) | Every command, JSON output and exit statuses |
 | [Troubleshooting](docs/troubleshooting.md) | Common problems and what to do about them |
 | [Manifest](docs/manifest.md) and [lockfile](docs/lockfile.md) | JSON schemas, targets, dependencies, and lockfile formats |
