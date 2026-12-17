@@ -32,12 +32,20 @@ def check_unusable_lock(app):
     conflicts = 'holds unresolved merge conflicts'
     newer = good.replace('"lock-version": 2', '"lock-version": 99')
     assert newer != good
-    for damaged, problem in (('garbage\n', unreadable), (good[:60], unreadable), (newer, unreadable), ('<<<<<<< HEAD\n' + good, conflicts)):
+    conflicted = '<<<<<<< HEAD\n' + good
+    for damaged, problem, advice in (('garbage\n', unreadable, 'or delete it'), (good[:60], unreadable, 'or delete it'),
+                                     (newer, unreadable, 'or delete it'), (conflicted, conflicts, 'run `elisapkg update`')):
         lock.write_text(damaged)
-        for command in (['build'], ['tree'], ['resolve'], ['resolve', '--locked'], ['resolve', '--offline'], ['update'], ['remove', 'util'], ['fetch']):
-            expect_failure(app, command, 3, 'error: elisapkg.lock ' + problem, 'restore it from version control, or delete it')
+        commands = (['build'], ['tree'], ['resolve'], ['resolve', '--locked'], ['resolve', '--offline'], ['update', 'util'], ['remove', 'util'], ['fetch'])
+        for command in commands + ((['update'],) if damaged != conflicted else ()):
+            expect_failure(app, command, 3, 'error: elisapkg.lock ' + problem, advice)
             assert lock.read_text() == damaged, command
     assert '"util"' in (app / 'elisapkg.json').read_text()
+    # `update` selects every version again, so it replaces a conflicted lock.
+    lock.write_text(conflicted)
+    updated = elisapkg(app, 'update')
+    assert updated.returncode == 0 and 'holds unresolved merge conflicts; selecting every version again' in updated.stderr, updated
+    assert lock.read_text() == good
     lock.unlink()
     assert elisapkg(app, 'resolve').returncode == 0 and lock.read_text() == good
 
