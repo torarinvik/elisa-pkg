@@ -1,0 +1,100 @@
+# `elisapkg run` in a workspace's own directory, where there is no package:
+# as Cargo does, it runs the program of the one member that has one, or of
+# the member whose program `--bin NAME` names.
+include "../../package/targets.elisa"
+include "../../platform.elisa"
+include "../../project/files.elisa"
+include "../../project/workspace/workspace_file.elisa"
+include "../../text/bytes.elisa"
+include "../output.elisa"
+include "../project_context.elisa"
+include "../status.elisa"
+include "./member_selection.elisa"
+include "./whole_workspace.elisa"
+
+module ProgramMember:
+    public:
+        # Whether `command` should look for its program among the members:
+        # it is `run`, and it names neither a package nor a project.
+        def applies(argument_count: i64, slots: cstr&&, command: cstr) -> bool can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            Platform::c_string_equal(command, "run") and not MemberSelection::requested(argument_count, slots) and not WholeWorkspace::requested(argument_count, slots) and not WholeWorkspace::has_manifest_path(argument_count, slots) and ProjectContext::between_packages()
+
+        # Find the directory of the member whose program runs. Returns the
+        # status to exit with when there is not exactly one, or null once
+        # `directory` is set. The current directory stays the same.
+        def find(argument_count: i64, slots: cstr&&, directory: mutable darray[u8]&) -> i64? can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global.Read:
+                status, returned = |directory|
+                    started: i64 = Platform::open_directory(".")
+                    found: i64? = find_from_workspace(program_name(argument_count, slots), directory)
+                    (found, started >= 0 and Platform::change_directory_to_descriptor(started) == 0 and Platform::close_file_descriptor(started) == 0)
+                if returned:
+                    status
+                else:
+                    CliOutput::write_error("error: the current directory cannot be opened again\n")
+                    CliStatus::operation_failed
+
+        # The arguments with `--manifest-path DIRECTORY` after the command.
+        def with_manifest_path(argument_count: i64, slots: cstr&&, directory: cstr) -> darray[cstr] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            [slots[index].cast[cstr] if index < 2 else "--manifest-path" if index == 2 else directory if index == 3 else slots[index - 2].cast[cstr] for index in 0..<(argument_count + 2)]
+
+    private:
+        # The value of `--bin` before any `--`, or nothing.
+        def program_name(argument_count: i64, slots: cstr&&) -> darray[u8] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            for index in 3..<argument_count |name: darray[u8] = []| -> name:
+                break name if Platform::c_string_equal(slots[index - 1].cast[cstr], "--")
+                name <- ByteText::with_bounded_text([], slots[index].cast[cstr]) if Platform::c_string_equal(slots[index - 1].cast[cstr], "--bin")
+
+        # Choose among the members the ones with a program, or with the
+        # program `wanted` when that is not empty.
+        def find_from_workspace(wanted: darray[u8]&, directory: mutable darray[u8]&) -> i64? can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global.Read:
+                root: mutable darray[u8] = []
+                members: mutable darray[u8] = []
+                ProjectContext::enter_enclosing_workspace()
+                return MemberSelection::unusable_workspace() if not ProjectFiles::canonical_existing_c_string_path(".", &root) or not ProjectWorkspace::read_members(&members)
+                # The packages that qualify, as `NAME, NAME`, and how many.
+                listed, count = |directory|
+                    for index in 0..<members.count |directory, text: mutable darray[u8] = [], count: usize = 0.usize(), start: usize = 0.usize()| -> (text, count):
+                        continue if members[index] != 0
+                        member_path: darray[u8] = ProjectFiles::path_join_bytes(root, ByteText::with_range([], members, start, index))
+                        start <- index + 1.usize()
+                        name: darray[u8] = qualifying_package(member_path, wanted)
+                        if name.count > 0.usize():
+                            directory <- member_path.clone() if count == 0.usize()
+                            text <- ByteText::with_text(text, ", ") if count > 0.usize()
+                            text <- ByteText::with_bytes(text, name)
+                            count <- count + 1.usize()
+                if count == 1.usize():
+                    null
+                else:
+                    reported(listed, count, wanted)
+
+        # The name of the package in `member_path` when it has a program, or
+        # the program `wanted`; otherwise nothing.
+        def qualifying_package(member_path: darray[u8]&, wanted: darray[u8]&) -> darray[u8] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            return [] if not ProjectContext::change_to_member(member_path)
+            name: darray[u8] = ProjectContext::package_name()
+            manifest: mutable darray[u8] = []
+            manifest <- manifest.resize(ProjectFiles::project_document_limit)
+            return [] if name.count == 0.usize() or not ProjectFiles::read_c_string_into("elisapkg.json", &manifest)
+            if ManifestTargets::names_with_kind(manifest, "bin") is programs:
+                qualifies: bool = programs.count > 0.usize() if wanted.count == 0.usize() else ByteText::contains_null_terminator_field(programs, wanted)
+                name if qualifies else []
+            else:
+                []
+
+        # Say why no single member was chosen.
+        def reported(listed: darray[u8]&, count: usize, wanted: darray[u8]&) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global.Read:
+                if count == 0.usize() and wanted.count == 0.usize():
+                    CliOutput::write_error("error: no package of this workspace has a bin target to run\n")
+                elif count == 0.usize():
+                    CliOutput::write_error("error: no package of this workspace has a bin target named `")
+                    CliOutput::write_bytes(2, wanted)
+                    CliOutput::write_error("`\n")
+                else:
+                    CliOutput::write_error("error: several packages of this workspace have a program: ")
+                    CliOutput::write_bytes(2, listed)
+                    CliOutput::write_error("\n\n  choose one with `-p NAME`\n")
+                CliStatus::usage

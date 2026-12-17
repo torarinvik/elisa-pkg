@@ -2,11 +2,13 @@
 """Check `--package NAME` (`-p`) and that new packages join their workspace.
 
 `-p` runs a command on one package of a workspace, from anywhere inside it, as
-if it were chosen with --manifest-path. `new` and `init` inside a workspace list
+if it were chosen with --manifest-path. Without it, `run` in the workspace's own
+directory uses the one member that has a program. `new` and `init` inside a workspace list
 the package in elisapkg-workspace.json and keep the rest of the file as it is.
 """
 import json
 import os
+import shutil
 import subprocess
 import tempfile
 from pathlib import Path
@@ -92,6 +94,23 @@ def check_selection(workspace: Path) -> None:
     assert 'there is no elisapkg-workspace.json' in elisapkg(workspace.parent, 'build', '-p', 'app', status=2).stderr
 
 
+def check_sole_program(workspace: Path) -> None:
+    # In the workspace's own directory, `run` uses the one member with a
+    # program, or the one whose program --bin names, as `cargo run` does.
+    (workspace / FILE).write_text('{"schema-version": 1, "members": []}\n')
+    elisapkg(workspace, 'new', 'shapes', '--lib')
+    assert 'has a bin target to run' in elisapkg(workspace, 'run', status=2).stderr
+    elisapkg(workspace, 'new', 'app')
+    (workspace / 'app/src/main.elisa').write_text('def main() -> i64:\n    7\n')
+    for arguments in (['run'], ['run', '--release', '--', 'x'], ['run', '--bin', 'app']):
+        elisapkg(workspace, *arguments, status=7)
+    elisapkg(workspace, 'new', 'tool')
+    several = elisapkg(workspace, 'run', status=2)
+    assert 'several packages of this workspace have a program: app, tool' in several.stderr, several
+    assert 'Hello, world!' in elisapkg(workspace, 'run', '--bin', 'tool').stdout
+    assert 'bin target named `nope`' in elisapkg(workspace, 'run', '--bin', 'nope', status=2).stderr
+
+
 def main() -> int:
     (ROOT / 'build').mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='workspace-members-', dir=ROOT / 'build') as directory:
@@ -99,6 +118,9 @@ def main() -> int:
         workspace.mkdir()
         check_new_members(workspace)
         check_selection(workspace)
+        shutil.rmtree(workspace)
+        workspace.mkdir()
+        check_sole_program(workspace)
     print('workspace members regression passed')
     return 0
 
