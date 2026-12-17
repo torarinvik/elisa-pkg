@@ -209,9 +209,12 @@ def check_lock_and_clean(work):
     result = subprocess.run([BIN, 'why', 'unlocked', '--locked'], cwd=unlocked, capture_output=True, text=True, timeout=120, check=False)
     assert result.returncode == 3 and 'elisapkg.lock does not exist, and --locked' in result.stderr, result
     assert not (unlocked / 'elisapkg.lock').exists()
-    # fetch says why it cannot verify instead of failing silently.
-    fetched = subprocess.run([BIN, 'fetch'], cwd=unlocked, capture_output=True, text=True, timeout=120, check=False)
+    # fetch writes a missing lock, as build does, but not with --locked.
+    fetched = subprocess.run([BIN, 'fetch', '--locked'], cwd=unlocked, capture_output=True, text=True, timeout=120, check=False)
     assert fetched.returncode == 3 and 'error: elisapkg.lock does not exist or cannot be read' in fetched.stderr, fetched
+    assert not (unlocked / 'elisapkg.lock').exists()
+    fetched = subprocess.run([BIN, 'fetch'], cwd=unlocked, capture_output=True, text=True, timeout=120, check=False)
+    assert fetched.returncode == 0 and (unlocked / 'elisapkg.lock').exists(), fetched
     (unlocked / 'elisapkg.lock').write_text('not a lock\n')
     fetched = subprocess.run([BIN, 'fetch'], cwd=unlocked, capture_output=True, text=True, timeout=120, check=False)
     assert fetched.returncode == 3 and 'error: elisapkg.lock is not a lockfile this version of elisapkg can read' in fetched.stderr, fetched

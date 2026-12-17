@@ -81,6 +81,10 @@ change behaviour.
 
 ### Changed
 
+- `fetch` writes a missing elisapkg.lock, and brings one that locks only local
+  and Git packages up to date first, as `build` and `cargo fetch` do, instead of
+  asking for `elisapkg resolve`. A lock of registry releases is still only
+  checked, and `--locked` and `--frozen` still refuse to change any lock.
 - On a terminal, `build`, `run`, `check`, `test` and `install` show
   `compiling NAME (KIND)...` while the compiler runs, and replace it with the
   result. Pipes and logs get the same lines as before.
