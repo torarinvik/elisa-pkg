@@ -8,6 +8,8 @@ change behaviour.
 
 ### Added
 
+- `tree --depth N` draws only N levels of dependencies below the root, as
+  `cargo tree --depth` does.
 - `new` and `init` start a Git repository in the package, as Cargo does, unless it
   is already inside one or Git is not installed. `--vcs none` starts none.
 - A dependency can come from a Git repository: `add --git URL`, with `--tag`,
