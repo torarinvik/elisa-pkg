@@ -77,6 +77,8 @@ change behaviour.
 
 ### Changed
 
+- A failed test says why on its own line, `test NAME ... FAILED (exit status 3)` or
+  `FAILED (did not build)`, instead of in a separate error before it.
 - On macOS, `build`, `run` and `tree` take a fraction of the time when nothing has
   to be compiled and the project uses local packages: about 0.15 s instead of
   0.5 s with six of them. Finding a package's real path no longer reads every

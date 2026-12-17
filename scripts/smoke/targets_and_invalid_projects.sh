@@ -88,7 +88,7 @@ EOF
     test "$?" -eq 3
   fi
   grep -qx 'test result: FAILED. 2 passed; 1 failed' "$TEST_TMP/test-all.out"
-  grep -qx 'test broken ... FAILED' "$TEST_TMP/test-all.out"
+  grep -qx 'test broken ... FAILED (exit status 3)' "$TEST_TMP/test-all.out"
   grep -qx 'test more ... ok' "$TEST_TMP/test-all.out"
   grep -qx 'error: test target broken failed' "$TEST_TMP/test-all.err"
   test -x .elisapkg/build/more
