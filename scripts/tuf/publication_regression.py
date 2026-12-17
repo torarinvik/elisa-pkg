@@ -90,9 +90,9 @@ def package(version: str = "1.0.0", **changes: object) -> bytes:
     return release(manifest(version, package=ELISA, **changes))
 
 
-def target(archive: bytes, version: str, status: str = "published", dependencies: tuple[tuple[str, str], ...] = ()) -> tuple[str, dict[str, object]]:
+def target(archive: bytes, version: str, status: str = "published", dependencies: tuple[tuple[str, str], ...] = (), description: str = "") -> tuple[str, dict[str, object]]:
     digest = hashlib.sha256(archive).hexdigest()
-    details = {"schema-version": 1, "registry": "main", "package": "alpha", "version": version, "elisa": ELISA["elisa"], "archive-format": "ustar-v1", "status": status,
+    details = {"schema-version": 2, "description": description, "registry": "main", "package": "alpha", "version": version, "elisa": ELISA["elisa"], "archive-format": "ustar-v1", "status": status,
                "dependencies": [{"registry": "main", "package": name, "requirement": requirement} for name, requirement in dependencies]}
     return f"packages/alpha/{version}/{digest}.tar", {"length": len(archive), "hashes": {"sha256": digest}, "custom": {"elisapkg": details}}
 
