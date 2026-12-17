@@ -293,7 +293,9 @@ def main():
         print('skipped: Git dependencies need git')
         return
     (ROOT / 'build').mkdir(exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=ROOT / 'build') as temporary:
+    # A space and a letter outside ASCII in every path: `add --git FOLDER`
+    # must turn them into a file address that Git reads back.
+    with tempfile.TemporaryDirectory(prefix='git dependencies é.', dir=ROOT / 'build') as temporary:
         trial = Trial(Path(temporary).resolve())
         base = trial.library('base')
         trial.commit(base)

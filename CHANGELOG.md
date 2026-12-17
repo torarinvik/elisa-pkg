@@ -183,6 +183,10 @@ change behaviour.
 
 ### Fixed
 
+- `add --git FOLDER` works when the folder's path holds a space or a letter
+  outside ASCII, as `~/My Projects/util` does. The folder's address in
+  `elisapkg.json` spells such bytes as `%20` and similar, which Git reads
+  back.
 - When the project's lock file cannot be opened, the error says so instead of
   blaming another elisapkg command.
 - When `new` or `init` refuses a folder that other users can change, the message
