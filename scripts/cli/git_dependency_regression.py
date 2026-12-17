@@ -303,8 +303,11 @@ def main():
         return
     (ROOT / 'build').mkdir(exist_ok=True)
     # A space and a letter outside ASCII in every path: `add --git FOLDER`
-    # must turn them into a file address that Git reads back.
-    with tempfile.TemporaryDirectory(prefix='git dependencies é.', dir=ROOT / 'build') as temporary:
+    # must turn them into a file address that Git reads back. The Elisa
+    # compiler cannot open a source file whose path holds a letter outside
+    # ASCII on Windows yet, so there the folder name has only the space.
+    prefix = 'git dependencies.' if WINDOWS else 'git dependencies é.'
+    with tempfile.TemporaryDirectory(prefix=prefix, dir=ROOT / 'build') as temporary:
         trial = Trial(Path(temporary).resolve())
         base = trial.library('base')
         trial.commit(base)
