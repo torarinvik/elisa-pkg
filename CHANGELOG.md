@@ -187,6 +187,17 @@ change behaviour.
 
 ### Fixed
 
+- `add --git FOLDER` works when the folder's path holds a space or a letter
+  outside ASCII, as `~/My Projects/util` does. The folder's address in
+  `elisapkg.json` spells such bytes as `%20` and similar, which Git reads
+  back.
+- `add --git FOLDER` with a folder that does not exist says "there is no
+  folder at `FOLDER`" instead of calling it an invalid address.
+- On Windows, environment variables holding letters outside ASCII are read and
+  set correctly. elisapkg used the C library's code-page functions, so a
+  profile folder such as `C:\Users\Jürgen`, or a project in a folder named
+  with such letters, reached elisapkg and Git spelled differently, and Git
+  dependencies failed there.
 - When the project's lock file cannot be opened, the error says so instead of
   blaming another elisapkg command.
 - When `new` or `init` refuses a folder that other users can change, the message

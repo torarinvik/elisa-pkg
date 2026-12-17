@@ -5,6 +5,7 @@
 # which the rest of the Windows layer opens as `C:/Users/me`. Lists such as PATH
 # and other values read unchanged. HOME is the user's profile directory.
 include "./posix_status.elisa"
+include "./text_and_errors.elisa"
 
 static if ELISA_TARGET_OS_WINDOWS:
     module WindowsEnvironment:
@@ -15,13 +16,57 @@ static if ELISA_TARGET_OS_WINDOWS:
                 # The profile comes first: an MSYS2 shell sets HOME to a folder
                 # in C:\msys64, which every account can change.
                 if text_equals(name, "HOME"):
-                    if windows_crt_environment("USERPROFILE") is profile:
+                    if raw_value("USERPROFILE") is profile:
                         return translated(profile.cast[cstr] can Unsafe.PointerCast)
-                if windows_crt_environment(name) is found:
+                if raw_value(name) is found:
                     return translated(found.cast[cstr] can Unsafe.PointerCast)
                 null
 
+            # The value of `name` as it is set, in UTF-8 memory that stays valid
+            # for the rest of the process, or null when it is not set. Windows
+            # keeps the environment in UTF-16; the C library's `getenv` would
+            # give it in the ANSI code page, which spells a profile folder such
+            # as C:\Users\Jürgen differently.
+            def raw_value(name: cstr) -> u8&? can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+                wide_name: mutable darray[u16] = []
+                value_of(wide_name) if WindowsText::wide_text(name, &wide_name) else null
+
+            # Set `name` to `value`, or remove it when `value` is empty, for this
+            # process and the programs it starts. 0 on success.
+            def set_value(name: cstr, value: cstr) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+                wide_name: mutable darray[u16] = []
+                wide_value: mutable darray[u16] = []
+                valid: bool = WindowsText::wide_text(name, &wide_name) and WindowsText::wide_text(value, &wide_value)
+                windows_set_crt_wide_environment(((&wide_name[0]).cast[void&]), ((&wide_value[0]).cast[void&])) if valid else -1
+
         private:
+            # The value of the variable whose NUL-terminated UTF-16 name is
+            # `wide_name`. The first call asks for the size, counting the final
+            # NUL; the second fills a buffer of that size.
+            def value_of(wide_name: darray[u16]&) -> u8&? can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+                units: mutable darray[u16] = [0]
+                needed: u32 = windows_environment_variable(((&wide_name[0]).cast[void&]), ((&units[0]).cast[mutable void&]), 0)
+                units.resize(needed.usize() + 1.usize())
+                filled(units, windows_environment_variable(((&wide_name[0]).cast[void&]), ((&units[0]).cast[mutable void&]), needed), needed)
+
+            # The first `written` of `units` in UTF-8, in memory that is never
+            # freed, or null when the variable is not set or changed between
+            # the two calls, which `written` not fitting in `needed` shows.
+            def filled(units: darray[u16]&, written: u32, needed: u32) -> u8&? can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+                text: mutable darray[u8] = []
+                copied(text) if written > 0 and written < needed and WindowsText::utf8_from_wide_text(((&units[0]).cast[void&]), written.usize(), &text) else null
+
+            # `text` as a NUL-terminated copy that is never freed, or null when
+            # there is no memory for it.
+            def copied(text: darray[u8]&) -> u8&? can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+                if windows_allocate(text.count + 1.usize()) is copy:
+                    bytes: mutable u8& = copy.cast[mutable u8&] can Unsafe.PointerCast
+                    for index in 0..<text.count |bytes|:
+                        bytes[index] <- text[index]
+                    bytes[text.count] <- 0
+                    return bytes.cast[u8&] can Unsafe.PointerCast
+                null
+
             # `text` itself, or a new rooted copy when it is one drive path.
             def translated(text: cstr) -> u8&? can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
                 return text.cast[u8&] can Unsafe.PointerCast if not single_drive_path(text)

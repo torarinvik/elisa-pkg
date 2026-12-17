@@ -36,8 +36,15 @@ class Trial:
         return self.git(repository, 'rev-parse', 'HEAD')
 
     def run(self, directory, *arguments, status=0, **environment):
-        result = subprocess.run([BIN, *arguments], cwd=directory, env={**self.environment, **environment}, capture_output=True, text=True, timeout=300, check=False)
+        raw = subprocess.run([BIN, *arguments], cwd=directory, env={**self.environment, **environment}, capture_output=True, timeout=300, check=False)
+        # elisapkg writes UTF-8 even where folder names hold letters outside
+        # ASCII; text in a Windows code page would not decode.
+        streams = [raw.stdout, raw.stderr]
+        valid = all(not stream or stream.decode('utf-8', 'ignore').encode() == stream for stream in streams)
+        stdout, stderr = (stream.decode('utf-8', 'backslashreplace').replace('\r\n', '\n') for stream in streams)
+        result = subprocess.CompletedProcess(raw.args, raw.returncode, stdout, stderr)
         assert result.returncode == status, (arguments, status, result)
+        assert valid, (arguments, 'wrote text that is not UTF-8', result)
         return result
 
     def library(self, name):
@@ -161,7 +168,9 @@ def check_refusals(trial, app, util, base):
         ('holds a user name or password', 2, ('--git', 'https://me:secret@example.invalid/x')),
         ('holds a user name or password', 2, ('--git', 'https://token@example.invalid/x')),
         ('is not the address of a Git repository', 2, ('--git', 'http://example.invalid/x')),
-        ('is not the address of a Git repository', 2, ('--git', 'ext::sh -c true')),
+        # Without `://`, an address is taken as a folder.
+        ('there is no folder at `ext::sh -c true`', 2, ('--git', 'ext::sh -c true')),
+        ('there is no folder at `missing-folder`', 2, ('--git', 'missing-folder')),
         # Windows would sign in to these servers.
         ('is not the address of a Git repository', 2, ('--git', 'file://server/share')),
         ('is not the address of a Git repository', 2, ('--git', 'file:////server/share')),
@@ -293,7 +302,12 @@ def main():
         print('skipped: Git dependencies need git')
         return
     (ROOT / 'build').mkdir(exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=ROOT / 'build') as temporary:
+    # A space and a letter outside ASCII in every path: `add --git FOLDER`
+    # must turn them into a file address that Git reads back. The Elisa
+    # compiler cannot open a source file whose path holds a letter outside
+    # ASCII on Windows yet, so there the folder name has only the space.
+    prefix = 'git dependencies.' if WINDOWS else 'git dependencies é.'
+    with tempfile.TemporaryDirectory(prefix=prefix, dir=ROOT / 'build') as temporary:
         trial = Trial(Path(temporary).resolve())
         base = trial.library('base')
         trial.commit(base)
