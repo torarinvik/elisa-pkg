@@ -54,7 +54,8 @@ workspace or at a directory that other users can write to.
 `elisapkg.json`. In a [workspace](getting-started.md#work-on-several-packages-at-once),
 `-p NAME` selects one package by its name, and `--workspace` runs a command in
 all of them. In the workspace's own directory, `build`, `test` and the other
-commands that fit every package do so without `--workspace`.
+commands that fit every package do so without `--workspace`, and `run` starts
+the program of the one member that has a program, or the one `--bin NAME` names.
 
 ## Messages and output
 

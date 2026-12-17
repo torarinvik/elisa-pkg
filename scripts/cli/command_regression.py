@@ -519,7 +519,8 @@ with tempfile.TemporaryDirectory(prefix='cli-review-', dir=ROOT / 'build') as di
     for folder in (workspace, workspace / 'notes'):
         implied = subprocess.run([BIN, 'check-manifest', '--color', 'never'], cwd=folder, capture_output=True, text=True, timeout=120, check=True)
         assert (implied.stdout, implied.stderr) == (checked.stdout, checked.stderr), (folder, implied)
-        for arguments in (['run'], ['build', '--bin', 'app'], ['tree', '--json'], ['add', 'x'], ['metadata']):
+        # `run` uses the one member with a program; workspace_members_regression.py covers it.
+        for arguments in (['build', '--bin', 'app'], ['tree', '--json'], ['add', 'x'], ['metadata']):
             unspecified = subprocess.run([BIN, *arguments], cwd=folder, capture_output=True, text=True, timeout=120, check=False)
             assert unspecified.returncode == 2 and 'this is a workspace, not a package' in unspecified.stderr, (folder, unspecified)
     run([BIN, 'resolve', '--workspace'], cwd=workspace, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
