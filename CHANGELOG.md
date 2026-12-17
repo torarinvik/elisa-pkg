@@ -8,6 +8,8 @@ change behaviour.
 
 ### Added
 
+- `new` and `init` start a Git repository in the package, as Cargo does, unless it
+  is already inside one or Git is not installed. `--vcs none` starts none.
 - A dependency can come from a Git repository: `add --git URL`, with `--tag`,
   `--branch` or `--rev` to choose the commit. `elisapkg.json` records the exact
   commit, and `cache gc` removes the ones no longer used.

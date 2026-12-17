@@ -25,6 +25,9 @@ The last command builds the program and starts it, and it prints `Hello, world!`
   and which packages it uses.
 - `.gitignore` keeps `.elisapkg/` out of Git. That folder holds what elisapkg builds.
 
+`new` also started a Git repository in `hello`, as `cargo new` does, unless the
+folder was already inside one. Give `--vcs none` to start none.
+
 `run` also wrote `elisapkg.lock`, the **lockfile**. It records exactly what the
 project was built from, so that it builds the same way on another computer. elisapkg
 keeps it up to date, and you never edit it.

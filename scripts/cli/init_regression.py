@@ -2,7 +2,9 @@
 """Check `elisapkg init` in a directory that exists: it names the package after
 the directory or --name, keeps an ignore file and an entry file that are
 there, makes a library of a directory with only src/lib.elisa, refuses bad
-names, a second run and a linked entry, and writes nothing when it refuses."""
+names, a second run and a linked entry, and writes nothing when it refuses.
+`new` and `init` start a Git repository unless the folder is inside one or
+`--vcs none` is given."""
 import json
 import subprocess
 import tempfile
@@ -59,5 +61,29 @@ with tempfile.TemporaryDirectory(prefix='cli-init-', dir=ROOT / 'build') as dire
                             timeout=120, check=False)
     assert linked.returncode == 2 and 'is not a regular file' in linked.stderr, linked
     assert not (work / 'linked/elisapkg.json').exists()
+    # A package inside a Git repository gets no repository of its own.
+    run(['git', 'init', '--quiet', work / 'outer'])
+    run([BIN, 'new', 'nested'], cwd=work / 'outer', stdout=subprocess.DEVNULL)
+    assert not (work / 'outer/nested/.git').exists()
+    refused = subprocess.run([BIN, 'new', 'other', '--vcs', 'svn'], cwd=work, capture_output=True,
+                             text=True, timeout=120, check=False)
+    assert refused.returncode == 2 and '--vcs takes git or none' in refused.stderr, refused
+
+
+def inside_repository(path):
+    return any((folder / '.git').exists() for folder in [path, *path.parents])
+
+
+# A repository is started only where there is none yet.
+with tempfile.TemporaryDirectory(prefix='cli-init-git-') as directory:
+    work = Path(directory).resolve()
+    if not inside_repository(work):
+        run([BIN, 'new', 'started'], cwd=work, stdout=subprocess.DEVNULL)
+        assert (work / 'started/.git').is_dir()
+        run([BIN, 'new', 'plain', '--vcs', 'none'], cwd=work, stdout=subprocess.DEVNULL)
+        assert not (work / 'plain/.git').exists()
+        (work / 'existing').mkdir()
+        run([BIN, 'init', '--vcs=none'], cwd=work / 'existing', stdout=subprocess.DEVNULL)
+        assert not (work / 'existing/.git').exists()
 
 print('init regression passed')
