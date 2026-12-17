@@ -125,8 +125,9 @@ def check_changed_sources(trial, app, second):
     for arguments in (('build',), ('resolve', '--offline'), ('tree',)):
         trial.refused(app, 'the sources of `util` from Git were changed in', *arguments, status=3)
     assert (app / 'elisapkg.lock').read_bytes() == lock
-    trial.run(app, 'fetch')
-    assert library.read_bytes() == original
+    fetched = trial.run(app, 'fetch')
+    assert library.read_bytes() == original and fetched.stdout == 'the sources match elisapkg.lock\n', fetched
+    assert fetched.stderr == f'downloaded util at commit {second}\n' and trial.run(app, 'fetch').stderr == '', fetched
     library.write_bytes(original + b'# changed\n')
     trial.run(app, 'resolve')
     assert library.read_bytes() == original and (app / 'elisapkg.lock').read_bytes() == lock
