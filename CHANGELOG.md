@@ -77,6 +77,10 @@ change behaviour.
 
 ### Changed
 
+- On macOS, `build`, `run` and `tree` take a fraction of the time when nothing has
+  to be compiled and the project uses local packages: about 0.15 s instead of
+  0.5 s with six of them. Finding a package's real path no longer reads every
+  directory above it.
 - `new` on a directory that already holds a package says so instead of suggesting
   `init`, and a bad `--name` is no longer blamed on the directory.
 - `elisapkg help` groups the commands by task, and several summaries say more plainly

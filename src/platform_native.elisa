@@ -141,12 +141,45 @@ module PlatformNative:
         def fchdir(file_descriptor: i64) -> i64:
             0 if native_fchdir(file_descriptor) == 0 else -NativeErrors::error_code()
 
+        # `path` below the current directory as a NUL-terminated absolute
+        # path, or nothing when it is absolute already or that fails. On macOS
+        # realpath finds the current directory of a relative path by reading
+        # every directory above it, entry by entry, which takes milliseconds
+        # in a large one such as /private/tmp; the open directory's own path
+        # is asked for instead. Other systems have a fast getcwd.
+        static if ELISA_TARGET_OS_MACOS:
+            def absolute_path(path: cstr) -> darray[u8] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+                return [] if path[0].u8() == 47 or native_strlen(path) == 0.usize()
+                _, current, asked =
+                    directory: i64 = native_open(".", flag_close_on_exec, 0)
+                    return [] if directory < 0
+                    current: mutable darray[u8] = []
+                    current.resize(maximum_macos_path_bytes)
+                    asked: i64 = native_fcntl(directory, macos_get_path, ((&current[0]).cast[mutable u8&] can Unsafe.PointerCast))
+                    (native_close(directory), current, asked)
+                if asked < 0:
+                    []
+                else:
+                    # The directory, `/`, and `path` with its NUL byte.
+                    length: usize = native_strlen((&current[0]).cast[cstr] can Unsafe.PointerCast)
+                    [current[index] if index < length else 47.u8() if index == length else path[index - length - 1.usize()].u8() for index in 0..<(length + native_strlen(path) + 2.usize())]
+        static else:
+            def absolute_path(path: cstr) -> darray[u8] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+                _ = path
+                []
+
+        # fcntl's F_GETPATH, and the size of the path it writes.
+        const macos_get_path: i64 = 50
+        const maximum_macos_path_bytes: usize = 1024.usize()
+
         def realpath(path: cstr, resolved: mutable darray[u8]&) -> cstr? can[Unsafe.PointerCast]:
             resolved[0] <- 0 if resolved.count > 0.usize()
             return null if:
                 resolved.count == 0 or resolved.count > 4096.usize()
                 native_strlen(path) > 4096.usize()
-            found: u8&? = native_realpath(path, null)
+            found: u8&? =
+                absolute: darray[u8] = absolute_path(path)
+                native_realpath(path if absolute.count == 0.usize() else ((&absolute[0]).cast[cstr] can Unsafe.PointerCast), null)
             if found is canonical:
                 length: usize = native_strlen(canonical.cast[cstr] can Unsafe.PointerCast)
                 if length + 1.usize() <= resolved.count:
