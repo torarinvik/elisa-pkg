@@ -1,5 +1,5 @@
-# `elisapkg test`: build and run test targets. `--test NAME` runs one test
-# target. Without it every test target runs in manifest order, even after a
+# `elisapkg test`: build and run test targets. `test NAME...` or `--test NAME`
+# runs the named ones. Without a name every test target runs in manifest order, even after a
 # failure, as `cargo test --no-fail-fast` does. Each target ends with
 # `test NAME ... ok` or `FAILED`, and a summary counts them and names the
 # targets that failed.
@@ -18,7 +18,7 @@ include "../messages/problems.elisa"
 
 module TestCommand:
     public:
-        # Run `test [--test NAME] [-- ARGS...]` in the project at `start`.
+        # Run `test [NAME...] [--test NAME] [-- ARGS...]` in the project at `start`.
         def run(argument_count: i64, slots: cstr&&, start: darray[u8]&, options: Model::CommandOptions) -> CliStatus::ExitStatus can[Global{Read,Write}, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             can Global{Read,Write}:
                 raw: mutable darray[u8] = []
@@ -28,10 +28,9 @@ module TestCommand:
                     CliProblem::missing_manifest()
                 elif not ProjectManifest::validate(raw, &name, &version):
                     CliProblem::invalid_manifest()
-                elif Platform::c_string_length(options.target_name) > 0.usize():
-                    run_named(argument_count, slots, start, options, raw)
                 else:
-                    run_every(argument_count, slots, start, options, raw)
+                    requested: darray[cstr] = requested_names(argument_count, slots)
+                    run_every(argument_count, slots, start, options, raw) if requested.count == 0.usize() else run_named(argument_count, slots, start, options, raw, requested)
 
     private:
         # The outcome of running several test targets: how many passed, the
@@ -43,21 +42,29 @@ module TestCommand:
             failed_names: darray[u8]
             first_failure: i64
 
-        # Run the test target `options` names; naming a target that is not a
-        # test target is an error.
-        def run_named(argument_count: i64, slots: cstr&&, start: darray[u8]&, options: Model::CommandOptions, raw: darray[u8]&) -> CliStatus::ExitStatus can[Global{Read,Write}, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+        # The test targets named before any `--`, directly or with `--test`.
+        def requested_names(argument_count: i64, slots: cstr&&) -> darray[cstr] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            while index < argument_count |index: i64 = 2, names: darray[cstr] = []| -> names:
+                argument: cstr = slots[index].cast[cstr]
+                break names if Platform::c_string_equal(argument, "--")
+                names <- names.push(argument) if argument[0].u8() != 45
+                # The values of these two options name no target.
+                index <- index + (2 if Platform::c_string_equal(argument, "--color") or Platform::c_string_equal(argument, "--profile") else 1)
+
+        # Run the test targets in `requested`, each once and in that order.
+        # Nothing runs when one of them is not a test target.
+        def run_named(argument_count: i64, slots: cstr&&, start: darray[u8]&, options: Model::CommandOptions, raw: darray[u8]&, requested: darray[cstr]&) -> CliStatus::ExitStatus can[Global{Read,Write}, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             can Global{Read,Write}:
-                selected_name: mutable darray[u8] = []
-                selected_kind: mutable darray[u8] = []
-                selected_entry: mutable darray[u8] = []
-                if not ManifestTargets::select_target(raw, options.target_name, "test", &selected_name, &selected_kind, &selected_entry) or not ByteText::equal_text(selected_kind, "test"):
-                    BuildTarget::no_matching_target(options, raw)
+                if ManifestTargets::test_target_names(raw) is declared:
+                    names: darray[u8] =
+                        for index in 0..<requested.count |chosen: mutable darray[u8] = []| -> chosen:
+                            name: darray[u8] = ByteText::with_text([], requested[index])
+                            if not ByteText::contains_null_terminator_field(declared, name):
+                                return BuildTarget::no_matching_target(Model::CommandOptions{locked: options.locked, offline: options.offline, frozen: options.frozen, json: options.json, verbose: options.verbose, profile: options.profile, target_name: requested[index], target_kind: "test"}, raw)
+                            ByteText::append_terminated(&chosen, name) if not ByteText::contains_null_terminator_field(chosen, name)
+                    reported(run_each(argument_count, slots, start, options, names))
                 else:
-                    terminated_name: darray[u8] =
-                        text: mutable darray[u8] = ByteText::with_text([], options.target_name)
-                        text <- text.push(0)
-                        text
-                    reported(with_result(Summary{passed: 0.u64(), failed: 0.u64(), failed_names: [], first_failure: CliStatus::success}, terminated_name, run_target(argument_count, slots, start, options, terminated_name)))
+                    CliProblem::invalid_manifest()
 
         # Run every test target. A project without test targets has nothing to
         # run, which is not an error.

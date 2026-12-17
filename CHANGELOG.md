@@ -11,6 +11,7 @@ change behaviour.
 - A dependency can come from a Git repository: `add --git URL`, with `--tag`,
   `--branch` or `--rev` to choose the commit. `elisapkg.json` records the exact
   commit, and `cache gc` removes the ones no longer used.
+- `test NAME...` runs the test targets with those names, as `--test NAME` does for one.
 - `install --git URL` installs a program from a Git repository.
 - Both find a package by name in a repository that holds several.
 - The installer tries a download again when the connection fails.

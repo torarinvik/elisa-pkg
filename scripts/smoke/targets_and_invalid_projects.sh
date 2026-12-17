@@ -94,6 +94,18 @@ EOF
   test -x .elisapkg/build/more
   "$BIN" test --test more >"$TEST_TMP/test-one.out"
   printf '%s\n' 'test more ... ok' 'test result: ok. 1 passed; 0 failed' | cmp -s - "$TEST_TMP/test-one.out"
+  # Names on their own choose tests too: each runs once, in the given order.
+  # One that is no test target keeps the others from running.
+  "$BIN" test more checks --test more --color never -- checks >"$TEST_TMP/test-named.out"
+  printf '%s\n' 'test more ... ok' 'test checks ... ok' 'test result: ok. 2 passed; 0 failed' | cmp -s - "$TEST_TMP/test-named.out"
+  if "$BIN" test more tool >"$TEST_TMP/test-wrong.out" 2>"$TEST_TMP/test-wrong.err"; then
+    echo "test accepted a target that is not a test" >&2
+    exit 1
+  else
+    test "$?" -eq 2
+  fi
+  test ! -s "$TEST_TMP/test-wrong.out"
+  grep -F 'has no test target named `tool`' "$TEST_TMP/test-wrong.err" >/dev/null
   "$BIN" run --bin tool -- >/dev/null
   # Short flags before `--` are elisapkg's; after it they are the program's.
   "$BIN" run -q -r --bin tool -- -q -v >/dev/null
