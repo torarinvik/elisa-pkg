@@ -395,48 +395,17 @@ with tempfile.TemporaryDirectory(prefix='cli-review-', dir=ROOT / 'build') as di
     for arguments in (['new'], ['new', work / 'fresh'], ['new', work / 'hello-world']):
         refused = subprocess.run([BIN, *arguments], capture_output=True, text=True, timeout=120, check=False)
         assert refused.returncode == 2 and refused.stderr.startswith('error: '), refused
-    assert 'already exists' in refused.stderr and 'elisapkg init PATH' in refused.stderr, refused
-    (work / 'here').mkdir()
-    (work / 'here/.gitignore').write_text('kept\n')
-    run([BIN, 'init', '--lib'], cwd=work / 'here', stdout=subprocess.DEVNULL)
-    assert (work / 'here/.gitignore').read_text() == 'kept\n'
-    here_manifest = json.loads((work / 'here/elisapkg.json').read_text())
-    assert here_manifest['package']['name'] == 'here', here_manifest
-    assert here_manifest['targets'][0]['kind'] == 'lib', here_manifest
-    run([BIN, 'init', work / 'Mixed_Case', '--name', 'chosen'], stdout=subprocess.DEVNULL)
-    assert json.loads((work / 'Mixed_Case/elisapkg.json').read_text())['package']['name'] == 'chosen'
-    for arguments in ([work / 'Bad_Name'], [work / 'other', '--name', 'Bad'],
-                      [work / 'other', '--name'], [work / 'other', '--name', 'a', '--name', 'b']):
-        refused = subprocess.run([BIN, 'init', *arguments], capture_output=True, text=True,
-                                 timeout=120, check=False)
-        assert refused.returncode == 2 and 'error:' in refused.stderr, (arguments, refused)
-    assert not (work / 'Bad_Name').exists() and not (work / 'other').exists()
-    # Running init again names the file that is in the way and writes nothing.
-    again = subprocess.run([BIN, 'init'], cwd=work / 'here', capture_output=True, text=True,
-                           timeout=120, check=False)
-    assert again.returncode == 2, again
-    assert 'elisapkg.json` already exists; this directory already holds a package' in again.stderr, again
-    # As `cargo init` does, init keeps an existing entry file, and a
-    # directory with only src/lib.elisa becomes a library.
-    (work / 'adopted/src').mkdir(parents=True)
-    (work / 'adopted/src/main.elisa').write_text('kept\n')
-    adopted = subprocess.run([BIN, 'init', work / 'adopted'], capture_output=True, text=True,
-                             timeout=120, check=True)
-    assert 'keeping the existing src/main.elisa' in adopted.stdout, adopted
-    assert (work / 'adopted/src/main.elisa').read_text() == 'kept\n'
-    assert json.loads((work / 'adopted/elisapkg.json').read_text())['targets'][0]['kind'] == 'bin'
-    (work / 'shapes/src').mkdir(parents=True)
-    (work / 'shapes/src/lib.elisa').write_text('kept\n')
-    run([BIN, 'init', work / 'shapes'], stdout=subprocess.DEVNULL)
-    assert json.loads((work / 'shapes/elisapkg.json').read_text())['targets'][0]['kind'] == 'lib'
-    assert not (work / 'shapes/src/main.elisa').exists()
-    # A link at the entry path is never followed or replaced.
-    (work / 'linked/src').mkdir(parents=True)
-    (work / 'linked/src/main.elisa').symlink_to(work / 'adopted/src/main.elisa')
-    linked = subprocess.run([BIN, 'init', work / 'linked'], capture_output=True, text=True,
-                            timeout=120, check=False)
-    assert linked.returncode == 2 and 'is not a regular file' in linked.stderr, linked
-    assert not (work / 'linked/elisapkg.json').exists()
+    # A directory that holds a package is not sent to `init`, which would refuse it too.
+    assert 'already exists' in refused.stderr and 'it already holds a package' in refused.stderr, refused
+    assert 'init' not in refused.stderr, refused
+    (work / 'plain').mkdir()
+    refused = subprocess.run([BIN, 'new', work / 'plain'], capture_output=True, text=True, timeout=120, check=False)
+    assert refused.returncode == 2 and 'elisapkg init PATH' in refused.stderr, refused
+    # A name given with --name is not blamed on the directory.
+    for arguments, explained in ((['new', work / 'Named'], True), (['new', work / 'named', '--name', 'Named'], False)):
+        refused = subprocess.run([BIN, *arguments], capture_output=True, text=True, timeout=120, check=False)
+        assert refused.returncode == 2 and '`--name named`' in refused.stderr, refused
+        assert ('named after its directory' in refused.stderr) == explained, refused
 
     # `run` keeps standard output for the program: progress messages such
     # as `built ...` go to standard error, as Cargo's do.

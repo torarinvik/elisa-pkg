@@ -75,6 +75,8 @@ change behaviour.
 
 ### Changed
 
+- `new` on a directory that already holds a package says so instead of suggesting
+  `init`, and a bad `--name` is no longer blamed on the directory.
 - `elisapkg help` groups the commands by task, and several summaries say more plainly
   what a command does.
 - When a build fails because a test does not include its own library, or because code
