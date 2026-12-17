@@ -79,6 +79,9 @@ change behaviour.
 
 ### Changed
 
+- `add --git` and `install --git` take the folder of a repository on this
+  computer, such as `../util`, as `git clone` does, and record it as a `file://`
+  address. A relative folder starts where `elisapkg` was started.
 - Installing a toolchain bundle no longer needs `export ELISA_ALLOW_STALE_STAGE1=1`:
   the `elisapkg` and `elisac-stage1` commands the installer writes set it. Earlier
   installations get the new commands when they are upgraded.

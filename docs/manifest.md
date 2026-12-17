@@ -84,7 +84,9 @@ Dependency objects select exactly one source. A local dependency uses `{"path":"
   same `add` command again.
 - **`git` is an `https://`, `ssh://` or `file://` address** without a user name or
   password (for `ssh://`, a user name is allowed). A `file://` address names a
-  folder on this computer, as in `file:///home/me/util`, not on a server. Private repositories work when
+  folder on this computer, as in `file:///home/me/util`, not on a server.
+  `add --git` and `install --git` also take the folder itself, such as
+  `../util`, and record it as a `file://` address. Private repositories work when
   `git clone` can reach them without asking you for a password.
 - **`path` names the package's folder**, such as `"path": "libs/util"`. Leave it out
   for a package in the repository's top folder. For a repository with several
