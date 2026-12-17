@@ -122,11 +122,11 @@ with `--path` has to be in the same place on the other computer too.
 
 ## Install the program
 
-This installs `hello` as a command, with optimizations on:
+This builds an optimized `hello` and installs it as a command:
 
 ```sh
 cd ../hello
-elisapkg install --path . --release
+elisapkg install --path .
 hello
 elisapkg uninstall hello
 ```

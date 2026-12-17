@@ -255,11 +255,14 @@ PY
   ELISAPKG_INSTALL_PREFIX="$PREFIX" "$BIN" install --list | grep -E "^app [0-9]+\.[0-9]+\.[0-9]+  $PREFIX/bin/app\$" >/dev/null
   test -x "$PREFIX/bin/app"
   ELISAPKG_INSTALL_PREFIX="$PREFIX" "$PREFIX/bin/app"
+  # Installing makes a release build unless another profile is named.
+  cmp "$PREFIX/bin/app" .elisapkg/build/release/app
   # A second install replaces the first, from here or by the project's path,
   # with any profile.
   ELISAPKG_INSTALL_PREFIX="$PREFIX" "$BIN" install --local --release 2>/dev/null >"$TEST_TMP/reinstall.out"
   grep -Fx "replaced app at $PREFIX/bin/app" "$TEST_TMP/reinstall.out" >/dev/null
   (cd .. && ELISAPKG_INSTALL_PREFIX="$PREFIX" "$BIN" install --path "$CASE" --profile debug 2>/dev/null) >"$TEST_TMP/reinstall.out"
+  cmp "$PREFIX/bin/app" .elisapkg/build/app
   grep -Fx "replaced app at $PREFIX/bin/app" "$TEST_TMP/reinstall.out" >/dev/null
   # A program that was deleted by hand installs and uninstalls cleanly.
   rm "$PREFIX/bin/app"
