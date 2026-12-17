@@ -158,6 +158,8 @@ A workspace groups packages that are developed together. Put an `elisapkg-worksp
 ```
 
 `elisapkg new` and `elisapkg init` inside a workspace add the new package to that list.
+So a workspace can start with an empty list, `{"schema-version": 1, "members": []}`,
+and `elisapkg new app` in its folder fills it.
 
 To work on one package from anywhere in the workspace, name it with `-p`:
 

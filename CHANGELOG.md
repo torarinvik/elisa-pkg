@@ -79,6 +79,8 @@ change behaviour.
 
 ### Changed
 
+- A workspace that lists no package yet says to create one with `elisapkg new NAME`,
+  and `new` in a workspace whose file it cannot change says what is wrong with it.
 - `update` replaces an `elisapkg.lock` that a Git merge left with conflict markers,
   as it selects every version again anyway. Other commands still refuse it and
   now suggest `update`.
