@@ -4,8 +4,11 @@ the directory or --name, keeps an ignore file and an entry file that are
 there, makes a library of a directory with only src/lib.elisa, refuses bad
 names, a second run and a linked entry, and writes nothing when it refuses.
 `new` and `init` start a Git repository unless the folder is inside one or
-`--vcs none` is given."""
+`--vcs none` is given. A library may not take the name of a module in
+Elisa's standard library, and `add` warns about a dependency that does."""
 import json
+import os
+import re
 import subprocess
 import tempfile
 from pathlib import Path
@@ -91,5 +94,43 @@ with tempfile.TemporaryDirectory(prefix='cli-init-git-') as directory:
         (work / 'existing').mkdir()
         run([BIN, 'init', '--vcs=none'], cwd=work / 'existing', stdout=subprocess.DEVNULL)
         assert not (work / 'existing/.git').exists()
+
+# A library named `fs` would declare `Fs`, as the standard library does.
+with tempfile.TemporaryDirectory(prefix='cli-init-standard-', dir=ROOT / 'build') as directory:
+    work = Path(directory)
+    for arguments, module in ((['new', 'fs', '--lib', '--vcs', 'none'], 'Fs'),
+                              (['new', 'tools', '--lib', '--name', 'posix-file', '--vcs', 'none'], 'PosixFile')):
+        refused = subprocess.run([BIN, *arguments], cwd=work, capture_output=True, text=True, timeout=120)
+        assert refused.returncode == 2 and not any(work.iterdir()), refused
+        assert f'would declare the module `{module}`, which Elisa\'s standard library declares too' in refused.stderr, refused
+    (work / 'gpu').mkdir()
+    refused = subprocess.run([BIN, 'init', '--lib', '--vcs', 'none'], cwd=work / 'gpu', capture_output=True, text=True, timeout=120)
+    assert refused.returncode == 2 and not any((work / 'gpu').iterdir()), refused
+    # A program named so declares no module.
+    run([BIN, 'init', '--vcs', 'none'], cwd=work / 'gpu', stdout=subprocess.DEVNULL)
+    # A dependency named so is added, with a warning.
+    run([BIN, 'new', 'app', '--vcs', 'none'], cwd=work, stdout=subprocess.DEVNULL)
+    (work / 'json/src').mkdir(parents=True)
+    (work / 'json/src/lib.elisa').write_text('module Json:\n    public:\n        def answer() -> i64:\n            42\n')
+    (work / 'json/elisapkg.json').write_text(json.dumps({
+        'schema-version': 1, 'package': {'name': 'json', 'version': '0.1.0'},
+        'targets': [{'name': 'json', 'kind': 'lib', 'entry': 'src/lib.elisa'}]}))
+    added = subprocess.run([BIN, 'add', '--path', '../json'], cwd=work / 'app', capture_output=True, text=True, timeout=120)
+    assert added.returncode == 0, added
+    assert 'warning: `json` declares the module `Json`, which Elisa\'s standard library declares too' in added.stderr, added
+
+# elisapkg's list is the standard library's top-level modules, as package
+# names: `PosixFile` is `posix-file`.
+compiler_root = os.environ.get('ELISA_COMPILER_ROOT')
+if compiler_root:
+    standard = Path(compiler_root) / 'elisacore_std'
+    declared = {match for path in standard.rglob('*.elisa*')
+                for match in re.findall(r'^(?:public |private )?module ([A-Z][A-Za-z0-9]*)', path.read_text(encoding='utf-8'), re.M)}
+    expected = sorted(re.sub(r'(?<!^)([A-Z])', r'-\1', name).lower() for name in declared)
+    source = (ROOT / 'src/package/package_identity.elisa').read_text(encoding='utf-8')
+    listed = re.search(r'standard: darray\[u8\] = ByteText::with_text\(\[\], " ([a-z0-9 -]+) "\)', source)
+    assert listed and listed.group(1).split() == expected, (listed and listed.group(1), expected)
+else:
+    print('note: ELISA_COMPILER_ROOT is not set; the standard module list was not compared')
 
 print('init regression passed')
