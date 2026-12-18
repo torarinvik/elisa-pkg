@@ -56,7 +56,7 @@ def check_manifests(app, util):
     manifest.write_text('{')
     expect_failure(app, '../util/elisapkg.json is not a valid manifest: it is not valid JSON')
     manifest.write_text(good.replace('"util"', '"other"', 1))
-    expect_failure(app, 'the package in ../util is named `other`, not `util`')
+    expect_failure(app, 'the package in ../util is named `other`, not `util`\n\n  if it was renamed, run `elisapkg remove util` and `elisapkg add --path ../util` where it is\n  declared, and call its module by the new name')
     content = json.loads(good)
     library = next(target for target in content['targets'] if target['kind'] == 'lib')
     content['targets'].append({**library, 'name': 'second'})

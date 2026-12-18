@@ -89,6 +89,9 @@ change behaviour.
 
 ### Changed
 
+- When a local dependency's package was renamed, the error says how to follow
+  the rename: `remove` the old name, `add --path` it again, and call the
+  library's module by its new name.
 - A manifest or workspace file that is not valid JSON gets plainer words for
   the common mistakes: an empty file, a file that ends early (a closing `}` or
   `]` may be missing), and a comma before `}` or `]`, which JSON does not
