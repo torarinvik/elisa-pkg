@@ -89,6 +89,9 @@ change behaviour.
 
 ### Changed
 
+- When the program `run` starts exits with a status other than 0, `run` says
+  `error: the program exited with status N`, as Cargo does, instead of
+  ending silently. It still exits with that status.
 - `remove`, `update` and `why` suggest the declared dependency a misspelled
   name is close to, as misspelled commands and options already do.
 - `uninstall` no longer reads the project it runs in, so it works inside a
