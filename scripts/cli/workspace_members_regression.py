@@ -69,6 +69,16 @@ def check_selection(workspace: Path) -> None:
         for option in (['-p', 'lint'], ['--package', 'lint'], ['--package=lint']):
             found = json.loads(elisapkg(directory, 'metadata', *option).stdout)
             assert found['package']['name'] == 'lint' and found['root'] == os.path.realpath(workspace / 'tools/lint'), found
+    # In the workspace's own directory, `metadata` describes every member,
+    # and writes nothing when one of them cannot be read.
+    whole = json.loads(elisapkg(workspace, 'metadata').stdout)['workspace']
+    assert [member['package']['name'] for member in whole['members']] == ['app', 'util', 'lint'], whole
+    manifest = workspace / 'util/elisapkg.json'
+    kept = manifest.read_text()
+    manifest.write_text('{')
+    broken = elisapkg(workspace, 'metadata', status=2)
+    assert broken.stdout == '' and 'workspace member `util` has no valid elisapkg.json' in broken.stderr, broken
+    manifest.write_text(kept)
     # A path belongs to the directory it is typed in, not to the package.
     elisapkg(workspace / 'tools', 'add', '-p', 'app', '--path', '../util')
     assert json.loads((workspace / 'app/elisapkg.json').read_text())['dependencies'] == {'util': {'path': '../util'}}

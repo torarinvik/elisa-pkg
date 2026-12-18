@@ -75,7 +75,7 @@ directory inside a project.
 - **Workspaces.** `elisapkg-workspace.json` lists member packages, and `new` and
   `init` add to the list. `--workspace` runs a command in each member, and
   `-p NAME` in one. In the workspace's own directory, `build`, `test` and similar
-  commands cover every member, as in Cargo.
+  commands cover every member, as in Cargo, and `metadata` describes them all.
 - **Version requirements.** SemVer ranges: `^1.2.0` allows compatible
   updates, `~1.2.0` allows patch updates, and comparators such as
   `>=1.0.0, <2.0.0` give explicit bounds. Unlike Cargo, a bare `1.2.0` means
