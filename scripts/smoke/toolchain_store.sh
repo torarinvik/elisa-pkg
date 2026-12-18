@@ -87,12 +87,13 @@ expect_toolchain_status() {
   # doctor reports the compiler a build would use.
   HOME="$TOOLCHAIN_HOME" "$BIN" doctor | grep -F 'compiler: default toolchain dev' >/dev/null
   HOME="$TOOLCHAIN_HOME" ELISAPKG_COMPILER=/usr/bin/true "$BIN" doctor | grep -Fx 'compiler: /usr/bin/true, selected by ELISAPKG_COMPILER' >/dev/null
-  HOME="$TOOLCHAIN_HOME" ELISAPKG_COMPILER=/no/such/compiler "$BIN" doctor | grep -F 'compiler: /no/such/compiler, selected by ELISAPKG_COMPILER, is not an executable file' >/dev/null
+  # doctor fails with status 7 when builds have no compiler they can use.
+  (HOME="$TOOLCHAIN_HOME" ELISAPKG_COMPILER=/no/such/compiler "$BIN" doctor || test "$?" -eq 7) | grep -F 'compiler: /no/such/compiler, selected by ELISAPKG_COMPILER, is not an executable file' >/dev/null
 
   # Without a toolchain, a build says how to set up a compiler. A compiler
   # installed on the fixed build PATH is used instead, so skip it there.
   mkdir -p "$TEST_TMP/no-compiler-home"
-  if env -u ELISAPKG_COMPILER -u ELISAPKG_HOME HOME="$TEST_TMP/no-compiler-home" "$BIN" doctor | grep -F 'compiler: none; run `elisapkg toolchain link NAME PATH`' >/dev/null; then
+  if (env -u ELISAPKG_COMPILER -u ELISAPKG_HOME HOME="$TEST_TMP/no-compiler-home" "$BIN" doctor || test "$?" -eq 7) | grep -F 'compiler: none; run `elisapkg toolchain link NAME PATH`' >/dev/null; then
     env -u ELISAPKG_HOME HOME="$TEST_TMP/no-compiler-home" "$BIN" new --quiet "$TEST_TMP/no-compiler"
     if (cd "$TEST_TMP/no-compiler" && env -u ELISAPKG_COMPILER -u ELISAPKG_HOME -u ELISA_STAGE1_BIN -u ELISA_RUNTIME_OBJ HOME="$TEST_TMP/no-compiler-home" "$BIN" build) 2>"$TEST_TMP/no-compiler.err"; then
       echo "a build without a compiler succeeded" >&2
@@ -108,7 +109,7 @@ expect_toolchain_status() {
   cp "$TOOLCHAIN_SETTINGS" "$TEST_TMP/toolchain-settings.good"
   printf '{"default-toolchain": "dev", "default-toolchain": "second"}\n' > "$TOOLCHAIN_SETTINGS"
   expect_toolchain_status 7 default
-  HOME="$TOOLCHAIN_HOME" "$BIN" doctor | grep -F 'settings.json in the elisapkg home is unreadable or malformed' >/dev/null
+  (HOME="$TOOLCHAIN_HOME" "$BIN" doctor || test "$?" -eq 7) | grep -F 'settings.json in the elisapkg home is unreadable or malformed' >/dev/null
   cp "$TEST_TMP/toolchain-settings.good" "$TOOLCHAIN_SETTINGS"
 
   # A malformed record is listed as unreadable and never used, but can be

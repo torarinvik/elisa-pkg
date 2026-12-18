@@ -94,6 +94,10 @@ change behaviour.
 
 ### Changed
 
+- `doctor` exits with status 7 when builds have no compiler they can use, so a
+  setup script can check it; it still writes every line. When installed
+  programs are not on `PATH`, it shows the `export PATH=...` line to add, as
+  `install` does.
 - Compiler errors in a dependency's files name them from the project, such as
   `../util/src/lib.elisa:4:17`, as the project's own files are named, instead
   of by their full path.

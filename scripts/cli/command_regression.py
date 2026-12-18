@@ -113,6 +113,16 @@ with tempfile.TemporaryDirectory(prefix='cli-review-', dir=ROOT / 'build') as di
                                     text=True, timeout=120, check=True)
             assert f'home: {doctor_home}\n' in doctor.stdout, doctor
             assert f'installed programs: {programs}, {verdict}' in doctor.stdout, doctor
+            # Off PATH, it shows the line that adds the folder, as install does.
+            if verdict == 'not on PATH' and os.name != 'nt':
+                assert f'    export PATH="{programs}:$PATH"\n' in doctor.stdout, doctor
+        # Without a compiler builds can use, doctor still writes every line,
+        # and fails so that a script can tell.
+        unusable = dict(os.environ, ELISAPKG_HOME=doctor_home, ELISAPKG_COMPILER=os.path.join(doctor_home, 'no-compiler'))
+        doctor = subprocess.run([BIN, 'doctor'], cwd=work, env=unusable, capture_output=True,
+                                text=True, timeout=120, check=False)
+        assert doctor.returncode == 7 and 'is not an executable file' in doctor.stdout, doctor
+        assert 'build sandbox: ' in doctor.stdout, doctor
     result = subprocess.run([BIN, 'uninstall', '--local'], cwd=blocked_project,
                             capture_output=True, timeout=120, check=False)
     assert result.returncode == 2, result
