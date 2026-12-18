@@ -177,7 +177,7 @@ elisapkg test
 
 Inside a member, the same commands work on that member. Add `--workspace` there to run them in every member.
 
-Each member is an ordinary package with its own `elisapkg.json` and `elisapkg.lock`. A note on standard error names each member before its output. The command stops at the first member that fails and exits with that member's status. `run`, `install`, `uninstall` and `publish` name one package, so they don't accept `--workspace`. In the workspace's own directory, `run` uses the one member that has a program, or the member whose program `--bin NAME` names; `add` and `remove` edit one manifest, so choose it with `-p`, and `update` accepts `--workspace` only without package names.
+Each member is an ordinary package with its own `elisapkg.json` and `elisapkg.lock`. A note on standard error names each member before its output. The command stops at the first member that fails and exits with that member's status. `metadata` there describes every member in one JSON document. `run`, `install` and `publish` name one package, so they don't accept `--workspace`. In the workspace's own directory, `run` uses the one member that has a program, or the member whose program `--bin NAME` names; `add` and `remove` edit one manifest, so choose it with `-p`, and `update` accepts `--workspace` only without package names.
 
 The [command reference](commands.md) describes every command, and
 [the manifest reference](manifest.md) every field of `elisapkg.json`.
