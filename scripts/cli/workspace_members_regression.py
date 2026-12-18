@@ -116,7 +116,8 @@ def check_sole_program(workspace: Path) -> None:
     elisapkg(workspace, 'new', 'app')
     (workspace / 'app/src/main.elisa').write_text('def main() -> i64:\n    7\n')
     for arguments in (['run'], ['run', '--release', '--', 'x'], ['run', '--bin', 'app']):
-        elisapkg(workspace, *arguments, status=7)
+        # The program's status passes through, and is named, as Cargo does.
+        assert 'error: the program exited with status 7\n' in elisapkg(workspace, *arguments, status=7).stderr
     elisapkg(workspace, 'new', 'tool')
     several = elisapkg(workspace, 'run', status=2)
     assert 'several packages of this workspace have a program: app, tool' in several.stderr, several
