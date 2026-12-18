@@ -8,6 +8,9 @@ change behaviour.
 
 ### Added
 
+- `remove --dev NAME` removes a dev-dependency, as `cargo remove --dev` does,
+  and refuses a normal dependency instead of removing it. `--dev` used to be
+  taken for a package name.
 - `metadata` in a workspace's own directory describes every member in one JSON
   document, as `cargo metadata` does, instead of asking for `-p NAME`. Each
   member has its `path` in the workspace and the fields `metadata` gives for
@@ -89,6 +92,8 @@ change behaviour.
 
 ### Changed
 
+- Adding a package that is already a dev-dependency says "already a
+  dev-dependency" instead of "already a dependency".
 - When the program `run` starts exits with a status other than 0, `run` says
   `error: the program exited with status N`, as Cargo does, instead of
   ending silently. It still exits with that status.
