@@ -281,6 +281,11 @@ with tempfile.TemporaryDirectory(prefix='cli-review-', dir=ROOT / 'build') as di
     assert transitive_why.stdout == 'parent -> external -> nested-util\n', transitive_why
     missing_why = subprocess.run([BIN, 'why', 'absent'], cwd=parent, capture_output=True, text=True, timeout=120, check=False)
     assert missing_why.returncode == 3 and 'is not a locked dependency' in missing_why.stderr, missing_why
+    assert 'did you mean' not in missing_why.stderr, missing_why
+    # A misspelled dependency name comes with the declared one it is close to.
+    for command in (['why'], ['update'], ['remove']):
+        misspelled = subprocess.run([BIN, *command, 'externl'], cwd=parent, capture_output=True, text=True, timeout=120, check=False)
+        assert misspelled.returncode == 3 and '\n\n  did you mean `external`?\n' in misspelled.stderr, misspelled
 
     collision_root = work / 'collision-root'
     collision_dep = work / 'collision-dep'

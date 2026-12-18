@@ -89,6 +89,8 @@ change behaviour.
 
 ### Changed
 
+- `remove`, `update` and `why` suggest the declared dependency a misspelled
+  name is close to, as misspelled commands and options already do.
 - `uninstall` no longer reads the project it runs in, so it works inside a
   broken project. It refuses project options such as `--locked`, which it
   used to ignore, and its help no longer lists them.
