@@ -1,7 +1,9 @@
 # Troubleshooting
 
 Start with `elisapkg doctor`. It shows which compiler and build sandbox
-elisapkg uses, and whether installed programs are on your `PATH`.
+elisapkg uses, and whether installed programs are on your `PATH`, with the
+line that adds them if they are not. It exits with status 7 when builds have
+no compiler they can use, so a setup script can check it.
 
 ## Setting up
 
