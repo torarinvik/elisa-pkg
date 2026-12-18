@@ -93,6 +93,10 @@ def check_help(work, home):
             for flag in ('--help', '-h'):
                 asked = elisapkg([command, flag], work, home)
                 assert (asked.returncode, asked.stdout) == (0, page.stdout), (command, asked)
+        # The commands people type most end with examples, each explained.
+        if command in ('new', 'add', 'remove', 'run', 'test', 'install'):
+            examples = page.stdout.split('\nExamples:\n')[1].splitlines()
+            assert examples and all(line.startswith('  elisapkg ') and '  # ' in line for line in examples), (command, page.stdout)
     # Cargo's short flags, and output options written before the command.
     quiet = elisapkg(['check-manifest'], work / 'app', home)
     assert quiet.returncode == 0 and quiet.stdout != '', quiet

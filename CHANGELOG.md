@@ -8,6 +8,8 @@ change behaviour.
 
 ### Added
 
+- `help new`, `add`, `remove`, `run`, `test` and `install` end with examples,
+  each with a comment saying what it does, as Cargo's help pages do.
 - `remove --dev NAME` removes a dev-dependency, as `cargo remove --dev` does,
   and refuses a normal dependency instead of removing it. `--dev` used to be
   taken for a package name.
