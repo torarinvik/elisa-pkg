@@ -94,6 +94,10 @@ change behaviour.
 
 ### Changed
 
+- `new --lib` and `init --lib` refuse a name whose module Elisa's standard
+  library already declares, such as `fs` or `json`, and `add` warns about a
+  dependency named so. Such a library passed its own tests, but every program
+  that used it failed with "module `Fs` is already declared".
 - `doctor` exits with status 7 when builds have no compiler they can use, so a
   setup script can check it; it still writes every line. When installed
   programs are not on `PATH`, it shows the `export PATH=...` line to add, as

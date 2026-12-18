@@ -41,6 +41,11 @@ The `dependencies` and `dev-dependencies` objects can be omitted when empty.
 
 - **Package names** are 1–64 bytes. They start with a lowercase ASCII letter and
   contain lowercase ASCII letters, digits, and single hyphens between them.
+- **A library's module** is named after its package: `my-lib` declares
+  `MyLib`. `new` and `init` therefore refuse library names whose module Elisa's
+  standard library already declares, such as `fs` (`Fs`), `json` (`Json`) or
+  `posix-file` (`PosixFile`), because a program could not use both. `add` warns
+  about a dependency named so. A program may take these names.
 - **Versions** use `major.minor.patch` with an optional prerelease suffix, at most
   128 bytes. Build metadata (`+...`) is not accepted.
 
