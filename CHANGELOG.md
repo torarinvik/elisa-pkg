@@ -92,6 +92,9 @@ change behaviour.
 
 ### Changed
 
+- Compiler errors in a dependency's files name them from the project, such as
+  `../util/src/lib.elisa:4:17`, as the project's own files are named, instead
+  of by their full path.
 - `new PATH` and `init PATH` where PATH is a file say so. `new` used to
   suggest `init`, which cannot use a file, and `init` gave a vague message
   about links.

@@ -86,7 +86,7 @@ orchestration short and delegates each phase to a focused module:
 | `BuildWorkspace` | Owns the private scratch files of one build and removes them on every path |
 | `BuildLeftovers` | Removes the private files of builds that were interrupted, unless a build is running |
 | `BuildExecution`, `CompilerProcess` | Runs the sandboxed compiler and verifies and publishes its output |
-| `DiagnosticPaths` (`src/cli/messages/`) | Shows the compiler's messages with each private source snapshot replaced by the directory it was copied from: project files relative to the project, dependency files at their own path |
+| `DiagnosticPaths` (`src/cli/messages/`) | Shows the compiler's messages with each private source snapshot replaced by the directory it was copied from: project files relative to the project, and dependency files from the project too, such as `../util/src/lib.elisa` |
 | `FetchCommand`, `FetchRelease`, `FetchOffline` | Fetches registry releases online, or verifies a registry lock against the authenticated offline cache; builds run the same offline verification quietly |
 | `ResolutionCommand` | Resolves, edits, and presents dependency locks |
 | `DependencyAddition` | Checks the packages `add` was given and declares them in one manifest edit |
