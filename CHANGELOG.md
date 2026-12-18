@@ -94,6 +94,8 @@ change behaviour.
 
 ### Changed
 
+- An `elisapkg.json` with single quotes or a `//`, `/* */` or `#` comment
+  now says so, instead of only "it is not valid JSON".
 - `new --lib` and `init --lib` refuse a name whose module Elisa's standard
   library already declares, such as `fs` or `json`, and `add` warns about a
   dependency named so. Such a library passed its own tests, but every program
