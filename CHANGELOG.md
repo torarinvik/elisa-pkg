@@ -94,6 +94,8 @@ change behaviour.
 
 ### Changed
 
+- When `add --git` cannot get a tag or branch, it shows the `git ls-remote`
+  command that lists the repository's tags or branches.
 - An `elisapkg.json` with single quotes or a `//`, `/* */` or `#` comment
   now says so, instead of only "it is not valid JSON".
 - `new --lib` and `init --lib` refuse a name whose module Elisa's standard

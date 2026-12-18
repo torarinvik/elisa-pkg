@@ -179,6 +179,9 @@ def check_refusals(trial, app, util, base):
         ('is not a full commit hash', 2, ('--git', address, '--rev', 'abc')),
         ('is not a name that a Git branch or tag can have', 2, ('--git', address, '--tag', 'a:b')),
         ('cannot get the tag `none`', 4, ('--git', address, '--tag', 'none')),
+        # A missing tag or branch comes with the command that lists them.
+        (f'`git ls-remote --tags {address}` lists its tags', 4, ('--git', address, '--tag', 'none')),
+        (f'`git ls-remote --heads {address}` lists its branches', 4, ('--git', address, '--branch', 'none')),
         ('is an annotated tag, not a commit', 2, ('--git', address, '--rev', trial.git(util, 'rev-parse', 'v1'))),
         ('holds the package `util`', 3, ('other', '--git', address)),
         ('elisapkg add --git https://example.invalid/x.git', 2, ('git+https://example.invalid/x.git',)),
