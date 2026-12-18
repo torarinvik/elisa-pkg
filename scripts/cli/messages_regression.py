@@ -105,7 +105,7 @@ def check_help(work, home):
         result = elisapkg(arguments, work / 'app', home)
         assert result.returncode == 2 and f'expected a command before `{arguments[0]}`' in result.stderr, result
     result = elisapkg(['build', '--manifest-path', 'nowhere'], work / 'app', home)
-    assert result.returncode == 2 and 'the project path `nowhere` is no directory' in result.stderr, result
+    assert result.returncode == 2 and 'the project path `nowhere` is not a directory or an elisapkg.json file' in result.stderr, result
     # A typed path may climb and follow links, in both its forms.
     (work / 'linked-app').symlink_to(work / 'app')
     for path in ('../app', '../app/elisapkg.json', '../linked-app', '../linked-app/elisapkg.json', '.', 'elisapkg.json', '..//app/'):
