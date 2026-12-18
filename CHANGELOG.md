@@ -92,6 +92,9 @@ change behaviour.
 
 ### Changed
 
+- `new PATH` and `init PATH` where PATH is a file say so. `new` used to
+  suggest `init`, which cannot use a file, and `init` gave a vague message
+  about links.
 - Adding a package that is already a dev-dependency says "already a
   dev-dependency" instead of "already a dependency".
 - When the program `run` starts exits with a status other than 0, `run` says
