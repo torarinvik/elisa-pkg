@@ -51,12 +51,18 @@ def check_manifest_problems(work):
     result = subprocess.run([BIN, 'check'], cwd=broken, capture_output=True, text=True, timeout=120, check=False)
     assert 'is not a valid manifest: it is not valid JSON' in result.stderr, result
     # A JSON mistake is located, counting characters rather than bytes. An
-    # empty file, a file that ends early and a trailing comma are named.
+    # empty file, a file that ends early, a trailing comma, single quotes and
+    # comments are named.
     for text, problem in (('', ': the file is empty'), (' \n', ': the file is empty'),
                           ('{"schema-version": 1,\n', ': it ends early, at line 2, column 1; a closing `}` or `]` may be missing'),
                           ('{\n  "a": 1\n  "b": 2\n}', ', starting at line 3, column 3'), ('{"a": "æøå" x}', ', starting at line 1, column 13'),
                           ('{"a": 1,}', ': the comma at line 1, column 8 has nothing after it; JSON does not allow a comma before `}` or `]`'),
                           ('{"a": [1,\n  ]}', ': the comma at line 1, column 9 has nothing'),
+                          ("{'a': 1}", ': the single quote at line 1, column 2 has to be a double quote; JSON writes text as "text"'),
+                          ('{\n  // note\n}', ': the comment at line 2, column 3 is not allowed; JSON has no comments'),
+                          ('{\n  # note\n}', ': the comment at line 2, column 3 is not allowed'),
+                          ('{"a": /* note */ 1}', ': the comment at line 1, column 7 is not allowed'),
+                          ('{"a": / 1}', ', starting at line 1, column 7'),
                           ('{"a": "open', ', starting at line 1, column 7'), ('{} x', ', starting at line 1, column 4')):
         (broken / 'elisapkg.json').write_text(text, encoding='utf-8')
         result = subprocess.run([BIN, 'check-manifest'], cwd=broken, capture_output=True, text=True, timeout=120, check=False)
