@@ -192,7 +192,7 @@ def check_help(work, home):
     # An argument in the wrong place comes with the way to say it.
     for arguments, hint in (
             (['run', 'extra'], 'arguments for the program go after `--`'),
-            (['test', 'extra'], 'has no test target named `extra`'),
+            (['test', 'extra'], 'has no test target named `extra`\nnote: it declares no test targets\n\n  to add one, list it under "targets" in elisapkg.json, for example\n    {"name": "extra", "kind": "test", "entry": "tests/extra.elisa"}\n'),
             (['build', 'extra'], 'choose a target with --bin NAME, --lib NAME or --test NAME'),
             (['build', '--workspace'], 'there is no elisapkg-workspace.json in this directory or any parent directory')):
         result = elisapkg(arguments, work / 'app', home)

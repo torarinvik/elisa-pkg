@@ -89,6 +89,9 @@ change behaviour.
 
 ### Changed
 
+- When a project has no test or program target of the name given to `test`,
+  `run --bin` or `build --test`, the error shows the `targets` entry that
+  would declare one.
 - When a local dependency's package was renamed, the error says how to follow
   the rename: `remove` the old name, `add --path` it again, and call the
   library's module by its new name.
