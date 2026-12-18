@@ -202,6 +202,10 @@ with tempfile.TemporaryDirectory(prefix='cli-review-', dir=ROOT / 'build') as di
         env=install_environment, capture_output=True, text=True, timeout=120,
         check=False)
     assert never_installed.returncode == 7 and 'no installed program is named `app`' in never_installed.stderr, never_installed
+    # `uninstall` uses no project, so the project options are mistakes.
+    for option, named in ((['--locked'], '--locked'), (['--workspace'], '--workspace'), (['--manifest-path', '.'], '--manifest-path'), (['-p', 'app'], '--package')):
+        refused = subprocess.run([BIN, 'uninstall', 'app', *option], cwd=library, env=install_environment, capture_output=True, text=True, timeout=120, check=False)
+        assert refused.returncode == 2 and f'unexpected argument `{named}` for `elisapkg uninstall`' in refused.stderr, refused
     # An option's value may follow `=`, and Cargo's one-letter commands work.
     run([BIN, 'new', 'spelled', '--name=equal'], cwd=work, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     for arguments, status, output in (

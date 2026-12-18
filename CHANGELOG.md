@@ -89,6 +89,9 @@ change behaviour.
 
 ### Changed
 
+- `uninstall` no longer reads the project it runs in, so it works inside a
+  broken project. It refuses project options such as `--locked`, which it
+  used to ignore, and its help no longer lists them.
 - When a project has no test or program target of the name given to `test`,
   `run --bin` or `build --test`, the error shows the `targets` entry that
   would declare one.
