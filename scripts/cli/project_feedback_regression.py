@@ -176,6 +176,17 @@ def check_removal_report(work):
     run([BIN, 'init', work / 'removal-probe', '--lib', '--name', 'removal-probe'], stdout=subprocess.DEVNULL)
     run([BIN, 'add', 'removal-lib', '--path', '../removal-lib'], cwd=project, stdout=subprocess.DEVNULL)
     run([BIN, 'add', 'removal-probe', '--path', '../removal-probe', '--dev'], cwd=project, stdout=subprocess.DEVNULL)
+    # Adding a dev-dependency again as a normal one says which kind it is.
+    again = subprocess.run([BIN, 'add', '--path', '../removal-probe'], cwd=project, capture_output=True, text=True, timeout=120, check=False)
+    assert again.returncode == 3 and '`removal-probe` is already a dev-dependency' in again.stderr, again
+    # `remove --dev`, as in Cargo, removes only dev-dependencies.
+    before = (project / 'elisapkg.json').read_bytes()
+    refused = subprocess.run([BIN, 'remove', '--dev', 'removal-lib', 'removal-probe'], cwd=project, capture_output=True, text=True, timeout=120, check=False)
+    assert refused.returncode == 3 and '`removal-lib` is a dependency, not a dev-dependency; nothing was changed' in refused.stderr, refused
+    assert (project / 'elisapkg.json').read_bytes() == before
+    development = subprocess.run([BIN, 'remove', 'removal-probe', '--dev'], cwd=project, capture_output=True, text=True, timeout=120, check=True)
+    assert development.stdout == 'removed dev-dependency removal-probe\n', development
+    run([BIN, 'add', 'removal-probe', '--path', '../removal-probe', '--dev'], cwd=project, stdout=subprocess.DEVNULL)
     removed = subprocess.run([BIN, 'remove', 'removal-lib', 'removal-probe'], cwd=project, capture_output=True, text=True, timeout=120, check=True)
     assert removed.stdout == 'removed dependency removal-lib\nremoved dev-dependency removal-probe\n', removed
 
