@@ -40,6 +40,12 @@ with tempfile.TemporaryDirectory(prefix='cli-init-', dir=ROOT / 'build') as dire
                            timeout=120, check=False)
     assert again.returncode == 2, again
     assert 'elisapkg.json` already exists; this directory already holds a package' in again.stderr, again
+    # A file where the package would go is named as one, by both commands.
+    (work / 'notes').write_text('kept\n')
+    for command, expected in (('init', '`notes` is a file or a link, not a directory'), ('new', 'note: it is a file or a link, not a directory; choose another PATH')):
+        refused = subprocess.run([BIN, command, 'notes'], cwd=work, capture_output=True, text=True, timeout=120, check=False)
+        assert refused.returncode == 2 and expected in refused.stderr, (command, refused)
+    assert (work / 'notes').read_text() == 'kept\n'
     # As `cargo init` does, init keeps an existing entry file, and a
     # directory with only src/lib.elisa becomes a library.
     (work / 'adopted/src').mkdir(parents=True)
