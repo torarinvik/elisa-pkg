@@ -36,6 +36,12 @@ def running(identifier):
     return bool(result.stdout.strip()) and not result.stdout.strip().startswith('Z')
 
 
+def group_running(group):
+    """Whether any process of the process group `group` has not ended."""
+    listing = subprocess.run(['ps', '-A', '-o', 'pgid=,stat='], capture_output=True, text=True, check=True).stdout
+    return any(int(row[0]) == group and not row[1].startswith('Z') for row in map(str.split, listing.splitlines()))
+
+
 def build_with_compiler(project, *options, ignored=None):
     """A build whose compiler runs, and the compiler's process identifier."""
     def ignore_signal():
@@ -56,11 +62,13 @@ def kill_build(project, *options):
     os.kill(build.pid, signal.SIGKILL)
     assert build.wait(timeout=60) == -signal.SIGKILL
     # The compiler can end by itself first; nothing of it may run afterwards.
+    # It leads a process group of its own, and the programs it started can
+    # still be writing into its sandbox after it ends, so end them all.
     try:
-        os.kill(compiler, signal.SIGKILL)
+        os.killpg(compiler, signal.SIGKILL)
     except ProcessLookupError:
         pass
-    while running(compiler):
+    while running(compiler) or group_running(compiler):
         time.sleep(0.005)
     # Nobody else removes the file that the compiler's process keeps in /tmp.
     Path(f'/tmp/elisa-stage1-callback-{compiler}.c').unlink(missing_ok=True)
