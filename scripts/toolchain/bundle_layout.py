@@ -11,7 +11,7 @@ import os
 import platform
 import re
 import shutil
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from shlex import quote
 
 # The parts of a Windows compiler checkout that builds use.
@@ -124,6 +124,43 @@ def prepare_commands(prefix, commands, home):
         write_launchers(prefix, commands, home)
 
 
+def homebrew_stable_path(path):
+    """The `opt` link that keeps a Homebrew `Cellar` path working across upgrades.
+
+    `PREFIX/Cellar/FORMULA/VERSION/REST` becomes `PREFIX/opt/FORMULA/REST`;
+    any other path gives None.
+    """
+    parts = PurePosixPath(path).parts
+    if "Cellar" not in parts:
+        return None
+    cellar = parts.index("Cellar")
+    if len(parts) < cellar + 4:
+        return None
+    return str(PurePosixPath(*parts[:cellar], "opt", parts[cellar + 1], *parts[cellar + 3:]))
+
+
+def llvm_config_selection(recorded, major):
+    """Shell lines that set LLVM_CONFIG unless the caller did.
+
+    The compiler records the llvm-config it was built with. A package manager
+    removes that file when it upgrades LLVM to a new patch release, which the
+    compiler accepts, so the lines then try Homebrew's stable link to the same
+    formula, if it reports LLVM `major`, and then `llvm-config-MAJOR` on PATH.
+    """
+    lines = ['if [ -z "${LLVM_CONFIG:-}" ]; then\n',
+             f'  if [ -x {quote(recorded)} ]; then export LLVM_CONFIG={quote(recorded)};\n']
+    stable = homebrew_stable_path(recorded)
+    if stable is not None:
+        lines.append(f'  elif [ -x {quote(stable)} ] && case "$({quote(stable)} --version 2>/dev/null)" in '
+                     f'{major}.*) true ;; *) false ;; esac; then export LLVM_CONFIG={quote(stable)};\n')
+    versioned = quote("llvm-config-" + major)
+    lines += [f'  elif command -v {versioned} >/dev/null 2>&1; then\n',
+              f'    export LLVM_CONFIG="$(command -v {versioned})";\n',
+              '  fi\n',
+              'fi\n']
+    return "".join(lines)
+
+
 def write_launchers(prefix, commands, home):
     """Write `elisapkg` and `elisac-stage1` launchers into `commands`.
 
@@ -158,16 +195,7 @@ def write_launchers(prefix, commands, home):
     major = re.match(r"[0-9]+", llvm["llvm_version"])
     if major is None:
         raise ValueError("compiler receipt has no LLVM major version")
-    recorded = quote(llvm["llvm_config_path"])
-    versioned = quote("llvm-config-" + major.group())
-    launcher_root += (
-        'if [ -z "${LLVM_CONFIG:-}" ]; then\n'
-        f'  if [ -x {recorded} ]; then export LLVM_CONFIG={recorded};\n'
-        f'  elif command -v {versioned} >/dev/null 2>&1; then\n'
-        f'    export LLVM_CONFIG="$(command -v {versioned})";\n'
-        '  fi\n'
-        'fi\n'
-    )
+    launcher_root += llvm_config_selection(llvm["llvm_config_path"], major.group())
     for name, command in (
         ("elisapkg", (f'ELISAPKG_HOME="${{ELISAPKG_HOME:-{quote(str(home))}}}" '
                      'export ELISAPKG_HOME\n'

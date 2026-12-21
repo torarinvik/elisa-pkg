@@ -233,8 +233,37 @@ def check_layout(work):
     check_archive(work)
 
 
+def check_llvm_after_upgrade(work):
+    """A launcher still finds LLVM after Homebrew moves it to a new patch release."""
+    assert bundle_layout.homebrew_stable_path("/brew/Cellar/llvm/23.1.7_1/bin/llvm-config") \
+        == "/brew/opt/llvm/bin/llvm-config"
+    assert bundle_layout.homebrew_stable_path("/usr/lib/llvm-23/bin/llvm-config") is None
+    brew = work / "brew"
+    recorded = brew / "Cellar/llvm/23.1.7_1/bin/llvm-config"
+    stable = brew / "opt/llvm/bin/llvm-config"
+
+    def selected(environment=None):
+        snippet = bundle_layout.llvm_config_selection(str(recorded), "23")
+        result = subprocess.run(["/bin/sh", "-c", snippet + 'printf %s "${LLVM_CONFIG:-}"'],
+                                capture_output=True, text=True, check=True,
+                                env={"PATH": "/usr/bin:/bin", **(environment or {})})
+        return result.stdout
+
+    program(recorded, "#!/bin/sh\necho 23.1.7\n")
+    assert selected() == str(recorded)
+    recorded.unlink()
+    assert selected() == ""
+    program(stable, "#!/bin/sh\necho 23.1.8\n")
+    assert selected() == str(stable)
+    program(stable, "#!/bin/sh\necho 24.1.0\n")
+    assert selected() == "", "an LLVM of another major is not the compiler's"
+    assert selected({"LLVM_CONFIG": "/chosen/llvm-config"}) == "/chosen/llvm-config"
+
+
 def main():
     check_names()
+    with tempfile.TemporaryDirectory(prefix="elisa-bundle-llvm-") as directory:
+        check_llvm_after_upgrade(Path(directory).resolve())
     for windows in (False, True):
         with tempfile.TemporaryDirectory(prefix="elisa-bundle-") as directory:
             work = Path(directory).resolve()

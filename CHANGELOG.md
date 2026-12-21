@@ -234,6 +234,10 @@ change behaviour.
 
 ### Fixed
 
+- After `brew upgrade llvm`, the `elisapkg` and `elisac-stage1` commands of an
+  installed bundle find LLVM through Homebrew's stable `opt/llvm` link. They
+  named the versioned folder that the upgrade removes, and then found no LLVM.
+  Install the bundle again to get the new commands.
 - `add --git FOLDER` works when the folder's path holds a space or a letter
   outside ASCII, as `~/My Projects/util` does. The folder's address in
   `elisapkg.json` spells such bytes as `%20` and similar, which Git reads
