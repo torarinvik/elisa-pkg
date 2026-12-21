@@ -54,13 +54,19 @@ The `dependencies` and `dev-dependencies` objects can be omitted when empty.
 Each entry of `targets` is something to build:
 
 - **`name`** is unique and follows the package name rules.
-- **`kind`** is `bin` (a program), `lib` (a library) or `test` (a test program).
+- **`kind`** is `bin` (a program), `lib` (a library), `test` (a test program) or
+  `wasm` (a WebAssembly module).
 - **`entry`** is an existing regular file inside the package. Absolute paths,
   `..`, names starting with `.`, backslashes and symbolic links are refused.
 
-`build` builds the first target, or the one `--bin NAME`, `--lib NAME` or
-`--test NAME` names. Programs and tests are written to `.elisapkg/build/NAME`, and
-libraries to `.elisapkg/build/NAME.o`. `run --bin NAME` and `install` need a `bin`
+`build` builds the first target, or the one `--bin NAME`, `--lib NAME`,
+`--test NAME` or `--wasm NAME` names. Programs and tests are written to
+`.elisapkg/build/NAME`, and libraries to `.elisapkg/build/NAME.o`. A WebAssembly
+module is written to `.elisapkg/build/NAME.wasm`, with the JavaScript module that
+loads it in `NAME.mjs`, its TypeScript types in `NAME.d.ts` and `NAME.d.mts`, and a
+description of its exports in `NAME.json`. It is linked with LLVM's `wasm-ld`, which
+`WASM_LD` can name; otherwise elisapkg looks beside the selected `clang` and where
+Homebrew's `lld` formula or a Linux distribution installs it. `run --bin NAME` and `install` need a `bin`
 target, and `test --test NAME` a `test` target. Compiler flags of a target are not
 passed on to packages that depend on it.
 

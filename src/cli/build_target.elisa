@@ -24,13 +24,13 @@ module BuildTarget:
             entry: mutable darray[u8]
             entry_c_string: mutable darray[u8]
             resolved_entry: mutable darray[u8]
-            is_library: mutable bool
+            form: mutable ManifestTargets::ArtifactForm
             # Whether the compiler only checks the target and writes nothing.
             check_only: mutable bool
 
         def empty() -> Selection:
             return Selection{manifest: [], root_name: [], root_version: [], manifest_digest: [], name: [], kind: [],
-                             entry: [], entry_c_string: [], resolved_entry: [], is_library: false, check_only: false}
+                             entry: [], entry_c_string: [], resolved_entry: [], form: ManifestTargets::ArtifactForm.Program, check_only: false}
 
         # Read and validate `elisapkg.json`, then resolve the selected target's
         # entry file to its canonical path.
@@ -42,8 +42,8 @@ module BuildTarget:
                     ProjectManifest::validate_at(out.manifest, start, &out.root_name, &out.root_version)
                     Integrity::sha256_hex(out.manifest, &out.manifest_digest)
                 return no_matching_target(options, out.manifest) if not ManifestTargets::select_target(out.manifest, options.target_name, options.target_kind, &out.name, &out.kind, &out.entry)
-                out.is_library <- ByteText::equal_text(out.kind, "lib")
-                return failed("error: the selected target's kind must be bin, lib or test\n") if not (out.is_library or ByteText::equal_text(out.kind, "bin") or ByteText::equal_text(out.kind, "test"))
+                return failed("error: the selected target's kind must be bin, lib, test or wasm\n") if not ManifestTargets::valid_kind(out.kind)
+                out.form <- ManifestTargets::artifact_form(out.kind)
                 out.entry_c_string <- ProjectFiles::with_null_terminator(&out.entry)
                 out.resolved_entry <- out.resolved_entry.resize(4096)
                 return CliStatus::success if Platform::resolve_real_path(entry_name(out), &out.resolved_entry) != null
@@ -59,25 +59,35 @@ module BuildTarget:
             (&selection.resolved_entry[0]).cast[cstr] can Unsafe.PointerCast
 
         def emit_kind(selection: Selection&) -> cstr:
-            "check" if selection.check_only else "obj" if selection.is_library else "exe"
+            return "check" if selection.check_only
+            match selection.form:
+                ManifestTargets::ArtifactForm.Program: "exe"
+                ManifestTargets::ArtifactForm.Object: "obj"
+                ManifestTargets::ArtifactForm.WebModule: "wasm"
 
-        # Libraries are linked later, so only executables must carry the execute bit.
+        # Whether the compiler targets WebAssembly, for a check too.
+        def is_web_module(selection: Selection&) -> bool:
+            selection.form == ManifestTargets::ArtifactForm.WebModule
+
+        # Only programs must carry the execute bit: libraries are linked
+        # later, and a web page loads a WebAssembly module.
         def artifact_access_mode(selection: Selection&) -> i64:
-            0 if selection.is_library else 1
+            1 if selection.form == ManifestTargets::ArtifactForm.Program else 0
 
         # Say that no target matches `options`, and list the targets of the
         # wanted kind when a name was given.
         def no_matching_target(options: Model::CommandOptions, manifest: darray[u8]&) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             can Global.Read:
                 if Platform::c_string_length(options.target_name) == 0.usize() and Platform::c_string_length(options.target_kind) == 0.usize():
-                    failed("error: elisapkg.json declares no target to build; name one with --bin, --lib or --test\n")
+                    failed("error: elisapkg.json declares no target to build; name one with --bin, --lib, --test or --wasm\n")
                 elif Platform::c_string_length(options.target_name) == 0.usize():
                     CliOutput::write_error("error: elisapkg.json declares no ")
                     CliOutput::write_error(options.target_kind)
                     CliOutput::write_error(" target\n")
-                    # `run` and `install` ask for a program; say how a library is used instead.
+                    # `run` and `install` ask for a program; say how a library
+                    # or a WebAssembly module is used instead.
                     if Platform::c_string_equal(options.target_kind, "bin"):
-                        CliOutput::write_error("\n  a library is not run or installed; another package uses it after\n    elisapkg add --path PATH\n")
+                        report_other_uses(manifest)
                     CliStatus::build_failed
                 else:
                     CliOutput::write_error("error: elisapkg.json has no ")
@@ -89,7 +99,19 @@ module BuildTarget:
                     CliStatus::usage
 
     private:
-        # An example `targets` entry for a program or test called `name`.
+        def report_other_uses(manifest: darray[u8]&) -> void can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global.Read:
+                has_web_module: bool =
+                    if ManifestTargets::names_with_kind(manifest, "wasm") is names:
+                        names.count > 0.usize()
+                    else:
+                        false
+                if has_web_module:
+                    CliOutput::write_error("\n  a wasm target is not run or installed; `elisapkg build` makes it, and\n  JavaScript loads it through .elisapkg/build/NAME.mjs\n")
+                else:
+                    CliOutput::write_error("\n  a library is not run or installed; another package uses it after\n    elisapkg add --path PATH\n")
+
+        # An example `targets` entry for a program, test or wasm module called `name`.
         def report_target_example(kind: cstr, name: cstr) -> void can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             can Global.Read:
                 CliOutput::write_error("\n  to add one, list it under \"targets\" in elisapkg.json, for example\n    {\"name\": \"")
@@ -97,7 +119,7 @@ module BuildTarget:
                 CliOutput::write_error("\", \"kind\": \"")
                 CliOutput::write_error(kind)
                 CliOutput::write_error("\", \"entry\": \"")
-                CliOutput::write_error("tests/" if Platform::c_string_equal(kind, "test") else "src/bin/")
+                CliOutput::write_error("tests/" if Platform::c_string_equal(kind, "test") else "src/" if Platform::c_string_equal(kind, "wasm") else "src/bin/")
                 CliOutput::write_error(name)
                 CliOutput::write_error(".elisa\"}\n")
 

@@ -1,4 +1,4 @@
-# Publish a validated compiler artifact and its build receipt.
+# Publish a validated compiler artifact, the files beside it, and its build receipt.
 include "../cli/output.elisa"
 include "../platform.elisa"
 include "../text/bytes.elisa"
@@ -7,38 +7,16 @@ include "./files.elisa"
 
 module BuildPublication:
     public:
+        # The files the compiler wrote beside its output, copied out of its
+        # scratch directory in the order of their suffixes: their bytes one
+        # after another, and where each one ends.
+        struct Companions:
+            contents: mutable darray[u8]
+            ends: mutable darray[usize]
+
         def publish(build_directory: darray[u8]&, artifact_leaf: darray[u8]&, emit_kind: cstr, artifact_access_mode: i64, temporary_name: cstr, artifact_name: cstr, receipt_path: darray[u8]&, artifact_content: darray[u8]&, artifact_digest: darray[u8]&, receipt: mutable darray[u8]&) -> bool can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
-            # Never publish the compiler-owned inode directly. A descendant can
-            # leave its process group and retain an already-open descriptor even
-            # after the main compiler exits. Copy the bytes we hashed into a new
-            # parent-owned inode that was not present in the sandbox during build.
-            publish_template: mutable darray[u8] = build_directory.clone()
-            if publish_template.count == 0.usize() or publish_template[publish_template.count - 1.usize()] != 47:
-                publish_template <- publish_template.push(47)
-            ByteText::append(&publish_template, artifact_leaf)
-            ByteText::append_text(&publish_template, ".publish.XXXXXX")
-            publish_template <- publish_template.push(0)
-            publish_file_descriptor: i64 = Platform::make_temporary_file(&publish_template)
-            if publish_file_descriptor < 0:
-                _ = Platform::unlink_path(temporary_name)
-                false
-            else:
-                publish_name: cstr = (&publish_template[0]).cast[cstr] can Unsafe.PointerCast
-                # Every step runs, so the descriptor is closed after a failure too.
-                publish_ok: bool =
-                    written: bool = ProjectFiles::write_file_descriptor_all(publish_file_descriptor, artifact_content)
-                    mode_set: bool = Platform::change_mode(publish_name, 493.u16() if Platform::c_string_equal(emit_kind, "exe") else 420.u16()) == 0
-                    accessible: bool = Platform::build_output_status(publish_name, artifact_access_mode) == 0
-                    synchronized: bool = Platform::synchronize_file(publish_file_descriptor) == 0
-                    written and mode_set and accessible and synchronized
-                publish_close_status: i64 = Platform::close_file_descriptor(publish_file_descriptor)
-                if not publish_ok or publish_close_status != 0:
-                    _ = Platform::unlink_path(publish_name)
-                    _ = Platform::unlink_path(temporary_name)
-                    CliOutput::write_error("error: unable to create a normalized parent-owned build artifact\n") can Global.Read
-                    false
-                elif Platform::rename_path(publish_name, artifact_name) != 0:
-                    _ = Platform::unlink_path(publish_name)
+            can Global.Read:
+                if not placed(build_directory, artifact_leaf, artifact_content, 493.u16() if Platform::c_string_equal(emit_kind, "exe") else 420.u16(), artifact_access_mode, artifact_name):
                     _ = Platform::unlink_path(temporary_name)
                     false
                 else:
@@ -50,3 +28,54 @@ module BuildPublication:
                     # The missing or stale receipt makes the next build reject the cache
                     # and re-establish the pair before reuse.
                     ProjectFiles::replace_file(receipt_path, receipt)
+
+        # Put each companion at `stem` followed by its suffix. This comes
+        # before the artifact and its receipt: a build stopped in between
+        # leaves a receipt that no longer matches, so the next one builds again.
+        def publish_companions(build_directory: darray[u8]&, target_name: darray[u8]&, stem: darray[u8]&, companion_suffixes: darray[cstr]&, companions: Companions&) -> bool can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            for suffix in companion_suffixes |index: usize = 0.usize(), start: usize = 0.usize(), all_placed: bool = true| -> all_placed:
+                finish: usize = companions.ends[index]
+                content: darray[u8] = [companions.contents[position] for position in start..<finish]
+                leaf: darray[u8] = ByteText::with_text(target_name.clone(), suffix)
+                path: darray[u8] = ByteText::with_text(stem.clone(), suffix)
+                destination: darray[u8] = ProjectFiles::with_null_terminator(&path)
+                break false if not (placed(build_directory, leaf, content, 420.u16(), 0, (&destination[0]).cast[cstr] can Unsafe.PointerCast) can Global.Read)
+                start <- finish
+                index <- index + 1.usize()
+
+    private:
+        # Copy `content` into a new file in `build_directory`, give it `mode`,
+        # check it with `access_mode`, and rename it to `final_name`.
+        def placed(build_directory: darray[u8]&, leaf: darray[u8]&, content: darray[u8]&, mode: u16, access_mode: i64, final_name: cstr) -> bool can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            # Never publish the compiler-owned inode directly. A descendant can
+            # leave its process group and retain an already-open descriptor even
+            # after the main compiler exits. Copy the bytes we hashed into a new
+            # parent-owned inode that was not present in the sandbox during build.
+            publish_template: mutable darray[u8] = build_directory.clone()
+            if publish_template.count == 0.usize() or publish_template[publish_template.count - 1.usize()] != 47:
+                publish_template <- publish_template.push(47)
+            ByteText::append(&publish_template, leaf)
+            ByteText::append_text(&publish_template, ".publish.XXXXXX")
+            publish_template <- publish_template.push(0)
+            publish_file_descriptor: i64 = Platform::make_temporary_file(&publish_template)
+            if publish_file_descriptor < 0:
+                false
+            else:
+                publish_name: cstr = (&publish_template[0]).cast[cstr] can Unsafe.PointerCast
+                # Every step runs, so the descriptor is closed after a failure too.
+                publish_ok: bool =
+                    written: bool = ProjectFiles::write_file_descriptor_all(publish_file_descriptor, content)
+                    mode_set: bool = Platform::change_mode(publish_name, mode) == 0
+                    accessible: bool = Platform::build_output_status(publish_name, access_mode) == 0
+                    synchronized: bool = Platform::synchronize_file(publish_file_descriptor) == 0
+                    written and mode_set and accessible and synchronized
+                publish_close_status: i64 = Platform::close_file_descriptor(publish_file_descriptor)
+                if not publish_ok or publish_close_status != 0:
+                    _ = Platform::unlink_path(publish_name)
+                    CliOutput::write_error("error: unable to create a normalized parent-owned build artifact\n") can Global.Read
+                    false
+                elif Platform::rename_path(publish_name, final_name) != 0:
+                    _ = Platform::unlink_path(publish_name)
+                    false
+                else:
+                    true

@@ -79,7 +79,7 @@ module BuildCommand:
                     dependency_packages: mutable darray[LocalBuildGraph::Package] = []
                     dependency_order: mutable darray[usize] = []
                     return CliStatus::build_failed if not planned_dependencies(start, target, &inputs, dependency_packages, dependency_order)
-                    destination: mutable BuildExecution::Destination = BuildExecution::Destination{build_directory: [], artifact_label: [], artifact: [], artifact_c_string: [], receipt_path: [], started_milliseconds: Platform::monotonic_milliseconds()}
+                    destination: mutable BuildExecution::Destination = BuildExecution::Destination{build_directory: [], artifact_label: [], artifact: [], artifact_c_string: [], stem: [], companion_suffixes: [], receipt_path: [], started_milliseconds: Platform::monotonic_milliseconds()}
                     toolchain: mutable BuildToolchainSetup::Setup = BuildToolchainSetup::empty()
                     access: mutable BuildExecution::SandboxAccess = BuildExecution::SandboxAccess{home_name: "", dependency_roots: []}
                     if CliStatus::failure(prepare_build(start, options, target, &inputs, &destination, &toolchain, &access)) is failed:
@@ -112,7 +112,7 @@ module BuildCommand:
                     # root-only artifact.
                     if (reuse_checked(target, destination, toolchain, workspace, receipt) if check_only else reuse_cached_artifact(target, destination, toolchain, workspace, receipt, out_artifact_digest)) is cached_status:
                         return cached_status
-                    if CliStatus::failure(prepare_workspace(inputs, destination, &workspace)) is failed:
+                    if CliStatus::failure(prepare_workspace(target, inputs, destination, &workspace)) is failed:
                         return failed
                     # Ctrl-C takes effect after the compiler has stopped and the
                     # private files are gone; otherwise the compiler would
@@ -162,14 +162,17 @@ module BuildCommand:
                     CliOutput::write_error("error: the target's entry file is unreadable or larger than the supported input size\n")
                     return CliStatus::build_failed
                 destination.build_directory <- Build::output_directory(start, Platform::c_string_equal(options.profile, "release"))
-                destination.artifact_label <- ManifestTargets::artifact_leaf(target.name, target.is_library)
+                destination.artifact_label <- ManifestTargets::artifact_leaf(target.name, target.form)
                 ProjectFiles::path_join_bytes_into(destination.build_directory, destination.artifact_label, &destination.artifact)
                 destination.artifact_c_string <- ProjectFiles::with_null_terminator(&destination.artifact)
+                ProjectFiles::path_join_bytes_into(destination.build_directory, target.name, &destination.stem)
+                destination.companion_suffixes <- ManifestTargets::companion_suffixes(target.form)
                 region receipt_label_scope:
                     receipt_label: darray[u8] = ManifestTargets::receipt_leaf(target.name)
                     ProjectFiles::path_join_bytes_into(destination.build_directory, receipt_label, &destination.receipt_path)
                 return CliStatus::build_failed if not ProjectFiles::make_directory(&destination.build_directory)
-                if CliStatus::failure(BuildToolchainSetup::prepare(toolchain)) is failed:
+                # A check makes no module, so it needs no linker.
+                if CliStatus::failure(BuildToolchainSetup::prepare(toolchain, BuildTarget::is_web_module(target) and not target.check_only)) is failed:
                     return failed
                 if Platform::environment_variable("HOME") is configured_home:
                     access.home_name <- configured_home.cast[cstr]
@@ -193,6 +196,7 @@ module BuildCommand:
                 report_path("note: compiler ", toolchain.compiler)
                 report_path("note: stage1 ", toolchain.environment.stage1_binary)
                 report_path("note: runtime ", toolchain.environment.runtime_object)
+                report_path("note: wasm linker ", BuildToolchainSetup::web_linker_name(toolchain)) if toolchain.web_linker_path.count > 0.usize()
                 report_path("note: ", Sandbox::doctor_line())
 
         # One `--verbose` line: `label` and then `value`.
@@ -206,12 +210,14 @@ module BuildCommand:
             receipt: mutable darray[u8] = []
             region identities_scope:
                 identities: BuildToolchainSetup::Identities& = &toolchain.identities
-                BuildReceipt::append_target(&receipt, target.entry, target.kind, ManifestTargets::artifact_leaf(target.name, target.is_library), options.profile)
+                BuildReceipt::append_target(&receipt, target.entry, target.kind, ManifestTargets::artifact_leaf(target.name, target.form), options.profile)
                 BuildReceipt::append_input_digests(&receipt, inputs.source_tree_digest, inputs.source_digest, target.manifest_digest, inputs.lock_digest, inputs.has_local_build_dependencies, inputs.dependency_aggregate_digest)
                 BuildReceipt::append_toolchain(&receipt, toolchain.compiler, toolchain.compiler_executable, toolchain.environment.stage1_binary, toolchain.environment.runtime_object,
                                               identities.compiler.bytes, identities.stage1.bytes, identities.runtime.bytes, toolchain.clang, identities.clang.bytes)
                 BuildReceipt::append_sandbox(&receipt, toolchain.sdk_root, toolchain.developer_directory, identities.developer_linker.bytes,
                                             identities.developer_assembler.bytes, identities.sdk_settings.bytes, toolchain.environment.allow_stale)
+                if toolchain.web_linker_path.count > 0.usize():
+                    BuildReceipt::append_web_linker(&receipt, BuildToolchainSetup::web_linker_name(toolchain), identities.web_linker.bytes)
             receipt
 
         # Reuse a published artifact whose receipt matches this build exactly.
@@ -221,7 +227,7 @@ module BuildCommand:
                 cached_digest: mutable darray[u8] = []
                 return null if not:
                     BuildToolchainSetup::all_available(&toolchain.identities)
-                    BuildCache::verified_digest(destination.artifact, destination.receipt_path, receipt, BuildTarget::artifact_access_mode(target), &cached_digest)
+                    BuildCache::verified_digest(destination.artifact, destination.stem, destination.companion_suffixes, destination.receipt_path, receipt, BuildTarget::artifact_access_mode(target), &cached_digest)
                 if not BuildSnapshots::remove_all(BuildWorkspace::snapshot_container_name(workspace), workspace.snapshot_roots):
                     CliOutput::write_error("error: unable to remove the verified build source snapshots\n")
                     return CliStatus::build_failed
@@ -239,7 +245,7 @@ module BuildCommand:
                         recorded: mutable darray[u8] = []
                         Platform::read_bounded_file(BuildExecution::check_receipt_path(destination), receipt.count + 1.usize(), &recorded) and ByteText::equal(recorded, receipt)
                     built_digest: mutable darray[u8] = []
-                    checked or BuildCache::verified_digest(destination.artifact, destination.receipt_path, receipt, BuildTarget::artifact_access_mode(target), &built_digest)
+                    checked or BuildCache::verified_digest(destination.artifact, destination.stem, destination.companion_suffixes, destination.receipt_path, receipt, BuildTarget::artifact_access_mode(target), &built_digest)
                 if not passed:
                     null
                 elif not BuildSnapshots::remove_all(BuildWorkspace::snapshot_container_name(workspace), workspace.snapshot_roots):
@@ -249,11 +255,11 @@ module BuildCommand:
                     BuildExecution::report_checked(target, destination, true)
                     CliStatus::success
 
-        def prepare_workspace(inputs: BuildExecution::Inputs&, destination: BuildExecution::Destination&, workspace: mutable BuildWorkspace::Workspace&) -> i64 can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+        def prepare_workspace(target: BuildTarget::Selection&, inputs: BuildExecution::Inputs&, destination: BuildExecution::Destination&, workspace: mutable BuildWorkspace::Workspace&) -> i64 can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             can Global.Read:
                 if CliStatus::failure(BuildWorkspace::create_directory(destination.build_directory, workspace)) is failed:
                     return failed
                 if inputs.has_local_build_dependencies:
                     if CliStatus::failure(BuildWorkspace::write_aggregate(inputs.compiler_dependency_aggregate, workspace)) is failed:
                         return failed
-                BuildWorkspace::create_output_file(destination.artifact_label, workspace)
+                BuildWorkspace::create_output_file(destination.artifact_label, target.name, destination.companion_suffixes, workspace)

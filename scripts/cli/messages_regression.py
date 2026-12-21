@@ -197,7 +197,7 @@ def check_help(work, home):
     for arguments, hint in (
             (['run', 'extra'], 'arguments for the program go after `--`'),
             (['test', 'extra'], 'has no test target named `extra`\nnote: it declares no test targets\n\n  to add one, list it under "targets" in elisapkg.json, for example\n    {"name": "extra", "kind": "test", "entry": "tests/extra.elisa"}\n'),
-            (['build', 'extra'], 'choose a target with --bin NAME, --lib NAME or --test NAME'),
+            (['build', 'extra'], 'choose a target with --bin NAME, --lib NAME, --test NAME or --wasm NAME'),
             (['build', '--workspace'], 'there is no elisapkg-workspace.json in this directory or any parent directory')):
         result = elisapkg(arguments, work / 'app', home)
         assert result.returncode == 2 and hint in result.stderr, (arguments, result)
@@ -205,7 +205,7 @@ def check_help(work, home):
     for arguments, expected in (
             (['build', '--lib'], '`--lib` needs a value, as in `--lib NAME`'),
             (['build', '--bin', 'a', '--bin', 'b'], '`--bin` may be given only once'),
-            (['build', '--bin', 'a', '--lib', 'b'], 'give only one of --bin, --lib and --test'),
+            (['build', '--bin', 'a', '--lib', 'b'], 'give only one of --bin, --lib, --test and --wasm'),
             (['build', '--profile', 'fast'], '`--profile` takes debug or release, not `fast`'),
             (['build', '--release', '--profile', 'debug'], 'give --profile or --release, not both'),
             (['build', '--color', 'purple'], '`--color` takes auto, always or never, not `purple`'),

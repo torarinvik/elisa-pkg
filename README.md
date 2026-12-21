@@ -72,6 +72,7 @@ removing and building from source.
 | Use a library from a Git repository | `elisapkg add --git URL` |
 | See what it depends on | `elisapkg tree` |
 | Install its program | `elisapkg install --path .` |
+| Build a WebAssembly module for the web | `elisapkg build --wasm web` |
 
 [Getting started](docs/getting-started.md) goes through these step by step, and
 the [command reference](docs/commands.md) lists the rest. If something goes

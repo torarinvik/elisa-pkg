@@ -109,6 +109,46 @@ Then list it under `targets` in `elisapkg.json`:
 
 `elisapkg test` now runs both, and `elisapkg test zero` runs only the new one.
 
+## Build for the web
+
+A `wasm` target compiles to WebAssembly, which a web page or Node.js runs. It is
+linked by LLVM's `wasm-ld`; on macOS, `brew install lld` installs it. In `hello`,
+write `src/web.elisa`:
+
+```elisa
+def add(a: i32, b: i32) -> i32:
+    a + b
+
+export fn add_wasm(a: i32, b: i32) -> i32 = add
+```
+
+`export fn` gives JavaScript the function `add` under the name `add_wasm`. List the
+target under `targets` in `elisapkg.json`, and build it:
+
+```json
+{"name": "web", "kind": "wasm", "entry": "src/web.elisa"}
+```
+
+```sh
+elisapkg build --wasm web
+```
+
+Beside `.elisapkg/build/web.wasm`, the build writes `web.mjs`, the JavaScript module
+that loads it, with its TypeScript types in `web.d.ts`. From a script beside
+`.elisapkg`:
+
+```js
+import load from "./.elisapkg/build/web.mjs";
+
+const web = await load();
+console.log(web.add_wasm(40, 2)); // 42
+```
+
+Node runs the script as it is. A browser runs it from a page served over HTTP, such
+as one that `python3 -m http.server` serves, since it loads no modules from files.
+`elisapkg build` builds the `wasm` targets with the others; `run` and `install` are
+for programs only.
+
 ## Share the project
 
 Commit everything that `.gitignore` does not leave out, including `elisapkg.lock`.

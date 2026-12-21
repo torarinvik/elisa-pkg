@@ -8,6 +8,13 @@ change behaviour.
 
 ### Added
 
+- WebAssembly targets. A target of kind `wasm` builds into
+  `.elisapkg/build/NAME.wasm`, beside `NAME.mjs`, the JavaScript module that
+  loads it, its TypeScript types and a description of its exports, so a web
+  page or Node.js can use it. `build --wasm NAME` and `check --wasm NAME` name
+  one. elisapkg finds LLVM's `wasm-ld` beside `clang`, from Homebrew's `lld`
+  formula or a Linux distribution, or where `WASM_LD` says. A build is reused
+  only while all five files are unchanged.
 - `install-toolchain.py bootstrap` builds and installs a toolchain from source
   on macOS too, with LLVM, Go and Z3 installed with Homebrew. Before, it
   refused every host but Linux. `--provision` still installs tools on Linux

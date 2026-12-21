@@ -98,6 +98,10 @@ module CompilerProcess:
             deployment_target: darray[u8]
             target_triple: darray[u8]
             target_processor: darray[u8]
+            # Empty except for a WebAssembly module.
+            web_linker: darray[u8]
+
+        const web_module_triple: cstr = "wasm32-unknown-unknown"
 
     public:
         struct Invocation:
@@ -112,6 +116,10 @@ module CompilerProcess:
             emit_kind: cstr
             output_path: cstr
             source_path: cstr
+            # Whether the compiler targets WebAssembly, and the linker of the
+            # module, which a check leaves empty.
+            web_module: bool
+            web_linker: cstr
 
         def remove_callback_file(process_identifier: i64) -> bool can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             return false if process_identifier <= 0
@@ -172,12 +180,15 @@ module CompilerProcess:
         def child_environment(invocation: Invocation, sdk_root: darray[u8]&, developer_directory: darray[u8]&) -> ChildEnvironment can[Memory.Allocate, Abort.Panic]:
             callback_parameter: mutable darray[u8] = []
             callback_digits_offset: usize = prepare_callback_parameter(&callback_parameter)
-            macos_version: darray[u8] = MacosTarget::version()
+            # A WebAssembly module names its own target; anything else is
+            # built for this Mac's processor and system version.
+            macos_version: darray[u8] = [] if invocation.web_module else MacosTarget::version()
             ChildEnvironment{callback_parameter: callback_parameter, callback_digits_offset: callback_digits_offset, temporary: environment_entry("TMPDIR=", invocation.scratch_directory), sandbox_home: environment_entry("HOME=", invocation.scratch_directory), fixed_home: environment_entry("CFFIXED_USER_HOME=", invocation.scratch_directory), cache_home: environment_entry("XDG_CACHE_HOME=", invocation.scratch_directory), stage1: optional_environment_entry("ELISA_STAGE1_BIN=", invocation.stage1_binary), runtime: optional_environment_entry("ELISA_RUNTIME_OBJ=", invocation.runtime_object), stale: optional_environment_entry("ELISA_ALLOW_STALE_STAGE1=", invocation.allow_stale), clang: optional_environment_entry("ELISA_CLANG=", invocation.clang), sdkroot: bytes_environment_entry("SDKROOT=", sdk_root) if sdk_root.count > 0.usize() else [], developer_directory: bytes_environment_entry("DEVELOPER_DIR=", developer_directory) if sdk_root.count > 0.usize() else [],
                              deployment_target: bytes_environment_entry("MACOSX_DEPLOYMENT_TARGET=", macos_version) if macos_version.count > 0.usize() else [],
-                             target_triple: bytes_environment_entry("ELISA_STAGE1_TRIPLE=", MacosTarget::triple(macos_version)) if macos_version.count > 0.usize() else [],
+                             target_triple: environment_entry("ELISA_STAGE1_TRIPLE=", web_module_triple) if invocation.web_module else bytes_environment_entry("ELISA_STAGE1_TRIPLE=", MacosTarget::triple(macos_version)) if macos_version.count > 0.usize() else [],
                              # Naming a target otherwise turns off tuning for this processor.
-                             target_processor: environment_entry("ELISACORE_TARGET_CPU=", "native") if macos_version.count > 0.usize() else []}
+                             target_processor: environment_entry("ELISACORE_TARGET_CPU=", "native") if macos_version.count > 0.usize() else [],
+                             web_linker: optional_environment_entry("ELISA_STAGE1_WASM_LD=", invocation.web_linker)}
 
         # The program the child executes: sandbox-exec on macOS, which then
         # starts env; on Linux the child restricts itself and starts env.
@@ -208,6 +219,11 @@ module CompilerProcess:
             arguments <- with_entry(arguments, environment.deployment_target)
             arguments <- with_entry(arguments, environment.target_triple)
             arguments <- with_entry(arguments, environment.target_processor)
+            arguments <- with_entry(arguments, environment.web_linker)
+            # The compiler keeps WebAssembly runtimes it built in its own
+            # folder, which the sandbox lets it read only; it builds the
+            # runtime beside the module instead, and removes it.
+            arguments <- arguments.push("ELISA_WASM_NO_CACHE=1") if invocation.web_module
             with_compiler_arguments(arguments, invocation)
 
         def launcher_arguments(environment: ChildEnvironment&, invocation: Invocation) -> darray[cstr] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:

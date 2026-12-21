@@ -26,7 +26,7 @@ def check_manifest_problems(work):
     for change, expected in (
             (lambda m: m['targets'][0].update(entry='src/missing.elisa'),
              'target `broken` has entry `src/missing.elisa`, which does not exist'),
-            (lambda m: m['targets'][0].update(kind='binary'), 'target `broken` needs a `kind` of bin, lib or test'),
+            (lambda m: m['targets'][0].update(kind='binary'), 'target `broken` needs a `kind` of bin, lib, test or wasm'),
             (lambda m: m['package'].update(version='1.0'), '`package.version` must be a version such as 0.1.0'),
             (lambda m: m.update(colour='red'), 'elisapkg does not know the key `colour` at line 1, column '),
             (lambda m: m.update(targets=[]), '`targets` must list at least one target')):

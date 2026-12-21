@@ -19,6 +19,7 @@ module BuildToolchainSetup:
             sdk_settings: mutable BuildToolchain::FileIdentity
             developer_linker: mutable BuildToolchain::FileIdentity
             developer_assembler: mutable BuildToolchain::FileIdentity
+            web_linker: mutable BuildToolchain::FileIdentity
 
         # Every buffer that backs a C string stays in this record, so pointers
         # derived from it stay valid for as long as the caller keeps the record.
@@ -39,22 +40,30 @@ module BuildToolchainSetup:
             sdk_settings_path: mutable darray[u8]
             developer_linker_path: mutable darray[u8]
             developer_assembler_path: mutable darray[u8]
+            # The WebAssembly linker, ending in NUL, or empty for a target
+            # that links none.
+            web_linker_path: mutable darray[u8]
             identities: mutable Identities
 
         def empty() -> Setup:
             unidentified: BuildToolchain::FileIdentity = BuildToolchain::FileIdentity{path: "", optional: true, executable: false, available: false, bytes: []}
             identities: Identities = Identities{compiler: unidentified, stage1: unidentified, runtime: unidentified, clang: unidentified,
-                                                sdk_settings: unidentified, developer_linker: unidentified, developer_assembler: unidentified}
+                                                sdk_settings: unidentified, developer_linker: unidentified, developer_assembler: unidentified,
+                                                web_linker: unidentified}
             return Setup{compiler_storage: [], stage1_storage: [], runtime_storage: [], compiler: "", compiler_executable: "",
                          environment: BuildToolchain::Environment{stage1_binary: "", runtime_object: "", allow_stale: "", clang: ""},
                          clang: "", is_stage1_wrapper: false, tool_paths: [], executable_paths: [], sdk_root: [], developer_directory: [],
-                         sdk_settings_path: [], developer_linker_path: [], developer_assembler_path: [], identities: identities}
+                         sdk_settings_path: [], developer_linker_path: [], developer_assembler_path: [], web_linker_path: [], identities: identities}
 
-        def prepare(setup: mutable Setup&) -> i64 can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+        # Resolve the compiler, and the WebAssembly linker when `links_web_module`.
+        def prepare(setup: mutable Setup&, links_web_module: bool) -> i64 can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             can Global.Read:
                 if CliStatus::failure(select_toolchain(setup)) is failed:
                     return failed
                 setup.clang <- BuildToolchain::select_clang(setup.environment.clang)
+                if links_web_module:
+                    BuildToolchain::select_web_linker(setup.clang, &setup.web_linker_path)
+                    return missing_web_linker() if setup.web_linker_path.count == 0.usize()
                 setup.is_stage1_wrapper <- Toolchain::stage1_wrapper_pair_matches(setup.compiler, setup.environment.stage1_binary)
                 setup.compiler_executable <- setup.compiler
                 if setup.is_stage1_wrapper and setup.environment.stage1_binary[0].u8() != 0:
@@ -73,10 +82,32 @@ module BuildToolchainSetup:
                 identify(setup)
                 CliStatus::success
 
+        # The `doctor` line that says which linker wasm targets use. Only they
+        # need one, so a missing linker fails no check.
+        def write_web_linker_doctor_line() -> void can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global.Read:
+                environment: mutable BuildToolchain::Environment = BuildToolchain::Environment{stage1_binary: "", runtime_object: "", allow_stale: "", clang: ""}
+                _ = BuildToolchain::read_environment(&environment)
+                linker: mutable darray[u8] = []
+                BuildToolchain::select_web_linker(BuildToolchain::select_clang(environment.clang), &linker)
+                if linker.count > 0.usize():
+                    CliOutput::write_ok("wasm linker: ")
+                    CliOutput::write_ok((&linker[0]).cast[cstr] can Unsafe.PointerCast)
+                    CliOutput::write_ok("\n")
+                elif BuildToolchain::configured_web_linker()[0].u8() != 0:
+                    CliOutput::write_ok("wasm linker: what WASM_LD names is not an executable file, so wasm targets cannot be linked\n")
+                else:
+                    CliOutput::write_ok("wasm linker: none, so wasm targets cannot be linked; `brew install lld` installs one on macOS\n")
+
         # Unavailable identities disable cache reuse.
         def all_available(identities: Identities&) -> bool:
             return identities.compiler.available and identities.stage1.available and identities.runtime.available and identities.clang.available and
-                   identities.sdk_settings.available and identities.developer_linker.available and identities.developer_assembler.available
+                   identities.sdk_settings.available and identities.developer_linker.available and identities.developer_assembler.available and
+                   identities.web_linker.available
+
+        # The WebAssembly linker, or "" for a target that links none.
+        def web_linker_name(setup: Setup&) -> cstr can[Unsafe.PointerCast]:
+            "" if setup.web_linker_path.count == 0.usize() else (&setup.web_linker_path[0]).cast[cstr] can Unsafe.PointerCast
 
         def all_unchanged(identities: Identities&) -> bool can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             return BuildToolchain::file_unchanged(&identities.compiler) and
@@ -85,9 +116,20 @@ module BuildToolchainSetup:
                    BuildToolchain::file_unchanged(&identities.clang) and
                    BuildToolchain::file_unchanged(&identities.sdk_settings) and
                    BuildToolchain::file_unchanged(&identities.developer_linker) and
-                   BuildToolchain::file_unchanged(&identities.developer_assembler)
+                   BuildToolchain::file_unchanged(&identities.developer_assembler) and
+                   BuildToolchain::file_unchanged(&identities.web_linker)
 
     private:
+        def missing_web_linker() -> i64 can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can Global.Read:
+                if BuildToolchain::configured_web_linker()[0].u8() != 0:
+                    CliOutput::write_error("error: the WebAssembly linker that ELISA_STAGE1_WASM_LD or WASM_LD names, `")
+                    CliOutput::write_error(BuildToolchain::configured_web_linker())
+                    CliOutput::write_error("`, is not an executable file\n")
+                else:
+                    CliOutput::write_error("error: a wasm target is linked by LLVM's wasm-ld, which was not found\n\n  install LLVM's lld, as `brew install lld` does on macOS, or set WASM_LD to its wasm-ld\n")
+                CliStatus::build_failed
+
         # `ELISAPKG_COMPILER` selects the compiler and its Stage1 and runtime
         # through the environment. Without it, the default toolchain supplies
         # all three; with neither, `elisac-stage1` comes from the isolated PATH.
@@ -159,6 +201,9 @@ module BuildToolchainSetup:
             if setup.clang[0].u8() != 0:
                 setup.tool_paths.push(setup.clang)
                 setup.executable_paths.push(setup.clang)
+            if setup.web_linker_path.count > 0.usize():
+                setup.tool_paths.push(web_linker_name(setup))
+                setup.executable_paths.push(web_linker_name(setup))
 
         def identify(setup: mutable Setup&) -> void can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             sdk_optional: bool = setup.sdk_root.count == 0.usize()
@@ -169,6 +214,7 @@ module BuildToolchainSetup:
             setup.identities.sdk_settings <- BuildToolchain::identify_file(sdk_settings_name(setup), sdk_optional, false)
             setup.identities.developer_linker <- BuildToolchain::identify_file(developer_linker_name(setup), sdk_optional, true)
             setup.identities.developer_assembler <- BuildToolchain::identify_file(developer_assembler_name(setup), sdk_optional, true)
+            setup.identities.web_linker <- BuildToolchain::identify_file(web_linker_name(setup), true, true)
 
         def sdk_settings_name(setup: Setup&) -> cstr can[Unsafe.PointerCast]:
             (&setup.sdk_settings_path[0]).cast[cstr] can Unsafe.PointerCast

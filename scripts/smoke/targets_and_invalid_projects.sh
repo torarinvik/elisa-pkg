@@ -118,7 +118,7 @@ EOF
   sort "$TEST_TMP/checked" | cmp -s - "$TEST_TMP/expected"
   "$BIN" check --all-targets 2>&1 >/dev/null | grep '^checked checks (test)' >/dev/null
   test ! -e .elisapkg/build/app
-  # Without a target option, build makes every bin and lib target, as
+  # Without a target option, build makes every bin, lib and wasm target, as
   # `cargo build` does; --all-targets adds the test targets.
   rm -rf .elisapkg/build
   "$BIN" build >/dev/null

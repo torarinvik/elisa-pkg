@@ -55,6 +55,7 @@ ELISAPKG_VERSION="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[
 test "$("$BIN" --version)" = "elisapkg $ELISAPKG_VERSION"
 grep -F "## $ELISAPKG_VERSION" "$ROOT/CHANGELOG.md" >/dev/null
 "$BIN" doctor | grep -F 'build sandbox: ' >/dev/null
+"$BIN" doctor | grep -F 'wasm linker: ' >/dev/null
 python3 "$ROOT/scripts/ffi_boundary_test.py"
 python3 "$ROOT/scripts/tuf/policy_regression.py"
 python3 "$ROOT/scripts/tuf/signature_regression.py"
@@ -150,6 +151,7 @@ python3 "$ROOT/scripts/cli/compiler_start_regression.py"
 python3 "$ROOT/scripts/cli/messages_regression.py"
 python3 "$ROOT/scripts/cli/completions_regression.py"
 python3 "$ROOT/scripts/cli/run_regression.py"
+python3 "$ROOT/scripts/cli/wasm_build_regression.py"
 python3 "$ROOT/scripts/cli/workspace_members_regression.py"
 python3 "$ROOT/scripts/cli/install_root_regression.py"
 echo "elisapkg smoke tests passed"

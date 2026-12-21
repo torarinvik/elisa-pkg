@@ -96,16 +96,19 @@ def cached_artifact_matches() -> bool can[Memory.Allocate, Abort.Panic, Unsafe.P
     receipt: mutable darray[u8] = []
     prefix: mutable darray[u8] = []
     digest: mutable darray[u8] = []
+    # An artifact without files beside it.
+    stem: darray[u8] = []
+    companion_suffixes: darray[cstr] = []
     ByteText::append_text(&artifact, "artifact")
     ByteText::append_text(&receipt, "receipt")
     ByteText::append_text(&prefix, "{RECEIPT_PREFIX.decode("ascii")}")
-    return false if not BuildCache::verified_digest(artifact, receipt, prefix, 0, &digest)
+    return false if not BuildCache::verified_digest(artifact, stem, companion_suffixes, receipt, prefix, 0, &digest)
     return false if not ByteText::equal_text(digest, "{ARTIFACT_DIGEST}")
     prefix[0] <- 88
-    return false if BuildCache::verified_digest(artifact, receipt, prefix, 0, &digest) or digest.count != 0
+    return false if BuildCache::verified_digest(artifact, stem, companion_suffixes, receipt, prefix, 0, &digest) or digest.count != 0
     prefix[0] <- 116
     ByteText::append_text(&artifact, "-different")
-    return not BuildCache::verified_digest(artifact, receipt, prefix, 0, &digest) and digest.count == 0
+    return not BuildCache::verified_digest(artifact, stem, companion_suffixes, receipt, prefix, 0, &digest) and digest.count == 0
 
 def target_names_are_distinct() -> bool can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
     distinct: darray[u8] = [{distinct_targets}]

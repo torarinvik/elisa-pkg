@@ -1,5 +1,5 @@
 # Private scratch files of one sandboxed build: source snapshots, the compiler's
-# writable directory, the dependency aggregate source, and the output file.
+# writable directory, the dependency aggregate source, and the output files.
 include "../platform.elisa"
 include "../project/files.elisa"
 include "../source/snapshots.elisa"
@@ -31,12 +31,17 @@ module BuildWorkspace:
             compile_source: mutable darray[u8]
             output_template: mutable darray[u8]
             output_name: mutable cstr
+            # The compiler writes the files beside its output at this path,
+            # followed by each of the suffixes. Both are empty for an output
+            # that comes alone.
+            output_stem: mutable darray[u8]
+            companion_suffixes: mutable darray[cstr]
 
         def empty() -> Workspace:
             return Workspace{snapshot_template: [], snapshot_root: [], snapshot_roots: [], display_roots: [], snapshot_total_bytes: 0.usize(),
                              root_snapshot_entry: [], directory_template: [], directory: [], directory_c_string: [],
                              canonical_directory: [], aggregate_template: [], aggregate_path: [], aggregate_name: "",
-                             compile_source: [], output_template: [], output_name: ""}
+                             compile_source: [], output_template: [], output_name: "", output_stem: [], companion_suffixes: []}
 
         def snapshot_container_name(workspace: Workspace&) -> cstr can[Unsafe.PointerCast]:
             (&workspace.snapshot_template[0]).cast[cstr] can Unsafe.PointerCast
@@ -50,10 +55,22 @@ module BuildWorkspace:
         def compile_source_name(workspace: Workspace&) -> cstr can[Unsafe.PointerCast]:
             (&workspace.compile_source[0]).cast[cstr] can Unsafe.PointerCast
 
-        # Remove every scratch file. The output file is removed only when
-        # `include_output` is set, because callers detach it themselves once its
-        # bytes have been captured.
+        # The scratch path of the file the compiler writes beside its output
+        # with `suffix`, ending in NUL.
+        def companion_path(workspace: Workspace&, suffix: cstr) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            path: mutable darray[u8] = ByteText::with_text(workspace.output_stem.clone(), suffix)
+            path <- path.push(0)
+            path
+
+        # Remove every scratch file. The output files are removed only when
+        # `include_output` is set, because callers detach them themselves once
+        # their bytes have been captured.
         def discard(workspace: Workspace&, include_output: bool) -> void can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            if include_output:
+                for suffix in workspace.companion_suffixes:
+                    _ =
+                        path: darray[u8] = companion_path(workspace, suffix)
+                        Platform::unlink_path((&path[0]).cast[cstr] can Unsafe.PointerCast)
             CompilerProcess::discard_scratch(directory_name(workspace), workspace.output_name if include_output else "",
                                              workspace.aggregate_name, snapshot_container_name(workspace), workspace.snapshot_roots)
 
@@ -120,10 +137,21 @@ module BuildWorkspace:
         # only the validated final bytes into the public cache after teardown.
         # The path is absolute because the compiler runs with the scratch
         # directory, not the package root, as its working directory.
-        def create_output_file(artifact_label: darray[u8]&, workspace: mutable Workspace&) -> i64 can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+        # An output with `companion_suffixes` is named exactly `artifact_label`,
+        # because the compiler names the files beside it after it, and they
+        # name it; the scratch directory is new, so no other file has the name.
+        def create_output_file(artifact_label: darray[u8]&, target_name: darray[u8]&, companion_suffixes: darray[cstr]&, workspace: mutable Workspace&) -> i64 can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             can Global.Read:
                 ByteText::append_text(&workspace.output_template, canonical_directory_name(workspace))
                 append_separator(&workspace.output_template)
+                if companion_suffixes.count > 0.usize():
+                    workspace.output_stem <- ByteText::with_bytes(workspace.output_template.clone(), target_name)
+                    workspace.companion_suffixes <- companion_suffixes.clone()
+                    ByteText::append(&workspace.output_template, artifact_label)
+                    workspace.output_template.push(0)
+                    workspace.output_name <- (&workspace.output_template[0]).cast[cstr] can Unsafe.PointerCast
+                    return fail(workspace, "error: unable to create the exclusive compiler output file\n") if Platform::create_exclusive_file(workspace.output_name) != 0
+                    return CliStatus::success
                 ByteText::append(&workspace.output_template, artifact_label)
                 ByteText::append_text(&workspace.output_template, ".tmp.XXXXXX")
                 workspace.output_template.push(0)
