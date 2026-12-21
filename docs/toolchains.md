@@ -101,11 +101,14 @@ compiler's installed Stage1 snapshot and a built `elisapkg` executable.
 python3 scripts/install-toolchain.py pack "$HOME/.elisac/stage1" build/elisapkg elisa-linux-x64.tar.gz
 ```
 
-## Building a bundle from source on Linux
+## Building a bundle from source
 
 `install-toolchain.py bootstrap` builds a native bundle on a Linux x64 or
-arm64 host and installs it like `install` does. It needs only Python 3,
-git, and the tools that `--provision` can install.
+arm64 host, or on an Apple Silicon Mac, and installs it like `install` does.
+On Linux it needs only Python 3, git, and the tools that `--provision` can
+install. On macOS, `--provision` is not available: install the Xcode Command
+Line Tools and then LLVM, Go and Z3, for example with
+`brew install llvm go z3`.
 
 On some arm64 servers it stops with `Cannot implicitly convert a scalable size
 to a fixed-width size`. The current compiler cannot be built on processors with
@@ -117,13 +120,19 @@ python3 scripts/install-toolchain.py bootstrap --provision --compiler-revision "
 export PATH="$HOME/.elisapkg/bin:$PATH"
 ```
 
+On macOS, leave out `--provision`:
+
+```sh
+python3 scripts/install-toolchain.py bootstrap --compiler-revision "$ELISA_COMPILER_REVISION"
+```
+
 The compiler revision is a full commit hash. It runs these steps:
 
 1. Choose LLVM. The compiler builds against the newest LLVM: `LLVM_CONFIG`
    when set, else the installed `llvm-config` with the highest `--version`
    among `llvm-config` and `llvm-config-N` on `PATH`, Homebrew's formula, and
    `/usr/lib/llvm-N`. `--llvm-major N` limits the choice to LLVM N.
-2. Provision tools, with `--provision`. LLVM's newest stable release comes
+2. Provision tools, with `--provision` on Linux. LLVM's newest stable release comes
    from apt.llvm.org (`llvm-N-dev`, `clang-N`, `lld-N`) unless an LLVM at
    least that new is installed. The newest stable release is the newest major
    that apt.llvm.org's `llvm.sh` packages as a release branch, up to the
@@ -132,8 +141,8 @@ The compiler revision is a full commit hash. It runs these steps:
    major, which can trail LLVM's newest patch release. The archive key must
    have the LLVM project's published fingerprint before apt trusts it. Go
    1.27.4 and Z3 5.4.1 are release archives checked against pinned SHA-256
-   digests, unpacked into the work directory. Without `--provision`, `go` and
-   `z3` must be on `PATH`.
+   digests, unpacked into the work directory. Without `--provision`, and
+   always on macOS, `go` and `z3` must be on `PATH`.
 3. Choose the Stage0 revision, unless `--stage0-revision` names it. See
    [Stage0 revision](#stage0-revision).
 4. Check out both revisions as shallow git repositories.

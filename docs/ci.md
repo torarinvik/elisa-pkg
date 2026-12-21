@@ -19,7 +19,7 @@ checked against a pinned SHA-256 digest. The pinned core's `make build` keeps
 only a few environment variables, so cgo uses `gcc` and `g++`; the job points
 those names at LLVM's clang, as they already are on macOS. The installer's
 `bootstrap` is not used here because it needs a newer core (see
-[toolchains](toolchains.md#building-a-bundle-from-source-on-linux)).
+[toolchains](toolchains.md#building-a-bundle-from-source)).
 
 Repository rules must require the `Seeded toolchain and required sandbox
 tests` and `Linux seeded toolchain and required sandbox tests` checks before

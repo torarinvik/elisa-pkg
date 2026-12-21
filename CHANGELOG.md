@@ -8,6 +8,10 @@ change behaviour.
 
 ### Added
 
+- `install-toolchain.py bootstrap` builds and installs a toolchain from source
+  on macOS too, with LLVM, Go and Z3 installed with Homebrew. Before, it
+  refused every host but Linux. `--provision` still installs tools on Linux
+  only.
 - `help new`, `add`, `remove`, `run`, `test` and `install` end with examples,
   each with a comment saying what it does, as Cargo's help pages do.
 - `remove --dev NAME` removes a dev-dependency, as `cargo remove --dev` does,

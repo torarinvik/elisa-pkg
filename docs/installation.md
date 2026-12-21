@@ -19,7 +19,8 @@ compiler builds select and which sandbox the host provides.
 ## macOS
 
 Install the Xcode Command Line Tools with `xcode-select --install`. Then
-either install a toolchain bundle or build elisapkg from a compiler checkout.
+install a toolchain bundle, build one from source in one command, or build
+elisapkg from a compiler checkout.
 
 **From a toolchain bundle.** A verified bundle supplies both `elisac-stage1`
 and `elisapkg`. Give the installer the archive, as a local path or HTTPS URL,
@@ -54,6 +55,21 @@ distribute with the archive:
 python3 scripts/install-toolchain.py pack "$HOME/.elisac/stage1" build/elisapkg elisa-darwin-arm64.tar.gz
 ```
 
+**From source in one command.** This builds the newest elisapkg from this
+checkout, together with the compiler revision it is
+[tested with](ci.md#pinned-toolchain), and installs both as a bundle. Install
+LLVM, Go and Z3 first, for example with `brew install llvm go z3`:
+
+```sh
+python3 scripts/install-toolchain.py bootstrap --compiler-revision "$ELISA_COMPILER_REVISION"
+export PATH="$HOME/.elisapkg/bin:$PATH"
+elisapkg doctor
+```
+
+It runs the same steps as on Linux, without `--provision`; see
+[toolchains](toolchains.md#building-a-bundle-from-source). A first build takes
+a while, because it builds and seeds the compiler from source.
+
 **From a compiler checkout.** Seed the Elisa compiler as its README
 describes, then [build elisapkg](#build-elisapkg-from-a-compiler-checkout).
 
@@ -86,7 +102,7 @@ repositories, such as local clones. A rerun reuses finished steps. The bundle
 it leaves in `~/.cache/elisa-bootstrap` installs on other hosts of the same
 platform with `install`; they need an LLVM of the same release series, but
 not Go or Z3.
-See [toolchains](toolchains.md#building-a-bundle-from-source-on-linux)
+See [toolchains](toolchains.md#building-a-bundle-from-source)
 for each step and its options.
 
 **From a compiler checkout.** Install clang, then

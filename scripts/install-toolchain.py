@@ -4,7 +4,7 @@
 `install` installs a bundle whose SHA-256 is known, or upgrades to it, and
 `uninstall` removes it again. `pack` makes a bundle from an installed compiler
 snapshot and an elisapkg executable, and `bootstrap` builds both from source on
-a Linux host, then packs and installs them.
+a Linux or macOS host, then packs and installs them.
 """
 
 import argparse
@@ -58,7 +58,7 @@ def bootstrap(arguments):
 
 def add_bootstrap_parser(commands):
     builder = commands.add_parser(
-        "bootstrap", help="build a bundle from source on this Linux host and install it")
+        "bootstrap", help="build a bundle from source on this Linux or macOS host and install it")
     builder.add_argument("--compiler-revision", required=True,
                          help="full commit hash of the Elisa compiler to build")
     stage0 = builder.add_mutually_exclusive_group()
@@ -73,8 +73,9 @@ def add_bootstrap_parser(commands):
     builder.add_argument("--stage0-source", default=STAGE0_REPOSITORY,
                          help="git repository path or URL holding the Stage0 revision")
     builder.add_argument("--provision", action="store_true",
-                         help="first install the newest stable LLVM from apt.llvm.org, unless an "
-                              "LLVM at least that new is installed, and pinned Go and Z3 releases")
+                         help="on Linux, first install the newest stable LLVM from apt.llvm.org, "
+                              "unless an LLVM at least that new is installed, and pinned Go and Z3 "
+                              "releases")
     builder.add_argument("--llvm-major",
                          help="LLVM major version to build against (default: the newest installed)")
     builder.add_argument("--work", type=Path, default=Path("~/.cache/elisa-bootstrap"),

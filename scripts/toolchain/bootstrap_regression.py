@@ -238,6 +238,24 @@ def check_build_environment(work: Path) -> None:
     assert environment["HOME"] == str(work / "home") and (work / "home").is_dir()
 
 
+def check_host_rules(work: Path) -> None:
+    """Linux and macOS bootstrap, Windows does not, and only Linux is provisioned."""
+    def tools_on(system: str, processor: str, provision_tools: bool) -> provision.HostTools:
+        with mock.patch("platform.system", return_value=system), \
+                mock.patch("platform.machine", return_value=processor), \
+                mock.patch.object(provision.llvm, "select_llvm_config", return_value=None), \
+                mock.patch.object(provision.shutil, "which", return_value=None), \
+                mock.patch.object(provision.llvm, "provision_llvm", side_effect=AssertionError):
+            return provision.host_tools(work / system, None, provision_tools)
+
+    expect_error(lambda: tools_on("MINGW64_NT-10.0-26100", "x86_64", False), "on Windows")
+    expect_error(lambda: tools_on("Darwin", "arm64", True), "--provision installs tools on Linux")
+    expect_error(lambda: tools_on("Darwin", "arm64", True), "brew install llvm go z3")
+    # Without --provision, macOS looks for the tools on the host like Linux.
+    expect_error(lambda: tools_on("Darwin", "arm64", False), "missing LLVM, Go, Z3 5 or later; install them")
+    expect_error(lambda: tools_on("Linux", "x86_64", False), "rerun with --provision")
+
+
 def main() -> int:
     with tempfile.TemporaryDirectory(prefix="elisa-bootstrap-regression-") as raw:
         work = Path(raw)
@@ -249,6 +267,7 @@ def main() -> int:
         check_checkout(work)
         check_seed_retries(work)
         check_build_environment(work)
+        check_host_rules(work)
     print("toolchain bootstrap regression passed")
     return 0
 

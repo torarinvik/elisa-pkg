@@ -1,9 +1,10 @@
-"""Supply LLVM, Go and Z3 for building an Elisa compiler on a Linux host.
+"""Supply LLVM, Go and Z3 for building an Elisa compiler on a Linux or macOS host.
 
 LLVM is chosen and installed by `toolchain.llvm`. Go and Z3 are release
 archives pinned by SHA-256 and unpacked into the bootstrap work directory, so
-the host's own Go and Z3 stay untouched. Without provisioning, the same tools
-are looked up on the host.
+the host's own Go and Z3 stay untouched. Only Linux hosts are provisioned.
+Without provisioning, and always on macOS, the same tools are looked up on the
+host.
 """
 
 from __future__ import annotations
@@ -75,18 +76,31 @@ def machine() -> str:
     return {"amd64": "x86_64", "arm64": "aarch64"}.get(name, name)
 
 
+def can_provision() -> bool:
+    """Whether `--provision` has tools for this host: only Linux x64 and arm64."""
+    return platform.system() == "Linux" and machine() in GO_RELEASES
+
+
+def missing_tools_hint() -> str:
+    """How to get missing build tools on this host."""
+    return ("rerun with --provision to install them" if can_provision()
+            else "install them, for example with `brew install llvm go z3`")
+
+
 def host_tools(work: Path, llvm_major: str | None, provision: bool) -> HostTools:
     """Find LLVM, Go and Z3, installing the missing ones first when `provision` is set.
 
     LLVM is LLVM_CONFIG when set, else the newest installed LLVM, of
     `llvm_major` when given. Provisioning installs the newest stable LLVM first
-    when no LLVM that new is installed.
+    when no LLVM that new is installed. It downloads Linux releases, so other
+    hosts, such as macOS, build with the tools already installed.
     """
-    if platform.system() != "Linux" or machine() not in GO_RELEASES:
-        raise ValueError(
-            "bootstrap builds Linux x64 and arm64 toolchains; on other hosts install the "
-            "compiler with its scripts/install_stage1.sh and use `pack`"
-        )
+    if platform.system() not in ("Linux", "Darwin"):
+        raise ValueError("bootstrap builds toolchains on Linux and macOS; on Windows, build both "
+                         "programs as docs/installation.md describes")
+    if provision and not can_provision():
+        raise ValueError("--provision installs tools on Linux x64 and arm64 only; "
+                         f"leave it out and {missing_tools_hint()}")
     tools = work / "tools"
     tools.mkdir(parents=True, exist_ok=True)
     if provision:
@@ -104,7 +118,7 @@ def host_tools(work: Path, llvm_major: str | None, provision: bool) -> HostTools
         (f"Z3 {MINIMUM_Z3_MAJOR} or later", z3),
     ) if path is None]
     if missing:
-        raise ValueError(f"missing {', '.join(missing)}; rerun with --provision to install them")
+        raise ValueError(f"missing {', '.join(missing)}; {missing_tools_hint()}")
     require_z3_version(z3)
     return HostTools(llvm_config, Path(llvm.command_output([str(llvm_config), "--bindir"])),
                      llvm.command_output([str(llvm_config), "--version"]), go, z3)
@@ -119,7 +133,8 @@ def require_z3_version(z3: Path) -> None:
     # Z3 4.x makes contract-bearing compiles of the compiler many times slower.
     version = re.search(r"version (\d+)\.", llvm.command_output([str(z3), "--version"]))
     if version is None or int(version.group(1)) < MINIMUM_Z3_MAJOR:
-        raise ValueError(f"{z3} is older than Z3 {MINIMUM_Z3_MAJOR}; rerun with --provision")
+        raise ValueError(f"{z3} is older than Z3 {MINIMUM_Z3_MAJOR}; "
+                         + ("rerun with --provision" if can_provision() else "install a newer one"))
 
 
 def install_go(release: Release, tools: Path) -> None:
