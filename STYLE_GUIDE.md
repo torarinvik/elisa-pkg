@@ -7,29 +7,27 @@ Two principles, one idea:
 2. **Avoid plain statements whenever possible.** Prefer forms that produce a value over void
    statements whose effect is invisible at the use site.
 
-For language semantics, see `docs/119_expression_unification.md` in the Elisa compiler checkout. This guide describes the package manager’s house style. The `-Wnever-leak` lint checks local scope and is documented in section 8.
+For language semantics, see `docs/119_expression_unification.md` in the Elisa compiler checkout. This guide describes the package manager’s house style. The `-Wnever-leak` lint checks local scope and is documented in section 7.
 
 Status key: **[working]** examples compile with stage1 today; **[in progress]** and
 **[planned]** sections are design, not yet usable.
 
 1. [Plain statements are the fallback](#1-plain-statements-are-the-fallback)
 2. [Block expressions](#2-block-expressions)
-3. [region blocks](#3-region-blocks)
-4. [Loop header captures](#4-loop-header-captures)
-5. [Loop expressions](#5-loop-expressions)
-6. [Value-threading](#6-value-threading)
-7. [Borrow exclusivity](#7-borrow-exclusivity)
-8. [Compiler flags and reading a diagnostic](#8-compiler-flags-and-reading-a-diagnostic)
-9. [When not to apply the style](#9-when-not-to-apply-the-style)
-10. [Adoption](#10-adoption)
+3. [Loop header captures](#3-loop-header-captures)
+4. [Loop expressions](#4-loop-expressions)
+5. [Value-threading](#5-value-threading)
+6. [Borrow exclusivity](#6-borrow-exclusivity)
+7. [Compiler flags and reading a diagnostic](#7-compiler-flags-and-reading-a-diagnostic)
+8. [When not to apply the style](#8-when-not-to-apply-the-style)
+9. [Adoption](#9-adoption)
 
 ## 1. Plain statements are the fallback
 
 A plain statement (a call or assignment with no value to bind) changes state somewhere the
 reader cannot see. Reach for a value form first: a block expression, a loop expression, a tuple
 yield, or `x <- f(x)`. Use a plain statement only when no value form fits: side-effect-only
-calls (`print`, `sink`), arenas, globals, data behind borrows. Then wrap it in
-`region NAME_scope:` so its locals end with it.
+calls (`print`, `sink`), arenas, globals, data behind borrows.
 
 Prefer (value form, nothing leaks):
 
@@ -48,10 +46,11 @@ sink(baz(bar))
 sink(seed)
 ```
 
-Prefer, when the plain statement is unavoidable:
+When the plain statement is unavoidable, make it the end of a block assigned to the wildcard
+`_`, which drops the block's void value and ends its locals with it:
 
 ```elisa
-region bar_scope:
+_ =
     bar: i64 = seed + 1
     sink(baz(bar))
 sink(seed)
@@ -113,7 +112,7 @@ exhaustive `match` than as a long conditional expression.
 ## 2. Block expressions
 
 A binding whose initializer is an indented block; the last line is the value, and locals
-declared inside vanish afterwards. **[working]**
+declared inside vanish afterwards.
 
 Prefer:
 
@@ -153,7 +152,7 @@ lo, hi =
 
 Reading outer bindings needs no capture; mutating one does. A trivial initializer needs no block.
 
-**Early exits.** **[working]** (stage1) A `break` or `continue` inside a block leaves it for the
+**Early exits.** A `break` or `continue` inside a block leaves it for the
 enclosing loop, so a guard can sit next to the local it tests. On that path the binding is never
 made, exactly as in the statement form, and the block compiles to the same machine code
 (`test/parity/early_exit_codegen_smoke.sh`):
@@ -168,34 +167,9 @@ for value in values |sum| -> sum:
 ```
 
 The one block a jump may not leave is one with a `|capture|` header: it writes the captured
-values back only when it ends. stage0 rejects every jump out of a block, so this is stage1 only.
+values back only when it ends.
 
-## 3. region blocks
-
-For statements that bind nothing, `region NAME_scope:` is the scope. Name it `<local>_scope`
-after what it contains. **[working]**
-
-Prefer:
-
-```elisa
-region bar_scope:
-    bar: i64 = seed + 1
-    sink(baz(bar))
-sink(seed)
-```
-
-Instead of:
-
-```elisa
-bar: i64 = seed + 1
-sink(baz(bar))
-sink(seed)
-```
-
-A `region` also frees what its statements allocate when it ends. If something allocated inside
-must outlive it, bind it with a block expression instead, or move the code into a helper.
-
-## 4. Loop header captures
+## 3. Loop header captures
 
 A counter belongs to its loop, so declare it in the loop header. **[working]**
 
@@ -218,12 +192,12 @@ while index < limit:
 
 The header binding is mutable inside the loop and invisible after it.
 
-## 5. Loop expressions
+## 4. Loop expressions
 
 A loop with a `-> yield` header is an expression; its result is the captures at loop exit, and
 zero iterations yield the initial values. A bare `for`/`while` in value position is an error.
-Loop expressions exist on main (see `test/differential/cases/loop_break_value.elisa`).
-**[working]** The never-leak *accumulator* finding kind points you to these sites, and the
+Loop expressions exist on main (see `test/differential/cases/loops_and_control_flow/loop_break_value.elisa`).
+The never-leak *accumulator* finding kind points you to these sites, and the
 scoped form compiles to the same machine code as the `mutable` + loop form at -O0 and -O2
 (`test/parity/loop_value_codegen_smoke.sh`). Gentle mode and `-Werror=never-leak` report only
 accumulators with a rewrite; `-Wnever-leak=strict` also lists candidates no rewrite fits, with the
@@ -245,7 +219,7 @@ for num in numbers:
     sum += num
 ```
 
-Several accumulators yield a tuple:
+Several accumulators can yield a tuple:
 
 ```elisa
 total, count =
@@ -288,7 +262,7 @@ machine code as the `mutable` local with a labelled statement loop
 
 ### Comprehensions
 
-**[working]** A list, dict or set built by one loop is a comprehension. Clauses nest left to
+An array, dict or set built by one loop is a comprehension. Clauses nest left to
 right, each with an optional `if` filter; later clauses may read earlier binders. Nested clauses
 are stage1 only.
 
@@ -303,7 +277,7 @@ for a, b in pairs:                          # tuples destructure by position
 ```
 
 Prefer a comprehension to an empty `mutable` darray filled by a push loop (the never-leak
-*push loop* kind, section 8, prints the rewrite). It is one immutable binding, and with no filter
+*push loop* kind, section 7, prints the rewrite). It is one immutable binding, and with no filter
 over a range or a darray it allocates the result once instead of growing it push by push.
 Tuple types are named (`darray[(a: i64, b: i64)]`); `darray[(i64, i64)]` is an error, as in
 stage0. Dicts and sets need the stage1 runtime (`include "elisacore_std/elisacore_runtime.elisa"`).
@@ -314,14 +288,14 @@ To copy a whole container, write `path.clone()` rather than `[path[index] for in
 borrowed `darray[u8]&` gives an owned `darray[u8]`. Keep a comprehension when it copies only a
 sub-range or transforms the elements.
 
-## 6. Value-threading
+## 5. Value-threading
 
-**[working]** (stage1). For an owned value, thread it through the call instead of lending it:
+For an owned value, thread it through the call instead of lending it:
 the function takes the value by value and hands it back, and the caller puts it back in the
 same statement.
 
 ```elisa
-def push_one(arr: darray[i64], x: i64) -> darray[i64]:
+def push_one(arr: mutable darray[i64], x: i64) -> darray[i64]:
     arr.push(x)
     return arr
 
@@ -352,7 +326,7 @@ signature itself is the opt-in. A second result rides along as a two-element tup
 threaded value in one slot:
 
 ```elisa
-def pop_one(arr: darray[i64]) -> (rest: darray[i64], last: i64):
+def pop_one(arr: mutable darray[i64]) -> (rest: darray[i64], last: i64):
     v: i64 = arr.pop()
     return arr, v
 
@@ -375,7 +349,7 @@ statement:
 A loop threads a collection through its header, either as a capture or as a loop value:
 
 ```elisa
-def push_one(arr: darray[i64], x: i64) -> darray[i64]:
+def push_one(arr: mutable darray[i64], x: i64) -> darray[i64]:
     arr.push(x)
     return arr
 
@@ -435,7 +409,7 @@ in-place either. `g <- f(g, ..)` on a global threads through a local copy (the c
 `g` by name). stage0 has no value-threading: it rejects writing a by-value parameter, so
 threaded code builds with stage1 only.
 
-**The lint.** `-Wnever-leak` (section 8) points at the sites. It never forces the form. Gentle
+**The lint.** `-Wnever-leak` (section 7) points at the sites. It never forces the form. Gentle
 mode reports only an owned local `darray`/`dict` changed by a statement-level `push`, `clear`
 or `put`. Those sites have a paste-ready rebinding with the same machine code, and both
 compilers build it. `-Wnever-leak=strict` also lists the in-place calls no rewrite fits, each
@@ -466,7 +440,7 @@ Measured with `-Wnever-leak=strict` (rewritable sites, then candidates by reason
 | `test/breadth` (56 files) | 39659 | 18643 | 5871 | 0 | 0 | 1476 | 0 |
 | `test/bench` (21 files) | 41 | 50 | 85 | 0 | 1 | 5 | 0 |
 
-## 7. Borrow exclusivity
+## 6. Borrow exclusivity
 
 The compiler now enforces (`src/semantic/check_call_argument_exclusivity*.elisa`) that no two
 borrows overlap across one call, whether they come from direct `&place` arguments, ref locals,
@@ -482,7 +456,7 @@ f(&g)                            # rejected
 ```
 
 The message ends "pass the value and assign the result (g <- f(g))". Rewrite as value
-threading. **[working]**
+threading.
 
 ```elisa
 def f(n: i64) -> i64:
@@ -491,7 +465,7 @@ def f(n: i64) -> i64:
 global mutable g: i64 = 0
 
 def thread_global() -> void:
-    can Global.Write, Global.Read:
+    can Global{Read, Write}:
         g <- f(g)
 ```
 
@@ -510,13 +484,15 @@ and migration workflows.
 global mutable count: i64 = 0
 
 def read_count() -> i64 can[Global.Read]:
-    return count
+    return count can Global.Read
+def set_count(num: i64) -> void can[Global.Write]:
+    count <- num can Global.Write
 
 def increment() -> void can[Global.Read, Global.Write]:
-    count <- count + 1
+    count <- count + 1 can Global{Read, Write}
 ```
 
-## 8. Compiler flags and reading a diagnostic
+## 7. Compiler flags and reading a diagnostic
 
 `-Wnever-leak` is opt-in and stage1 only.
 
@@ -538,12 +514,12 @@ Finding kinds:
 | --- | --- | --- |
 | chain | last use binds another local | nest in a block expression |
 | chain with a loop jump | as chain, but a `break`/`continue` lies between | nest in a block expression (the jump may leave it); a helper only if the block needs a `|capture|` |
-| plain | last use is a statement with no value | `region` block (section 1) |
+| plain | last use is a statement with no value | wildcard assignment, `_ =` (section 1) |
 | overlap | a later local declared in the range is needed after it | reorder, then nest |
 | loop | last use is a loop it feeds | move into the loop header |
-| accumulator | a `mutable` local only a loop writes and only later code reads | loop expression (section 5) |
-| value-thread | an owned local changed by a statement-level `push`/`clear`/`put` | `xs <- xs.push(v)` (section 6) |
-| push loop | an empty `mutable` darray only a loop fills with `push` and only later code reads | comprehension (section 5) |
+| accumulator | a `mutable` local only a loop writes and only later code reads | loop expression (section 4) |
+| value-thread | an owned local changed by a statement-level `push`/`clear`/`put` | `xs <- xs.push(v)` (section 5) |
+| push loop | an empty `mutable` darray only a loop fills with `push` and only later code reads | comprehension (section 4) |
 
 A real diagnostic (`test/fixtures/never_leak/expected-strict.txt`):
 
@@ -571,6 +547,9 @@ own lines, so paste it. The `note:` line appears only in strict mode. Now a `pla
           return count
 ```
 
+The lint still proposes a `region` block here; write the wildcard assignment of section 1
+instead, and keep `region` for code whose allocations it should free.
+
 A `push loop` one (both levels; `test/fixtures/never_leak/expected-gentle.txt`). The fix replaces
 the named lines, here the declaration and the loop, with the one line it prints:
 
@@ -583,7 +562,7 @@ illegal.elisa:95: warning: local `squares` is filled by a push loop and stays mu
           squares: darray[i64] = [num * num for num in numbers if num > 3]
 ```
 
-## 9. When not to apply the style
+## 8. When not to apply the style
 
 - **Borrow-exempt sites.** A buffer backing a live view must stay visible; nesting it would
   dangle the view. The lint records these and does not warn:
@@ -599,10 +578,10 @@ illegal.elisa:95: warning: local `squares` is filled by a push loop and stays mu
 - **Loop jumps into a capture block.** A `break`/`continue` may leave a block expression, but
   not one with a `|capture|` header (section 2). When nesting would need one, extract a helper
   function instead of contorting the loop.
-- **Side-effect-only calls and globals** stay plain statements (section 1), in a `region` when
-  they have locals.
+- **Side-effect-only calls and globals** stay plain statements (section 1), under a wildcard
+  assignment when they have locals.
 
-## 10. Adoption
+## 9. Adoption
 
 - New code follows the guide by default.
 - Port a file when you are already touching it; do not make style-only sweeps of whole files.
