@@ -14,11 +14,11 @@ include "../workspace/new_member.elisa"
 
 module InitCommand:
     public:
-        # Run `init [PATH] [--bin|--lib] [--name NAME] [--vcs git|none]` or `new PATH ...`;
+        # Run `init [PATH] [--bin|--lib|--wasm] [--name NAME] [--vcs git|none]` or `new PATH ...`;
         # `command` is the one that was given.
         def run(command: cstr, argument_count: i64, slots: cstr&&) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             can Global.Read:
-                request: mutable Request = Request{root: [46], shown: [46], library: false, kind_given: false, adopted: false, tested: false, name: [], path_given: false, repository: true}
+                request: mutable Request = Request{root: [46], shown: [46], target: ManifestEdits::StartingTarget.Program, kind_given: false, adopted: false, tested: false, name: [], path_given: false, repository: true}
                 if read_arguments(command, argument_count, slots, &request) is early_status:
                     return early_status
                 return CliProblem::invalid_arguments(command, "PATH must be at most 4096 bytes") if request.root.count > 4096.usize()
@@ -36,8 +36,8 @@ module InitCommand:
                     return unusable_name(request.name, false) if not PackageIdentity::valid_name(request.name)
                 return unusable_name(request.name, true) if not PackageIdentity::valid_name(request.name)
                 # As `cargo init` does, a directory with only src/lib.elisa becomes a library.
-                request.library <- true if not request.kind_given and entry_state(request.root, "lib.elisa") == EntryState.Present and entry_state(request.root, "main.elisa") == EntryState.Missing
-                return standard_module_name(request.name) if request.library and PackageIdentity::declares_standard_module(request.name)
+                request.target <- ManifestEdits::StartingTarget.Library if not request.kind_given and entry_state(request.root, "lib.elisa") == EntryState.Present and entry_state(request.root, "main.elisa") == EntryState.Missing else request.target
+                return standard_module_name(request.name) if request.target == ManifestEdits::StartingTarget.Library and PackageIdentity::declares_standard_module(request.name)
                 scaffold(request)
 
     private:
@@ -47,8 +47,8 @@ module InitCommand:
             root: mutable darray[u8]
             # `root` as it was given, for messages.
             shown: mutable darray[u8]
-            library: mutable bool
-            # Whether --bin or --lib chose the kind.
+            target: mutable ManifestEdits::StartingTarget
+            # Whether --bin, --lib or --wasm chose the target.
             kind_given: mutable bool
             # Whether the entry file already existed and is kept as it is.
             adopted: mutable bool
@@ -67,9 +67,9 @@ module InitCommand:
                 while index < argument_count |index: i64 = 2, kind_seen: bool = false, path_seen: bool = false, name_seen: bool = false, vcs_seen: bool = false|:
                     argument: cstr = slots[index].cast[cstr]
                     index <- index + 1
-                    if Platform::c_string_equal(argument, "--lib") or Platform::c_string_equal(argument, "--bin"):
-                        return conflicting_kinds(command) if kind_seen and request.library != Platform::c_string_equal(argument, "--lib")
-                        request.library <- Platform::c_string_equal(argument, "--lib")
+                    if chosen_target(argument) is chosen:
+                        return conflicting_kinds(command) if kind_seen and request.target != chosen
+                        request.target <- chosen
                         request.kind_given <- true
                         kind_seen <- true
                     elif Platform::c_string_equal(argument, "--name"):
@@ -90,6 +90,17 @@ module InitCommand:
                         request.root <- ProjectFiles::with_forward_slashes(ByteText::with_bounded_text([], argument))
                         path_seen <- true
                         request.path_given <- true
+                null
+
+        # The target that `argument` asks for, or null when it is no target option.
+        def chosen_target(argument: cstr) -> ManifestEdits::StartingTarget?:
+            if Platform::c_string_equal(argument, "--bin"):
+                ManifestEdits::StartingTarget.Program
+            elif Platform::c_string_equal(argument, "--lib"):
+                ManifestEdits::StartingTarget.Library
+            elif Platform::c_string_equal(argument, "--wasm"):
+                ManifestEdits::StartingTarget.WebModule
+            else:
                 null
 
         # `path` with everything up to its last `..` replaced by its real path,
@@ -157,7 +168,7 @@ module InitCommand:
 
         def conflicting_kinds(command: cstr) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             can Global.Read:
-                CliProblem::invalid_arguments(command, "--bin and --lib cannot be given together")
+                CliProblem::invalid_arguments(command, "give only one of --bin, --lib and --wasm")
 
         def destination_exists(path: darray[u8]&) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             can Global.Read:
@@ -239,11 +250,11 @@ module InitCommand:
         def create_scaffold(request: mutable Request&, manifest_path: darray[u8]&) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             can Global.Read:
                 source: darray[u8] = ProjectFiles::path_join(request.root, "src")
-                entry_path: darray[u8] = ProjectFiles::path_join(source, "lib.elisa" if request.library else "main.elisa")
-                state: EntryState = entry_state(request.root, "lib.elisa" if request.library else "main.elisa")
+                entry_path: darray[u8] = ProjectFiles::path_join(source, ManifestEdits::starting_entry(request.target))
+                state: EntryState = entry_state(request.root, ManifestEdits::starting_entry(request.target))
                 request.adopted <- state == EntryState.Present
                 # A new library starts with a test; existing code and tests are left as they are.
-                request.tested <- request.library and not request.adopted and not ProjectFiles::path_occupied(ProjectFiles::path_join(request.root, "tests"))
+                request.tested <- request.target == ManifestEdits::StartingTarget.Library and not request.adopted and not ProjectFiles::path_occupied(ProjectFiles::path_join(request.root, "tests"))
                 if state == EntryState.Unusable:
                     CliOutput::write_error("error: init cannot use `")
                     CliOutput::write_bytes(2, entry_path)
@@ -260,8 +271,12 @@ module InitCommand:
         # another actor installed after the first publication.
         def publish_scaffold(request: Request&, manifest_path: darray[u8]&, entry_path: darray[u8]&) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             can Global.Read:
-                manifest: darray[u8] = ManifestEdits::initial_document(request.library, request.tested, request.name)
-                entry: darray[u8] = library_entry(request.name) if request.library else ByteText::with_text([], binary_entry)
+                manifest: darray[u8] = ManifestEdits::initial_document(request.target, request.tested, request.name)
+                entry: darray[u8] =
+                    match request.target:
+                        ManifestEdits::StartingTarget.Program: ByteText::with_text([], binary_entry)
+                        ManifestEdits::StartingTarget.Library: library_entry(request.name)
+                        ManifestEdits::StartingTarget.WebModule: ByteText::with_text([], web_entry)
                 if not request.adopted and ProjectFiles::path_occupied(entry_path):
                     occupied(entry_path, "move it aside, or create the package in another directory")
                 elif ProjectFiles::publish_file_exclusively(manifest_path, manifest) != 0 or (not request.adopted and ProjectFiles::publish_file_exclusively(entry_path, entry) != 0):
@@ -272,6 +287,7 @@ module InitCommand:
                     CliStatus::source_failed
                 else:
                     write_ignore_file(request.root)
+                    write_page(request)
                     _ = NewRepository::start(request.root) if request.repository else false
                     report_created(request)
 
@@ -293,6 +309,22 @@ module InitCommand:
         def library_test(name: darray[u8]&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
             ByteText::with_text(PackageIdentity::with_module_name(ByteText::with_text([], "include \"../src/lib.elisa\"\n\n# `elisapkg test` runs this program; the test passes when `main` returns 0.\ndef main() -> i64:\n    0 if "), name), "::add(2, 2) == 4 else 1\n")
 
+        # A WebAssembly module starts with one function for JavaScript to call.
+        const web_entry: cstr = "# The sum of `left` and `right`.\ndef add(left: i32, right: i32) -> i32:\n    left + right\n\n# JavaScript calls `add` by this name; index.html shows how.\nexport fn add_numbers(left: i32, right: i32) -> i32 = add\n"
+
+        # For a WebAssembly module, a page that loads what `elisapkg build`
+        # makes and calls it, unless the directory already has an index.html.
+        def write_page(request: Request&) -> void can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Console.Write]:
+            page_path: darray[u8] = ProjectFiles::path_join(request.root, "index.html")
+            if request.target == ManifestEdits::StartingTarget.WebModule and not ProjectFiles::path_occupied(page_path):
+                _ = ProjectFiles::publish_file_exclusively(page_path, web_page(request.name))
+
+        def web_page(name: darray[u8]&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            requires PackageIdentity::valid_name(name)
+            page: darray[u8] = ByteText::with_bytes(ByteText::with_text([], "<!doctype html>\n<meta charset=\"utf-8\">\n<title>"), name)
+            loader: darray[u8] = ByteText::with_bytes(ByteText::with_text(page, "</title>\n<p id=\"sum\"></p>\n<script type=\"module\">\n  // `elisapkg build` writes the module and the JavaScript that loads it to .elisapkg/build/.\n  import load from \"./.elisapkg/build/"), name)
+            ByteText::with_text(loader, ".mjs\";\n\n  const elisa = await load();\n  document.querySelector(\"#sum\").textContent = `2 + 3 = ${elisa.add_numbers(2, 3)}`;\n</script>\n")
+
         # Keep build outputs out of version control, unless the project
         # already has its own ignore file.
         def write_ignore_file(root: darray[u8]&) -> void can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Console.Write]:
@@ -302,10 +334,23 @@ module InitCommand:
 
         def report_created(request: Request&) -> CliStatus::ExitStatus can[Global.Read, Console.Write, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             can Global.Read:
-                CliOutput::write_ok("created library package `" if request.library else "created binary package `")
+                CliOutput::write_ok("created ")
+                CliOutput::write_ok(described_target(request.target))
+                CliOutput::write_ok(" package `")
                 CliOutput::write_bytes(1, request.name)
                 CliOutput::write_ok("` in ")
                 CliOutput::write_bytes(1, request.shown)
-                CliOutput::write_ok(", keeping the existing src/lib.elisa\n" if request.library and request.adopted else ", keeping the existing src/main.elisa\n" if request.adopted else "\n")
+                if request.adopted:
+                    CliOutput::write_ok(", keeping the existing src/")
+                    CliOutput::write_ok(ManifestEdits::starting_entry(request.target))
+                CliOutput::write_ok("\n")
+                CliOutput::write_ok("note: `elisapkg build` makes the module; serve the package's directory over HTTP, as `python3 -m http.server` does, and open index.html to call it\n" if request.target == ManifestEdits::StartingTarget.WebModule else "")
                 NewMember::add(request.root)
                 CliStatus::success
+
+        # How the report names a package that starts with `target`.
+        def described_target(target: ManifestEdits::StartingTarget) -> cstr:
+            match target:
+                ManifestEdits::StartingTarget.Program: "binary"
+                ManifestEdits::StartingTarget.Library: "library"
+                ManifestEdits::StartingTarget.WebModule: "wasm"

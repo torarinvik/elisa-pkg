@@ -149,6 +149,16 @@ as one that `python3 -m http.server` serves, since it loads no modules from file
 `elisapkg build` builds the `wasm` targets with the others; `run` and `install` are
 for programs only.
 
+A project that is only a web page can start that way. `elisapkg new site --wasm`
+writes `src/web.elisa` with one exported function, and an `index.html` that loads
+the module and calls it. Build it, serve the folder, and open the page:
+
+```sh
+cd site
+elisapkg build
+python3 -m http.server
+```
+
 ## Share the project
 
 Commit everything that `.gitignore` does not leave out, including `elisapkg.lock`.

@@ -5,7 +5,9 @@ there, makes a library of a directory with only src/lib.elisa, refuses bad
 names, a second run and a linked entry, and writes nothing when it refuses.
 `new` and `init` start a Git repository unless the folder is inside one or
 `--vcs none` is given. A library may not take the name of a module in
-Elisa's standard library, and `add` warns about a dependency that does."""
+Elisa's standard library, and `add` warns about a dependency that does.
+`--wasm` starts a WebAssembly module with a page that loads it, keeping a
+page and an entry file that are there."""
 import json
 import os
 import re
@@ -77,6 +79,30 @@ with tempfile.TemporaryDirectory(prefix='cli-init-', dir=ROOT / 'build') as dire
     refused = subprocess.run([BIN, 'new', 'other', '--vcs', 'svn'], cwd=work, capture_output=True,
                              text=True, timeout=120, check=False)
     assert refused.returncode == 2 and '--vcs takes git or none' in refused.stderr, refused
+    # A WebAssembly module starts with a page that loads it.
+    created = subprocess.run([BIN, 'new', 'site', '--wasm', '--vcs', 'none'], cwd=work, capture_output=True,
+                             text=True, timeout=120, check=True)
+    assert created.stdout.startswith('created wasm package `site` in site\n'), created
+    assert 'serve the package\'s directory over HTTP' in created.stdout, created
+    site = json.loads((work / 'site/elisapkg.json').read_text())
+    assert site['targets'] == [{'name': 'site', 'kind': 'wasm', 'entry': 'src/web.elisa'}], site
+    assert 'index.html' in site['include'], site
+    assert 'export fn add_numbers' in (work / 'site/src/web.elisa').read_text()
+    assert './.elisapkg/build/site.mjs' in (work / 'site/index.html').read_text()
+    assert sorted(path.name for path in (work / 'site').iterdir()) == ['.gitignore', 'elisapkg.json', 'index.html', 'src']
+    (work / 'page/src').mkdir(parents=True)
+    (work / 'page/src/web.elisa').write_text('kept\n')
+    (work / 'page/index.html').write_text('kept\n')
+    adopted = subprocess.run([BIN, 'init', work / 'page', '--wasm', '--vcs', 'none'], capture_output=True,
+                             text=True, timeout=120, check=True)
+    assert 'keeping the existing src/web.elisa' in adopted.stdout, adopted
+    assert (work / 'page/src/web.elisa').read_text() == 'kept\n' and (work / 'page/index.html').read_text() == 'kept\n'
+    for arguments, expected in ((['--wasm', '--lib'], 'give only one of --bin, --lib and --wasm'),
+                                (['--wasm=site'], 'unexpected argument `--wasm=site`')):
+        refused = subprocess.run([BIN, 'new', 'other', *arguments], cwd=work, capture_output=True,
+                                 text=True, timeout=120, check=False)
+        assert refused.returncode == 2 and expected in refused.stderr, (arguments, refused)
+    assert not (work / 'other').exists()
 
 
 def inside_repository(path):

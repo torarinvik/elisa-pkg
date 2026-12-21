@@ -102,6 +102,23 @@ def check_reuse(root: Path, build: Path) -> None:
         raise SystemExit(f"a module without its types was reused:\n{rebuilt.stdout}")
 
 
+def check_new_package(work: Path) -> None:
+    """The package `new --wasm` starts builds, and its page's call works."""
+    require(cli(work, "new", "site", "--wasm", "--vcs", "none"), 0, "start a wasm package", "created wasm package `site`")
+    site = work / "site"
+    require(cli(site, "build"), 0, "build the new wasm package", "built .elisapkg/build/site.wasm")
+    page = (site / "index.html").read_text(encoding="utf-8")
+    if "add_numbers(2, 3)" not in page:
+        raise SystemExit(f"index.html does not call the function src/web.elisa exports:\n{page}")
+    node = shutil.which("node")
+    if node is not None:
+        check = 'const { default: load } = await import(process.argv[1]);\nconsole.log((await load()).add_numbers(2, 3));\n'
+        run = subprocess.run([node, "--input-type=module", "-e", check, str(site / ".elisapkg" / "build" / "site.mjs")],
+                             cwd=site, text=True, capture_output=True, timeout=60, check=False)
+        if run.returncode != 0 or run.stdout.strip() != "5":
+            raise SystemExit(f"node could not call the new package's module:\n{run.stdout}{run.stderr}")
+
+
 def check_builds(root: Path) -> bool:
     build = root / ".elisapkg" / "build"
     checked = cli(root, "check", "--wasm", "web")
@@ -120,6 +137,7 @@ def check_builds(root: Path) -> bool:
         raise SystemExit(f"the build named its private scratch directory:\n{built.stdout}")
     check_outputs(root, build)
     check_reuse(root, build)
+    check_new_package(root.parent)
     require(cli(root, "clean"), 0, "clean the build outputs")
     if build.exists() and any(build.iterdir()):
         raise SystemExit(f"clean left {sorted(entry.name for entry in build.iterdir())}")

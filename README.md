@@ -63,7 +63,7 @@ removing and building from source.
 
 | Task | Command |
 | --- | --- |
-| Create a project | `elisapkg new app`, or `new --lib tools` for a library |
+| Create a project | `elisapkg new app`, or `new --lib tools` for a library, or `new --wasm site` for a web page |
 | Build and run it | `elisapkg run` |
 | Check it without building | `elisapkg check` |
 | Run its tests | `elisapkg test` |
